@@ -2054,11 +2054,16 @@ fn mask_denial(
     unreadable_root: &Path,
     allowed_write_paths: &[PathBuf],
 ) -> Result<()> {
+    use rustix::fs::Access;
+    use rustix::fs::AtFlags;
+    use rustix::io::Errno;
+
     validate_unreadable_root(unreadable_root, allowed_write_paths)?;
     // Missing siblings can share a sealed parent, including an automatic
     // metadata mask. Only synthetic mounts hide future children. Live
     // read-only binds can still gain new children on the host.
-    if let Some(mount) = sources.covering(unreadable_root, &bwrap_args.mounts)
+    let covering = sources.covering(unreadable_root, &bwrap_args.mounts);
+    if let Some(mount) = covering
         && mount.dest != unreadable_root
         && matches!(mount.op, Op::EmptyFile | Op::Tmpfs(_))
     {
@@ -2085,6 +2090,41 @@ fn mask_denial(
                 return Err(CodexErr::Fatal(
                     "missing deny mount path must be valid UTF-8".into(),
                 ));
+            }
+            // An owner could chmod the parent. Even a non-owner could move it
+            // by renaming an unmounted ancestor. Check the pinned directory
+            // itself and distinguish a missing name from a dangling symlink.
+            if let Some(Mount {
+                dest,
+                op: Op::Read(Source::Fd(dir)) | Op::Write(Source::Fd(dir)),
+            }) = covering
+                && missing.parent() == Some(dest.as_path())
+                && let Some(name) = missing.file_name()
+                && dir.metadata()?.uid() != rustix::process::geteuid().as_raw()
+                && matches!(
+                    rustix::fs::statat(dir.as_ref(), name, AtFlags::SYMLINK_NOFOLLOW),
+                    Err(Errno::NOENT)
+                )
+                && matches!(
+                    rustix::fs::accessat(
+                        dir.as_ref(),
+                        ".",
+                        Access::WRITE_OK | Access::EXEC_OK,
+                        AtFlags::EACCESS,
+                    ),
+                    Err(Errno::ACCESS | Errno::ROFS)
+                )
+                // Another bind can be writable or map the owner to the caller.
+                && crate::daemon_mounts::has_single_mount_path(dir, missing).unwrap_or(false)
+                && dest.ancestors().skip(1).all(|path| {
+                    path.parent().is_none()
+                        || sources
+                            .covering(path, &bwrap_args.mounts)
+                            .is_some_and(|mount| mount.dest == path)
+                })
+            {
+                // This live bind can still expose later host creations.
+                return Ok(());
             }
             // A missing ancestor must remain a directory. A file there can
             // make concurrent sandbox setup fail with ENOTDIR while walking

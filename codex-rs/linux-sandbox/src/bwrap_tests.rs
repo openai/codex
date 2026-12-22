@@ -881,6 +881,43 @@ fn inaccessible_denial_is_only_harmless_outside_the_mounts() {
     assert!(result.is_err());
 }
 
+#[test]
+fn missing_denials_keep_masks_for_mutable_parents_and_unpinned_ancestors() {
+    use FileSystemAccessMode::Deny;
+    use FileSystemAccessMode::Write;
+    use std::os::unix::fs::DirBuilderExt;
+
+    const READ_ONLY_DIR: u32 = 0o555;
+    let temp = TempDir::new_in("/tmp").unwrap();
+    let owned = temp.path().join("owned");
+    fs::DirBuilder::new()
+        .mode(READ_ONLY_DIR)
+        .create(&owned)
+        .unwrap();
+    let name = temp.path().file_name().unwrap();
+    let bin_secret = Path::new("/usr/bin").join(name);
+    let shared = Path::new("/tmp").join(name).with_extension("missing");
+    let private = owned.join("secret");
+    let entry = |path: &Path, access| {
+        FileSystemSandboxEntry::new(AbsolutePathBuf::try_from(path).unwrap().into(), access)
+    };
+    let mut policy = FileSystemSandboxPolicy::read_only();
+    policy.entries.extend([
+        entry(Path::new("/usr/bin"), Write),
+        entry(Path::new("/tmp"), Write),
+        entry(&bin_secret, Deny),
+        entry(&shared, Deny),
+        entry(&private, Deny),
+    ]);
+    let plan = create_filesystem_args(&policy, temp.path(), BwrapOptions::default()).unwrap();
+    // Keep the mask when /usr/bin is pinned but /usr has no mount of its own.
+    assert!(has_bind(&plan, "--bind-fd", "/usr/bin"));
+    assert_empty_file_bound_without_perms(&plan.args, &bin_secret);
+    // The command can write to /tmp directly and chmod its own directory.
+    assert_empty_file_bound_without_perms(&plan.args, &shared);
+    assert_empty_file_bound_without_perms(&plan.args, &private);
+}
+
 #[test_case::test_case("settings", &["settings/one", "settings/two"]; "shared missing parent")]
 #[test_case::test_case(".aws", &[".aws/credentials-dir"]; "missing protected parent")]
 fn missing_denials_share_one_visible_mask(parent: &str, denied: &[&str]) {

@@ -92,7 +92,7 @@ impl Projection {
                     "credential requires a canonical, singly linked file with read-only ancestors",
                 ));
             }
-            if crate::daemon_mounts::credential_file_mount_paths(&source, &path)?.len() != 1 {
+            if !crate::daemon_mounts::has_single_mount_path(&source, &path)? {
                 return Err(refuse("credential file has an alternate host mount"));
             }
             identities.insert((opened.dev(), opened.ino()));

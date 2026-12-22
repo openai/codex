@@ -1,4 +1,4 @@
-//! Identify host aliases of privileged socket directories and projected files.
+//! Identify host mount aliases for socket directories, credentials, and denied paths.
 //! Mount roots describe filesystem identity; canonical paths alone miss bind mounts.
 //! Btrfs subvolume device numbers can differ from the containing mount's device.
 
@@ -61,15 +61,13 @@ impl DaemonMasks {
     }
 }
 
-pub(crate) fn credential_file_mount_paths(
-    file: &fs::File,
-    path: &Path,
-) -> io::Result<BTreeSet<PathBuf>> {
+/// Use the file's mount identity for its own path or a missing child of a pinned directory.
+pub(crate) fn has_single_mount_path(file: &fs::File, path: &Path) -> io::Result<bool> {
     let inputs = MountInputs::read(file, path.to_owned(), /*masked_root*/ None)?;
     if inputs.mount_id.is_none() {
-        return Err(io::Error::other("cannot identify credential file mount"));
+        return Err(io::Error::other("cannot identify file mount"));
     }
-    inputs.paths()
+    Ok(inputs.paths()?.len() == 1)
 }
 
 impl MountInputs {

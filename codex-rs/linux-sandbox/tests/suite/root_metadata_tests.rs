@@ -69,23 +69,24 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
         user_home_dir: None,
         temporary_directories: Some(&[]),
     };
-    let approved = |denied| {
+    let approved = |denied: &str| {
         let mut policy = FileSystemSandboxPolicy::read_only();
         policy
             .entries
             .push(path_entry(denied, FileSystemAccessMode::Deny));
         policy.for_approved_command(&context)
     };
-    let run = |policy: &FileSystemSandboxPolicy,
-               private_mount: &str,
-               codex_target: &str,
-               script: &str| {
+    let run_with_mounts = |policy: &FileSystemSandboxPolicy,
+                           private_mount: &str,
+                           codex_target: &str,
+                           script: &str,
+                           mounts: &[&str]| {
         let profile =
             PermissionProfile::from_runtime_permissions(policy, NetworkSandboxPolicy::Enabled);
         let mut command = Command::new(&bwrap);
         // A nested user namespace may not map parent UID 0 without CAP_SETFCAP.
-        // Map the caller to a non-root ID so the inner sandbox can create its user namespace.
-        command.args(["--unshare-user", "--uid", "65534", "--gid", "65534"]);
+        // Keep the caller distinct from unmapped owners (usually 65534).
+        command.args(["--unshare-user", "--uid", "1000", "--gid", "1000"]);
         command.args(["--die-with-parent", "--tmpfs", "/"]);
         command.args(
             "--ro-bind /usr /usr --ro-bind /etc /etc --proc /proc --dev /dev".split_whitespace(),
@@ -107,6 +108,7 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
         }
         command.arg("--bind").arg(&work).arg("/tmp");
         command.arg("--bind").arg(&shm).arg("/dev/shm");
+        command.args(mounts);
         command.arg("--bind").arg(&private).arg(private_mount);
         if private_mount != "/private" {
             command.args(["--symlink", private_mount, "/private"]);
@@ -122,6 +124,12 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
         command.output().unwrap()
     };
 
+    let run = |policy: &FileSystemSandboxPolicy,
+               private_mount: &str,
+               codex_target: &str,
+               script: &str| {
+        run_with_mounts(policy, private_mount, codex_target, script, &[])
+    };
     let private_denied = approved("/private");
     let script = r#"
         set -eu
@@ -222,6 +230,41 @@ async fn root_metadata_symlinks_cannot_reopen_approved_denials() {
         "cannot enforce sandbox deny-read path /.codex/secret because it crosses writable symlink /.codex"
     ), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
+
+    // The host /etc denies writes by mode. A read-only bind of the host's
+    // shared memory denies them by mount flags. Neither proves a second
+    // mount has the same permissions or maps the directory owner the same way.
+    let name = fixture.path().file_name().unwrap().to_str().unwrap();
+    for (source, parent) in [("/etc", "/etc"), ("/dev/shm", "/locked")] {
+        if !rustix::fs::stat(source)
+            .is_ok_and(|stat| stat.st_uid != rustix::process::geteuid().as_raw())
+        {
+            continue;
+        }
+        let mut policy = approved(&format!("{parent}/{name}"));
+        let mut mounts = Vec::new();
+        if parent != source {
+            // Exercise a pinned read-only carveout as well as approved writes to /etc.
+            policy
+                .entries
+                .push(path_entry(parent, FileSystemAccessMode::Read));
+            mounts.extend(["--ro-bind", source, parent]);
+        }
+        let run = |mounts: &[&str]| {
+            run_with_mounts(&policy, "/private", "/tmp/public", "echo started", mounts)
+        };
+        let output = run(&mounts);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.stdout, b"started\n");
+        mounts.extend(["--bind", source, "/alias"]);
+        let output = run(&mounts);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("error building bubblewrap command"),
+            "{output:?}"
+        );
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
 }
 
 #[test_case::test_case("workspace", "shared", false; "sibling_roots")]

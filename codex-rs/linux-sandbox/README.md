@@ -124,9 +124,18 @@ commands that would enter the bubblewrap path.
   "**/*.env" = "none"
   ```
 
-- When bubblewrap is active, symlink-in-path and non-existent protected paths inside
-  writable roots are blocked by mounting `/dev/null` on the symlink or first
-  missing component.
+- Under writable roots, Bubblewrap normally masks the first missing component
+  of a protected path. Codex rejects `deny_read` paths that cross a writable
+  symlink.
+- For a missing `deny_read` path such as `/etc/kubernetes`, Codex can skip the
+  mask when another user owns the parent and the kernel denies creation there.
+  The parent and its ancestors must be mount points so the command cannot
+  replace the parent by renaming it or moving an ancestor. Codex also checks
+  for other mounts of the same path, which can have different permissions
+  or present a different owner.
+  If the host later creates the path, the running command and its children
+  can read it if host permissions allow. A fresh sandbox checks again and
+  masks the path if it exists.
 - When bubblewrap is active, the helper explicitly isolates the user namespace via
   `--unshare-user`. By default it also creates a PID namespace via `--unshare-pid`.
 - When bubblewrap is active and network is restricted without proxy routing, the helper also
