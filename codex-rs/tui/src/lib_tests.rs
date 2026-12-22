@@ -77,6 +77,43 @@ async fn cloud_startup_by_id_selects_the_unattached_thread() -> color_eyre::Resu
 }
 
 #[tokio::test]
+async fn startup_account_errors_preserve_typed_diagnostics() -> color_eyre::Result<()> {
+    let home = TempDir::new()?;
+    let config = build_config(&home).await?;
+    let (client, mut commands, _events) =
+        codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+    let mut server = AppServerSession::new(
+        backend_id::BackendId::new(),
+        AppServerClient::Cloud(client),
+        ThreadParamsMode::Cloud,
+    );
+    let mut messages = Vec::new();
+    for reply in [
+        Ok(Err(codex_app_server_protocol::JSONRPCErrorError {
+            code: -32603,
+            message: "workspace routing discovery timed out".into(),
+            data: None,
+        })),
+        Err(std::io::Error::other("connection closed")),
+        Ok(Ok(serde_json::json!({}))),
+    ] {
+        let (result, ()) = tokio::join!(get_login_status(&mut server, &config), async {
+            let command = commands.recv().await.expect("account/read request");
+            command.response.send(reply).unwrap();
+        });
+        let error = result.unwrap_err();
+        assert!(error.is::<TypedRequestError>());
+        messages.push(error.to_string());
+    }
+    insta::assert_snapshot!(messages.join("\n"), @"
+        account/read failed: workspace routing discovery timed out (code -32603)
+        account/read transport error: connection closed
+        account/read response decode error: missing field `requiresOpenaiAuth`
+    ");
+    Ok(())
+}
+
+#[tokio::test]
 async fn server_account_requirement_controls_login_screen() -> color_eyre::Result<()> {
     for requires_openai_auth in [false, true] {
         let home = TempDir::new()?;

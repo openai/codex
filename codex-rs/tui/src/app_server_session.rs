@@ -1391,7 +1391,7 @@ impl AppServerSession {
         let request_id = self.next_request_id();
         account::read_account(&self.request_handle, request_id)
             .await
-            .map_err(|err| bootstrap_request_error("account/read failed", err))
+            .map_err(color_eyre::Report::new)
     }
 
     pub(crate) async fn next_event(&mut self) -> Option<AppServerSessionEvent> {
