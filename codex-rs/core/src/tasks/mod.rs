@@ -7,6 +7,7 @@ mod user_shell;
 mod worker;
 
 use std::future::Future;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
@@ -35,7 +36,6 @@ use crate::session::InputQueueEntry;
 use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
-use crate::session::turn::McpStartupRequirements;
 use crate::session::turn_context::NewTurnContextOptions;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_recording::Recording;
@@ -663,13 +663,14 @@ impl Session {
         true
     }
 
-    /// Closes admission, or returns the regular turn's sampling state if a steer won the race.
-    pub(crate) async fn on_task_finished(
+    /// A steer accepted during the flush must win before the turn closes its queue.
+    pub(crate) async fn try_finish_turn(
         self: &Arc<Self>,
         turn_context: Arc<TurnContext>,
-        task_result: SessionTaskResult,
-    ) -> Option<McpStartupRequirements> {
-        let (regular_output, abort, task_error) = match task_result {
+        result: CodexResult<Option<String>>,
+        can_continue: bool,
+    ) -> ControlFlow<()> {
+        let (last_agent_message, abort, task_error) = match result {
             Ok(output) => (output, None, None),
             Err(err) if ends_turn_as_interrupted(&err) => {
                 let error: Option<ErrorEvent> = None;
@@ -680,30 +681,34 @@ impl Session {
                 (None, None, Some(err))
             }
         };
-        // A late steer cannot reopen the stopped rollout after the turn loop has finished.
-        let can_continue =
-            regular_output.is_some() && self.may_continue_sampling(&turn_context).await;
         let (sampling_interrupted, unadmitted_review);
         let (turn_state, finish_recording);
         let (pending_input, outcome_handoff, slot_released) = {
             let mut active = self.active_turn.lock().await;
-            let active_turn = active.as_mut()?;
-            let task = active_turn.task_for(&turn_context)?;
+            let Some(active_turn) = active.as_mut() else {
+                return ControlFlow::Break(());
+            };
+            let Some(task) = active_turn.task_for(&turn_context) else {
+                return ControlFlow::Break(());
+            };
             sampling_interrupted = active_turn
                 .sampling_interrupt
                 .as_ref()
                 .is_some_and(SamplingInterrupt::is_requested);
             if can_continue && !sampling_interrupted && task.pending_input.has_follow_up() {
-                return regular_output.map(|output| output.mcp_startup_requirements);
+                return ControlFlow::Continue(());
             }
             unadmitted_review =
                 matches!(task.admission, TaskAdmission::Pending) && task.kind == TaskKind::Review;
-            let FinishingTask {
+            let Some(FinishingTask {
                 task,
                 state,
                 recorded,
                 ..
-            } = active_turn.finish()?;
+            }) = active_turn.finish()
+            else {
+                return ControlFlow::Break(());
+            };
             (turn_state, finish_recording) = (state, recorded);
             task.handle.detach();
             (task.pending_input, task.outcome_handoff, task.slot_released)
@@ -713,7 +718,6 @@ impl Session {
         turn_context
             .turn_metadata_state
             .cancel_git_enrichment_task();
-        let last_agent_message = regular_output.and_then(|output| output.last_agent_message);
         let (
             turn_had_memory_citation,
             turn_tool_calls,
@@ -988,7 +992,7 @@ impl Session {
         if cleared_active_turn || recheck_deferred_mail {
             self.maybe_start_turn_for_pending_work().await;
         }
-        None
+        ControlFlow::Break(())
     }
 
     async fn finish_turn_diff(&self, turn: &TurnContext, terminal_event: &EventMsg) {

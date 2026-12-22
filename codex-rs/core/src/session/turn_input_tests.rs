@@ -189,7 +189,9 @@ async fn stale_execution_cannot_close_a_reused_turn_id() {
             .abort_turn_if_active(&first, TurnAbortReason::Interrupted, /*error*/ None)
             .await
     );
-    session.on_task_finished(Arc::clone(&first), Ok(None)).await;
+    let _ = session
+        .try_finish_turn(Arc::clone(&first), Ok(None), /*can_continue*/ false)
+        .await;
 
     assert!(
         session

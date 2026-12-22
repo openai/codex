@@ -115,9 +115,9 @@ async fn task_finish_preserves_notification_budget_and_queued_user_input() {
 
     // Stall recording the first batch, then inject while finalization is in progress.
     let state = session.state.lock().await;
-    let finish = session.on_task_finished(Arc::clone(&turn), /*task_result*/ Ok(None));
+    let finish = session.try_finish_turn(Arc::clone(&turn), Ok(None), /*can_continue*/ false);
     let late = vec![notification("late notification".to_string())];
-    tokio::join!(finish, async {
+    let _ = tokio::join!(finish, async {
         while !session
             .active_turn
             .lock()

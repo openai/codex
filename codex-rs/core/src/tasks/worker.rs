@@ -10,17 +10,25 @@ use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
 use crate::state::TaskKind;
+use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::WarningEvent;
 use futures::future::BoxFuture;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 use tracing::trace_span;
 use tracing::warn;
 
+pub(super) enum AttemptOutcome {
+    /// A queued steer can still run even if a hook stopped the prompt before inference.
+    Agent(Option<String>),
+    Finished,
+}
+
 impl Session {
-    pub(super) async fn may_continue_sampling(&self, ctx: &TurnContext) -> bool {
+    async fn may_continue_sampling(&self, ctx: &TurnContext) -> bool {
         ctx.terminal_error.lock().await.is_none() && !self.work_budget().is_exhausted()
     }
 
@@ -76,42 +84,23 @@ impl Session {
         }
         .await;
         loop {
-            // Already queued input needs no terminal flush. If the queue looks
-            // empty, on_task_finished checks for a late steer under the slot lock.
-            let requirements = match task_result {
-                Ok(Some(output))
-                    if !task_cancellation_token.is_cancelled()
-                        && self.may_continue_sampling(&ctx).await
-                        && !SamplingInterrupt::is_requested_for(self, &ctx).await
-                        && matches!(self.has_input_for_sampling(&ctx).await, Ok(true)) =>
-                {
-                    output.mcp_startup_requirements
-                }
-                result => {
-                    // Private reviewers save their transcript together with the terminal event.
-                    // Errors and cancellation retain their existing save path.
-                    if (!self.is_private_guardian_reviewer().await
-                        || task_cancellation_token.is_cancelled()
-                        || result.is_err())
-                        && let Err(err) = self.flush_rollout().await
-                    {
-                        warn!("failed to flush rollout before completing turn: {err}");
-                        let message = format!(
-                            "Failed to save the conversation transcript; \
-                             Codex will continue retrying. Error: {err}"
-                        );
-                        self.send_event(&ctx, EventMsg::Warning(WarningEvent { message }))
-                            .await;
-                    }
-                    if task_cancellation_token.is_cancelled() {
-                        break;
-                    }
-                    let Some(requirements) = self.on_task_finished(Arc::clone(&ctx), result).await
-                    else {
-                        break;
-                    };
-                    requirements
-                }
+            let (result, requirements) = match task_result {
+                Ok(Some(output)) => (
+                    Ok(AttemptOutcome::Agent(output.last_agent_message)),
+                    Some(output.mcp_startup_requirements),
+                ),
+                Ok(None) => (Ok(AttemptOutcome::Finished), None),
+                Err(err) => (Err(err), None),
+            };
+            if self
+                .finish_attempt(&ctx, result, &task_cancellation_token)
+                .await
+                .is_break()
+            {
+                break;
+            }
+            let Some(requirements) = requirements else {
+                break;
             };
             task_result = RegularTask::sample(
                 Arc::clone(self),
@@ -123,5 +112,50 @@ impl Session {
             )
             .await;
         }
+    }
+
+    pub(super) async fn finish_attempt(
+        self: &Arc<Self>,
+        ctx: &Arc<TurnContext>,
+        outcome: CodexResult<AttemptOutcome>,
+        cancellation: &CancellationToken,
+    ) -> ControlFlow<()> {
+        let (result, agent_succeeded) = match outcome {
+            Ok(AttemptOutcome::Agent(message)) => (Ok(message), true),
+            Ok(AttemptOutcome::Finished) => (Ok(None), false),
+            Err(err) => (Err(err), false),
+        };
+        // Queued input can skip the flush. For a steer arriving during the flush,
+        // try_finish_turn checks again under the lock that closes the queue.
+        if agent_succeeded
+            && !cancellation.is_cancelled()
+            && self.may_continue_sampling(ctx).await
+            && !SamplingInterrupt::is_requested_for(self, ctx).await
+            && matches!(self.has_input_for_sampling(ctx).await, Ok(true))
+        {
+            return ControlFlow::Continue(());
+        }
+
+        // Private reviewers save their transcript together with the terminal event.
+        // Errors and cancellation retain their existing save path.
+        if (!self.is_private_guardian_reviewer().await
+            || cancellation.is_cancelled()
+            || result.is_err())
+            && let Err(err) = self.flush_rollout().await
+        {
+            warn!("failed to flush rollout before completing turn: {err}");
+            let message = format!(
+                "Failed to save the conversation transcript; \
+                 Codex will continue retrying. Error: {err}"
+            );
+            self.send_event(ctx, EventMsg::Warning(WarningEvent { message }))
+                .await;
+        }
+        if cancellation.is_cancelled() {
+            return ControlFlow::Break(());
+        }
+        let can_continue = agent_succeeded && self.may_continue_sampling(ctx).await;
+        self.try_finish_turn(Arc::clone(ctx), result, can_continue)
+            .await
     }
 }

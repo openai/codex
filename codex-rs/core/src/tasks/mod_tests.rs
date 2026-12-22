@@ -105,15 +105,17 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
         session
             .spawn_task(Arc::clone(&turn), Vec::new(), PendingTask)
             .await;
-        session.on_task_finished(turn, Ok(None)).await;
+        let _ = session
+            .try_finish_turn(turn, Ok(None), /*can_continue*/ false)
+            .await;
     }
     turn_metrics::register_thread(&session.services.thread_extension_data, &child, &fork);
     let initial = session.new_default_turn().await;
     session
         .spawn_task(Arc::clone(&initial), Vec::new(), PendingTask)
         .await;
-    session
-        .on_task_finished(Arc::clone(&initial), Ok(None))
+    let _ = session
+        .try_finish_turn(Arc::clone(&initial), Ok(None), /*can_continue*/ false)
         .await;
     // A second observer or shutdown action must not report another outcome.
     turn_metrics::record_suspension(&initial);
@@ -122,8 +124,12 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
     session
         .spawn_task(Arc::clone(&follow_up), Vec::new(), PendingTask)
         .await;
-    session
-        .on_task_finished(follow_up, Err(CodexErr::ContextWindowExceeded))
+    let _ = session
+        .try_finish_turn(
+            follow_up,
+            Err(CodexErr::ContextWindowExceeded),
+            /*can_continue*/ false,
+        )
         .await;
 
     turn_metrics::register_thread(
@@ -245,8 +251,12 @@ async fn task_finish_rejects_uploaded_audio_without_losing_other_pending_input()
             metadata: Default::default(),
         }]);
 
-    session
-        .on_task_finished(Arc::clone(&turn_context), /*task_result*/ Ok(None))
+    let _ = session
+        .try_finish_turn(
+            Arc::clone(&turn_context),
+            Ok(None),
+            /*can_continue*/ false,
+        )
         .await;
 
     let history = session.clone_history().await;
@@ -488,7 +498,9 @@ async fn turn_completion_metrics_follow_model_switch(scenario: UsageScenario) {
         Ok(None)
     };
     let expected_root = turn_context.root_turn_id();
-    session.on_task_finished(turn_context, task_result).await;
+    let _ = session
+        .try_finish_turn(turn_context, task_result, /*can_continue*/ false)
+        .await;
     let mut terminal_root = None;
     while let Ok(event) = receiver.try_recv() {
         match event.msg {

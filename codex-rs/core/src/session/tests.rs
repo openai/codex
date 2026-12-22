@@ -12696,7 +12696,8 @@ async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input()
     Arc::make_mut(&mut current.model_info).supports_image_detail_original = true;
     tc.next_step_settings.store(Arc::new(current));
 
-    sess.on_task_finished(Arc::clone(&tc), /*task_result*/ Ok(None))
+    let _ = sess
+        .try_finish_turn(Arc::clone(&tc), Ok(None), /*can_continue*/ false)
         .await;
 
     let history = sess.clone_history().await;
