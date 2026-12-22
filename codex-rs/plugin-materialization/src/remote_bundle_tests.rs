@@ -122,11 +122,15 @@ fn install_requires_a_manifest_at_the_bundle_root() {
 
 #[cfg(unix)]
 #[test]
-fn install_rejects_staging_redirected_into_the_cache() {
+fn symlinked_staging_only_blocks_installs_in_its_marketplace() {
     let home = tempdir().unwrap();
-    let plugins = home.path().join("plugins");
-    fs::create_dir_all(plugins.join("cache")).unwrap();
-    std::os::unix::fs::symlink("cache", plugins.join(".remote-plugin-install-staging")).unwrap();
+    let marketplace = home.path().join("plugins/cache/openai-curated-remote");
+    fs::create_dir_all(&marketplace).unwrap();
+    std::os::unix::fs::symlink(
+        &marketplace,
+        marketplace.join(".remote-plugin-install-staging"),
+    )
+    .unwrap();
 
     assert!(matches!(
         install_linear(home.path(), valid_remote_plugin_bundle()),
@@ -134,6 +138,11 @@ fn install_rejects_staging_redirected_into_the_cache() {
             PluginStoreError::Invalid(_)
         ))
     ));
+
+    let mut workspace = valid_remote_plugin_bundle();
+    workspace.scope = RemotePluginScope::Workspace;
+    workspace.plugin_id.marketplace_name = REMOTE_WORKSPACE_MARKETPLACE_NAME.into();
+    install_linear(home.path(), workspace).unwrap();
 }
 
 #[test]
@@ -167,7 +176,9 @@ fn stages_the_bundle_and_receipt_before_upgrade_or_rollback() {
     let store = PluginStore::new(home.path().to_owned());
     let id = valid_remote_plugin_bundle().plugin_id;
     let live = store.plugin_base_root(&id);
-    let staging = home.path().join("plugins/.remote-plugin-install-staging");
+    let staging = home
+        .path()
+        .join("plugins/cache/openai-curated-remote/.remote-plugin-install-staging");
     let marker = live.join("previous-entry");
     for version in ["1", "2", "1"] {
         let mut bundle = valid_remote_plugin_bundle();

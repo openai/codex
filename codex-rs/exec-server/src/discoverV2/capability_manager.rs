@@ -79,7 +79,7 @@ impl CapabilityManager {
                 Ok::<_, io::Error>((request, locations))
             })
             .await?;
-        self.initialize_watchers(&cached.1).await;
+        self.initialize_watchers(&cached.0, &cached.1).await;
         Ok(cached)
     }
 

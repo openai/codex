@@ -21,6 +21,62 @@ fn notify_event(kind: EventKind, paths: Vec<PathBuf>) -> Event {
 }
 
 #[tokio::test]
+async fn staging_exclusion_preserves_the_live_side_of_a_rename() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path();
+    let staging = cache.join("team/.staging");
+    let staged = staging.join("entry");
+    let live = cache.join("team/plugin");
+    let watcher = Arc::new(FileWatcher::noop());
+    for (from, to) in [(&staged, &live), (&live, &staged)] {
+        let (filtered, mut rx) = watcher.add_subscriber_excluding(vec![staging.clone()]);
+        let (other, mut all) = watcher.add_subscriber();
+        let _filtered = filtered.register_path(cache.to_owned(), /*recursive*/ true);
+        let _other = other.register_path(cache.to_owned(), /*recursive*/ true);
+
+        watcher
+            .send_paths_for_test(vec![from.clone(), to.clone()])
+            .await;
+        drop(filtered);
+        drop(other);
+
+        assert_eq!(rx.recv().await.unwrap().paths, vec![live.clone()]);
+        assert_eq!(
+            all.recv().await.unwrap().paths,
+            vec![staged.clone(), live.clone()]
+        );
+    }
+}
+
+#[tokio::test]
+async fn staging_events_do_not_notify_or_move_unrelated_watches() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().canonicalize().unwrap().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let requested = cache.join("../cache");
+    let skills = dir.path().join("skills");
+    let watcher = Arc::new(FileWatcher::noop());
+    let (subscriber, mut rx) = watcher.add_subscriber_excluding(vec![
+        requested.join("team/.staging"),
+        requested.join("other/.staging"),
+    ]);
+    let _cache = subscriber.register_path(requested.clone(), /*recursive*/ true);
+    let _skills = subscriber.register_path(skills.clone(), /*recursive*/ true);
+
+    // Only a real change outside staging should move the watch off the parent.
+    std::fs::create_dir(&skills).unwrap();
+    watcher
+        .send_paths_for_test(vec![
+            requested.join("team/.staging"),
+            cache.join("other/.staging/entry"),
+        ])
+        .await;
+    assert!(watcher.watch_counts_for_test(&skills).is_none());
+    drop(subscriber);
+    assert_eq!(rx.recv().await, None);
+}
+
+#[tokio::test]
 async fn throttled_receiver_coalesces_within_interval() {
     let (tx, rx) = watch_channel();
     let mut throttled = ThrottledWatchReceiver::new(rx, TEST_THROTTLE_INTERVAL);

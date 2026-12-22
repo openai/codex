@@ -624,10 +624,10 @@ fn stage_remote_plugin_bundle(
     bundle: ValidatedRemotePluginBundle,
     bundle_bytes: Vec<u8>,
 ) -> Result<StagedBundle, RemotePluginBundleInstallError> {
-    let cache = store.root().as_path();
+    let live = store.plugin_base_root(&bundle.plugin_id);
     let directory = tempfile::Builder::new()
         .prefix(".plugin-install-")
-        .tempdir_in(crate::store::staging_dir(cache)?)
+        .tempdir_in(crate::store::staging_dir_for(live.as_path())?)
         .map_err(|e| RemotePluginBundleInstallError::io("failed to stage plugin entry", e))?;
     let entry = directory.path().join("entry");
     let version = entry.join(&bundle.plugin_version);

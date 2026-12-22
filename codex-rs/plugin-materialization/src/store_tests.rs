@@ -286,7 +286,8 @@ fn local_uninstall_does_not_require_remote_staging() {
     let live = store.plugin_base_root(&id);
     fs::create_dir_all(live.as_path()).unwrap();
     fs::write(
-        home.path().join("plugins/.remote-plugin-install-staging"),
+        home.path()
+            .join("plugins/cache/debug/.remote-plugin-install-staging"),
         "",
     )
     .unwrap();
@@ -305,7 +306,7 @@ fn interrupted_cleanup_cannot_block_or_delete_a_reinstall() {
     let live = store.plugin_base_root(&id);
     let live = live.as_path();
     write_remote_entry(live, "1", "old");
-    let staging = staging_dir(store.root().as_path()).unwrap();
+    let staging = staging_dir_for(live).unwrap();
     let removed = detach(live, &staging).unwrap();
     let detached = removed.path().join("entry");
     fs::remove_file(detached.join(REMOTE_PLUGIN_INSTALL_METADATA_FILE)).unwrap();

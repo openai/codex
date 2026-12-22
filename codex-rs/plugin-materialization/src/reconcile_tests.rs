@@ -672,7 +672,9 @@ async fn executor_prunes_only_unlisted_remote_plugins() -> TestResult {
 fn commit_returns_before_deleting_detached_backups() -> TestResult {
     let home = tempfile::tempdir()?;
     let store = PluginStore::try_new(home.path().to_owned())?;
-    let staging = home.path().join("plugins/.remote-plugin-install-staging");
+    let staging = home
+        .path()
+        .join("plugins/cache/openai-curated-remote/.remote-plugin-install-staging");
     cache_remote(&store, "linear")?;
     cache_remote(&store, "slack")?;
     let runtime = tokio::runtime::Builder::new_current_thread()

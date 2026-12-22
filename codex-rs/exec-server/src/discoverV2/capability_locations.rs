@@ -129,7 +129,8 @@ async fn discover_cached_plugins(
                 max_directories: 2_000,
                 max_entries: 20_000,
                 follow_directory_symlinks: true,
-                prune_hidden_directories: false,
+                // Hidden aliases must not shadow real marketplaces.
+                prune_hidden_directories: true,
             },
             /*sandbox*/ None,
         )

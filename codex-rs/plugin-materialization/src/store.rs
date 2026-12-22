@@ -9,6 +9,7 @@ use crate::manifest::PluginManifestFormat;
 use crate::manifest::load_plugin_manifest_with_format;
 use crate::manifest::parse_plugin_manifest;
 use crate::remote::is_valid_remote_plugin_id;
+use codex_core_plugin_common::installed::REMOTE_PLUGIN_STAGING_DIR;
 use codex_core_plugin_common::installed::active_plugin_version;
 use codex_core_plugin_common::plugin_id::PluginId;
 use codex_core_plugin_common::plugin_id::validate_plugin_segment;
@@ -402,7 +403,7 @@ impl PluginStore {
 
     pub fn uninstall_remote(&self, plugin_id: &PluginId) -> Result<(), PluginStoreError> {
         if let Some(root) = self.existing_plugin_root(plugin_id)? {
-            let staging = staging_dir(self.root.as_path())?;
+            let staging = staging_dir_for(root.as_path())?;
             cleanup_backup(detach(root.as_path(), &staging)?);
         }
         Ok(())
@@ -760,17 +761,9 @@ pub(crate) fn replace_remote_plugin_root(
                 "plugin cache entry changed or is locally owned".into(),
             ));
         }
-        let parent = live
-            .parent()
-            .ok_or_else(|| PluginStoreError::Invalid("invalid plugin cache root".into()))?;
-        let cache = parent
-            .parent()
-            .ok_or_else(|| PluginStoreError::Invalid("invalid plugin cache root".into()))?;
         // Recheck the staging root before publication even on first install.
-        let staging = staging_dir(cache)?;
+        let staging = staging_dir_for(live)?;
         let backup = if *before == PluginStoreEntryState::Absent {
-            fs::create_dir_all(parent)
-                .map_err(|e| PluginStoreError::io("failed to create plugin cache directory", e))?;
             None
         } else {
             Some(detach(live, &staging)?)
@@ -796,9 +789,12 @@ pub(crate) fn replace_remote_plugin_root(
     Err(error)
 }
 
-/// Discovery walks the cache. Temporary directories must not disappear underneath that walk.
-pub(crate) fn staging_dir(cache: &Path) -> Result<PathBuf, PluginStoreError> {
-    let staging = cache.with_file_name(".remote-plugin-install-staging");
+/// Each marketplace can be a separate mount. Keep renames within it.
+pub(crate) fn staging_dir_for(live: &Path) -> Result<PathBuf, PluginStoreError> {
+    let marketplace = live
+        .parent()
+        .ok_or_else(|| PluginStoreError::Invalid("invalid plugin cache root".into()))?;
+    let staging = marketplace.join(REMOTE_PLUGIN_STAGING_DIR);
     fs::create_dir_all(&staging)
         .map_err(|e| PluginStoreError::io("failed to create plugin staging directory", e))?;
     if !staging.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {

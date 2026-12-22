@@ -57,6 +57,13 @@ async fn prewarming_resolves_global_locations_without_cwd_or_config() -> anyhow:
             MANIFEST,
         )?;
     }
+    write(
+        temp.path(),
+        "codex/plugins/cache/team/.remote-plugin-install-staging/.plugin-install-1/entry/2.0.0/.codex-plugin/plugin.json",
+        MANIFEST,
+    )?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("team", temp.path().join("codex/plugins/cache/.hidden"))?;
     let metadata = "codex/plugins/cache/team/demo/.codex-remote-plugin-install.json";
     let valid_receipt = r#"{"schema_version":1,"remote_plugin_id":"plugins~demo"}"#;
     write(temp.path(), metadata, valid_receipt)?;
