@@ -74,6 +74,13 @@ async fn identical_user_and_generated_images_share_one_owner_entry() -> anyhow::
     let expected = serde_json::to_value(&items)?;
 
     externalize_rollout_images(home.path(), owner, &mut items).await?;
+    // With no other connections, the standalone writer must finish SQLite cleanup
+    // before a caller independently reopens the database (notably on Windows).
+    let db_path = image_db_path(home.path());
+    let files = std::fs::read_dir(db_path.parent().expect("image DB directory"))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    assert_eq!(files, [db_path]);
 
     for item in &mut items {
         let line = crate::RolloutLine {

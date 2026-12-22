@@ -104,14 +104,21 @@ pub async fn externalize_rollout_images(
     owner: RolloutImageOwner,
     items: &mut [RolloutItem],
 ) -> io::Result<()> {
-    externalize_with_db(
+    let db = OnceCell::new();
+    let result = externalize_with_db(
         codex_home,
         &codex_state::rollout_images::standalone_config(codex_home)?,
-        &OnceCell::new(),
+        &db,
         owner,
         items,
     )
-    .await
+    .await;
+    // The caller may immediately reopen this database in another process. Dropping
+    // the pool alone does not wait for its SQLite worker to release the sidecars.
+    if let Some(db) = db.into_inner() {
+        db.close().await;
+    }
+    result
 }
 
 pub(crate) async fn externalize_with_db(

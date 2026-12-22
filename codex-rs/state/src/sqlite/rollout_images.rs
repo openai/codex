@@ -117,6 +117,11 @@ impl RolloutImageDb {
         Ok(Self { pool, _path: path })
     }
 
+    /// Waits for the SQLite connections to close before releasing the private path guard.
+    pub async fn close(self) {
+        self.pool.close().await;
+    }
+
     /// Starts a transaction for a batch of images from the same rollout.
     pub async fn start_write(&self, owner: RolloutImageOwner) -> io::Result<ImageWrite> {
         let transaction = begin_write_transaction(&self.pool).await?;
