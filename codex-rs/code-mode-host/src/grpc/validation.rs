@@ -6,12 +6,20 @@ pub(super) use codex_code_mode_protocol::grpc::MAX_IDENTIFIER_BYTES;
 pub(super) const MAX_TOOL_FILTERS: usize = 64;
 
 pub(super) fn identifier(value: &str, field: &str) -> Result<(), Status> {
+    identifier_with_limit(value, field, MAX_IDENTIFIER_BYTES)
+}
+
+pub(super) fn identifier_with_limit(
+    value: &str,
+    field: &str,
+    maximum: usize,
+) -> Result<(), Status> {
     if value.is_empty() {
         return Err(Status::invalid_argument(format!(
             "code-mode {field} must not be empty"
         )));
     }
-    bounded(value, MAX_IDENTIFIER_BYTES, field)
+    bounded(value, maximum, field)
 }
 
 pub(super) fn uuid(value: &str, field: &str) -> Result<Uuid, Status> {

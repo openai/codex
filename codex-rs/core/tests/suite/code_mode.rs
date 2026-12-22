@@ -6881,6 +6881,51 @@ text("timer done");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn code_mode_returns_results_under_distinct_long_provider_ids() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = responses::start_mock_server().await;
+    let test = test_codex()
+        .with_model("test-gpt-5.1-codex")
+        .with_config(|config| {
+            config.features.enable(Feature::CodeMode).unwrap();
+            config.features.enable(Feature::CodeModeHost).unwrap();
+            config.code_mode.disable_in_process_fallback = true;
+        })
+        .build(&server)
+        .await?;
+    let prefix = "x".repeat(256);
+    let first = format!("{prefix}a");
+    let second = format!("{prefix}b");
+    let mock = responses::mount_sse_sequence(
+        &server,
+        vec![
+            sse(vec![
+                ev_response_created("resp-1"),
+                ev_custom_tool_call(&first, "exec", "text('first')"),
+                ev_custom_tool_call(&second, "exec", "text('second')"),
+                ev_completed("resp-1"),
+            ]),
+            sse(vec![
+                ev_assistant_message("msg-1", "done"),
+                ev_completed("resp-2"),
+            ]),
+        ],
+    )
+    .await;
+    test.submit_turn("Run both calls").await?;
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 2);
+    for (call_id, expected) in [(&first, "first"), (&second, "second")] {
+        assert_eq!(
+            custom_tool_output_body_and_success(&requests[1], call_id).0,
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn code_mode_notify_injects_additional_exec_tool_output_into_active_context() -> Result<()> {
     skip_if_no_network!(Ok(()));
 

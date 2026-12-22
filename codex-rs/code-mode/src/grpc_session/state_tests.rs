@@ -403,14 +403,21 @@ fn tool_callbacks_must_match_the_executions_enabled_tools() {
 #[test]
 fn execution_call_ids_must_be_bounded() {
     let mut state = SessionState::default();
+    let mut empty = request("execution");
+    empty.tool_call_id.clear();
+    assert_eq!(
+        state.begin_execution(&empty, Arc::new(NoopCodeModeSessionDelegate)),
+        Err("gRPC code-mode host returned an empty tool call ID".to_string())
+    );
+
     let mut oversized = request("execution");
-    oversized.tool_call_id = "x".repeat(grpc::MAX_IDENTIFIER_BYTES + 1);
+    oversized.tool_call_id = "x".repeat(grpc::MAX_TOOL_CALL_ID_BYTES + 1);
 
     assert_eq!(
         state.begin_execution(&oversized, Arc::new(NoopCodeModeSessionDelegate)),
         Err(format!(
             "gRPC code-mode host returned tool call ID exceeding {} bytes",
-            grpc::MAX_IDENTIFIER_BYTES
+            grpc::MAX_TOOL_CALL_ID_BYTES
         ))
     );
     assert!(state.remove_execution("execution").is_none());
@@ -424,12 +431,12 @@ fn notification_call_ids_must_match_their_execution() {
         .expect("register execution");
 
     let mut oversized = notification("execution", /*notification_id*/ 1);
-    oversized.call_id = "x".repeat(grpc::MAX_IDENTIFIER_BYTES + 1);
+    oversized.call_id = "x".repeat(grpc::MAX_TOOL_CALL_ID_BYTES + 1);
     assert_eq!(
         state.admit_notification(&oversized).err(),
         Some(format!(
             "gRPC code-mode host returned notification call ID exceeding {} bytes",
-            grpc::MAX_IDENTIFIER_BYTES
+            grpc::MAX_TOOL_CALL_ID_BYTES
         ))
     );
 

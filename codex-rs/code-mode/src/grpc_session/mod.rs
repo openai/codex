@@ -558,13 +558,16 @@ impl SessionInner {
 }
 
 fn validate_identifier(value: &str, field: &str) -> Result<(), String> {
+    validate_identifier_with_limit(value, field, grpc::MAX_IDENTIFIER_BYTES)
+}
+
+fn validate_identifier_with_limit(value: &str, field: &str, maximum: usize) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("gRPC code-mode host returned an empty {field}"));
     }
-    if value.len() > grpc::MAX_IDENTIFIER_BYTES {
+    if value.len() > maximum {
         return Err(format!(
-            "gRPC code-mode host returned {field} exceeding {} bytes",
-            grpc::MAX_IDENTIFIER_BYTES
+            "gRPC code-mode host returned {field} exceeding {maximum} bytes"
         ));
     }
     Ok(())

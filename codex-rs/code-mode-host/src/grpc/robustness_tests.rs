@@ -93,6 +93,11 @@ async fn rejects_oversized_identifiers_and_subscription_filters() {
         )))
         .await,
     );
+    for tool_call_id in [String::new(), "x".repeat(proto::MAX_TOOL_CALL_ID_BYTES + 1)] {
+        let mut request = execute_request(&session_id, "execution", "text(\"hello\");");
+        request.tool_call_id = tool_call_id;
+        assert_invalid(host.execute(Request::new(request)).await);
+    }
     assert_invalid(
         host.subscribe_to_tool_calls(Request::new(proto::SubscribeToToolCallsRequest {
             heartbeat_interval_s: 0,
