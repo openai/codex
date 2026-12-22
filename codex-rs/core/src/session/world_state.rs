@@ -320,11 +320,11 @@ impl Session {
             realtime
                 .mode_instructions
                 .as_ref()
-                .and_then(|instructions| instructions.start.as_deref())
-                .or(turn_context
-                    .config
-                    .experimental_realtime_start_instructions
-                    .as_deref()),
+                .and_then(|instructions| instructions.start.as_deref()),
+            turn_context
+                .config
+                .experimental_realtime_start_instructions
+                .as_deref(),
             realtime
                 .mode_instructions
                 .as_ref()

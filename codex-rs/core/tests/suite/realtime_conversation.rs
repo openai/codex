@@ -2097,6 +2097,13 @@ async fn two_existing_calls_on_one_thread_keep_distinct_openings_and_saved_tails
         }
     }).collect()).await;
     let api_server = start_mock_server().await;
+    let model = responses::mount_sse_sequence(
+        &api_server,
+        calls
+            .map(|(id, _)| responses::sse(vec![responses::ev_completed(id)]))
+            .into(),
+    )
+    .await;
     let mut builder = test_codex()
         .with_history_mode(ThreadHistoryMode::Paginated)
         .with_config({
@@ -2116,6 +2123,7 @@ async fn two_existing_calls_on_one_thread_keep_distinct_openings_and_saved_tails
         test.codex
             .submit(Op::RealtimeConversationStart(ConversationStartParams {
                 flush_transcript_tail_on_session_end: true,
+                realtime_start_instructions: Some(format!("Voice instructions for {call_id}")),
                 include_startup_context: false,
                 prompt: None,
                 transport: Some(ConversationStartTransport::ExistingCall {
@@ -2146,6 +2154,20 @@ async fn two_existing_calls_on_one_thread_keep_distinct_openings_and_saved_tails
             _ => None,
         })
         .await;
+        // No turn between calls observes the inactive state.
+        test.submit_turn("Continue").await?;
+        let request = model.requests().pop().expect("model request");
+        let instructions = request
+            .message_input_texts("developer")
+            .into_iter()
+            .rfind(|text| text.starts_with("<realtime_conversation>"));
+        assert_eq!(
+            instructions,
+            Some(format!(
+                "<realtime_conversation>\nVoice instructions for {call_id}\n</realtime_conversation>"
+            ))
+        );
+
         test.codex.submit(Op::RealtimeConversationClose).await?;
         wait_for_event_match(&test.codex, |msg| match msg {
             EventMsg::RealtimeConversationClosed(_) => Some(()),

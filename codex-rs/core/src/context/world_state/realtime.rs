@@ -1,5 +1,6 @@
 use super::PreviousSectionState;
 use super::SectionTransition;
+use super::WorldStateHash;
 use super::WorldStateSection;
 use super::WorldStateUpdate;
 use crate::context::ContextualUserFragment;
@@ -20,17 +21,27 @@ pub(crate) struct RealtimeState {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub(crate) struct RealtimeSnapshot {
     active: bool,
+    // Consecutive calls can have no model turn that observes the inactive state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_start_hash: Option<WorldStateHash>,
 }
 
 impl RealtimeState {
     pub(crate) fn new(
         active: bool,
-        start_instructions: Option<&str>,
+        call_start: Option<&str>,
+        configured_start: Option<&str>,
         end_instructions: Option<&str>,
     ) -> Self {
+        // An explicit copy of the default renders exactly like an omitted override.
+        let default_start = configured_start.unwrap_or(codex_prompts::START_INSTRUCTIONS.trim());
+        let call_start = call_start.filter(|text| *text != default_start);
         Self {
-            snapshot: RealtimeSnapshot { active },
-            start_instructions: start_instructions.map(str::to_string),
+            snapshot: RealtimeSnapshot {
+                active,
+                call_start_hash: call_start.filter(|_| active).map(WorldStateHash::from_text),
+            },
+            start_instructions: call_start.or(configured_start).map(str::to_string),
             end_instructions: end_instructions.map(str::to_string),
         }
     }
@@ -44,14 +55,14 @@ impl RealtimeState {
 
     fn render_transition(&self, previous_active: bool) -> Option<super::WorldStateFragment> {
         match (previous_active, self.snapshot.active) {
-            (false, true) => Some(self.render_start()),
+            (_, true) => Some(self.render_start()),
             (true, false) => Some(match self.end_instructions.as_deref() {
                 Some(instructions) => {
                     Box::new(RealtimeEndInstructions::with_instructions(instructions))
                 }
                 None => Box::new(RealtimeEndInstructions::new()),
             }),
-            (false, false) | (true, true) => None,
+            (false, false) => None,
         }
     }
 }
