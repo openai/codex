@@ -213,9 +213,9 @@ async fn reconcile_plugins(
             .iter_mut()
             .find(|entry| entry.key == *session)
         {
-            let recovered = entry.refresh_on_reply && received_reply;
+            let refresh = entry.refresh_on_reply && received_reply;
             entry.refresh_on_reply = !received_reply;
-            if changed || recovered {
+            if changed || refresh {
                 state.invalidate_discovery(Some(session));
             }
         }
@@ -298,7 +298,7 @@ impl ExecutorCapabilityDiscoveryV2Cache {
             }
             entries.push(ReconcileCacheEntry {
                 key: session.clone(),
-                load: None,
+                load: Some(Arc::default()),
                 in_flight: None,
                 refresh_on_reply: false,
             });
@@ -309,7 +309,11 @@ impl ExecutorCapabilityDiscoveryV2Cache {
             return Some(wait.clone());
         }
         entry.in_flight = None;
-        let load = entry.load.get_or_insert_default();
+        let load = entry.load.get_or_insert_with(|| {
+            // An earlier reply must not clear this refresh.
+            entry.refresh_on_reply = true;
+            Arc::default()
+        });
         if load.response.initialized() || load.cooldown_error().is_some() {
             return None;
         }
@@ -352,7 +356,7 @@ impl ExecutorCapabilityDiscoveryV2Cache {
         self.state().invalidate_discovery(session);
     }
 
-    /// Reuse inventories until a change or the first reply after an ambiguous failure.
+    /// Force discovery after reconciliation, even if unchanged.
     pub fn invalidate_plugins(&self, session: Option<&ExecutorSessionKey>) {
         self.state().invalidate_plugins(session);
     }

@@ -316,7 +316,8 @@ For the same marketplace and plugin name, the last successfully prepared
 executor bundle in service order wins. A required bundle with a malformed
 receipt is reinstalled even if the version matches.
 
-Await `Environment::reconcile_plugins()` before invalidating the caller's DiscoveryV2 cache.
+On explicit refresh, invalidate DiscoveryV2 after `Environment::reconcile_plugins()`
+even if it returns `changed: false`.
 Discovery continues while inventory and bundles are downloaded and staged.
 It waits across sessions while the executor commits cache changes. Use concurrent
 request dispatch for unrelated work on the same connection during reconciliation.

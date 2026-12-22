@@ -176,6 +176,7 @@ async fn reconcile_executor() -> anyhow::Result<ReconcileExecutor> {
     let (reply, mut replies) = tokio::sync::mpsc::unbounded_channel();
     let _server = AbortOnDropHandle::new(tokio::spawn(async move {
         let mut socket = accept_async(listener.accept().await?.0).await?;
+        let mut cached_inventory = None;
         while let Some(message) = socket.next().await {
             let Message::Text(text) = message? else {
                 continue;
@@ -198,7 +199,12 @@ async fn reconcile_executor() -> anyhow::Result<ReconcileExecutor> {
                 }
                 Some(CAPABILITIES_DISCOVER_V2_METHOD) => {
                     send.send(CAPABILITIES_DISCOVER_V2_METHOD)?;
-                    current.borrow().clone()
+                    if request["params"]["forceReload"] == true {
+                        cached_inventory = None;
+                    }
+                    cached_inventory
+                        .get_or_insert_with(|| current.borrow().clone())
+                        .clone()
                 }
                 method => anyhow::bail!("unexpected executor method: {method:?}"),
             };
@@ -293,6 +299,43 @@ async fn first_partial_reply_after_timeout_refreshes_once_and_keeps_backoff() ->
 }
 
 #[tokio::test]
+async fn queued_plugin_refresh_reloads_after_an_unchanged_partial_reply() -> anyhow::Result<()> {
+    let ReconcileExecutor {
+        environment,
+        request,
+        inventory,
+        mut calls,
+        reply,
+        _server,
+    } = reconcile_executor().await?;
+    let cache = crate::ExecutorCapabilityDiscoveryV2Cache::default();
+    let read =
+        |mode| cache.discover_with_reconciliation("executor", &environment, request.clone(), mode);
+    let before = read(Disabled).await?;
+    assert_eq!(calls.try_recv()?, CAPABILITIES_DISCOVER_V2_METHOD);
+    assert!(Arc::ptr_eq(&before, &read(Background).await?));
+    assert_eq!(calls.recv().await, Some(PLUGIN_RECONCILE_METHOD));
+
+    cache.invalidate_plugins(/*session*/ None);
+    reply.send(json!({"changed":false, "failedRemotePluginIds":[]}))?;
+    let (after, follow_up) = tokio::join!(read(Blocking), async {
+        assert_eq!(calls.recv().await, Some(PLUGIN_RECONCILE_METHOD));
+        assert!(Arc::ptr_eq(&before, &read(Disabled).await?));
+        inventory.send_replace(slack_inventory());
+        reply.send(json!({"changed":false, "failedRemotePluginIds":["linear"]}))?;
+        anyhow::Ok(())
+    });
+    follow_up?;
+    assert_eq!(
+        *after?,
+        serde_json::from_value::<DiscoverV2CapabilitiesResponse>(slack_inventory())?
+    );
+    assert_eq!(calls.try_recv()?, CAPABILITIES_DISCOVER_V2_METHOD);
+    assert!(calls.try_recv().is_err());
+    Ok(())
+}
+
+#[tokio::test]
 async fn prewarm_waits_but_step_retries_and_refreshes_keep_serving_discovery() -> anyhow::Result<()>
 {
     use codex_otel::MetricsConfig;
@@ -306,10 +349,10 @@ async fn prewarm_waits_but_step_retries_and_refreshes_keep_serving_discovery() -
     let ReconcileExecutor {
         environment,
         request: a,
+        inventory,
         mut calls,
         reply,
         _server,
-        ..
     } = reconcile_executor().await?;
     let telemetry = SessionTelemetry::new(
         ThreadId::new(),
@@ -382,13 +425,21 @@ async fn prewarm_waits_but_step_retries_and_refreshes_keep_serving_discovery() -
     cache.invalidate_discovery(/*session*/ None);
     let after_skills = discover(a.clone(), Background).await?;
     assert_eq!(calls.try_recv()?, read);
+
+    // Another thread installed Slack.
+    inventory.send_replace(slack_inventory());
     cache.invalidate_plugins(/*session*/ None);
     let cached = discover(a.clone(), Background).await?;
     assert!(Arc::ptr_eq(&after_skills, &cached));
     assert_eq!(calls.recv().await, Some(reconcile));
-    // A normal no-op refresh reuses the existing inventory.
     reply.send(json!({"changed":false, "failedRemotePluginIds":[]}))?;
-    assert!(Arc::ptr_eq(&after_skills, &discover(a, Blocking).await?));
+    let refreshed = discover(a.clone(), Blocking).await?;
+    assert_eq!(
+        *refreshed,
+        serde_json::from_value::<DiscoverV2CapabilitiesResponse>(slack_inventory())?
+    );
+    assert_eq!(calls.try_recv()?, read);
+    assert!(Arc::ptr_eq(&refreshed, &discover(a, Background).await?));
     assert!(calls.try_recv().is_err());
 
     // Shared, disabled and cached lookups did not add attempts.
