@@ -344,6 +344,7 @@ async fn daemon_startup_falls_back_only_for_implicit_endpoints() -> color_eyre::
         let state_path = config.sqlite_config().state_db_path();
         let result = start_app_server(
             &mut target,
+            &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
             Arg0DispatchPaths::default(),
             config,
             Vec::new(),

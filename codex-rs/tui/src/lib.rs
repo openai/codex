@@ -433,10 +433,13 @@ impl AppServerTarget {
         auth_config
     }
 
-    async fn connect_session(&self, config: &Config) -> color_eyre::Result<AppServerClient> {
+    async fn connect_session(
+        &self,
+        prefer_search_mcp: bool,
+    ) -> color_eyre::Result<AppServerClient> {
         let mut client = app_server_connection::connect(self).await?;
         if matches!(self, Self::LocalDaemon { .. })
-            && config.features.enabled(Feature::PreferSearchMcp)
+            && prefer_search_mcp
             && let AppServerClient::Remote(daemon) = &mut client
             && update_versions::daemon_supports_search_mcp(
                 env!("CARGO_PKG_VERSION"),
@@ -522,6 +525,7 @@ async fn maybe_probe_default_daemon_socket(codex_home: &Path) -> Option<Absolute
 #[allow(clippy::too_many_arguments)]
 async fn start_app_server(
     target: &mut AppServerTarget,
+    settings: &LocalSettings,
     arg0_paths: Arg0DispatchPaths,
     config: Config,
     cli_kv_overrides: Vec<(String, toml::Value)>,
@@ -542,7 +546,7 @@ async fn start_app_server(
         )
         .await;
     }
-    if let Some(client) = connect_or_fallback(target, &config).await? {
+    if let Some(client) = connect_or_fallback(target, settings.prefer_search_mcp).await? {
         return Ok(client);
     }
     start_embedded_app_server(
@@ -563,12 +567,12 @@ async fn start_app_server(
 
 async fn connect_or_fallback(
     target: &mut AppServerTarget,
-    config: &Config,
+    prefer_search_mcp: bool,
 ) -> color_eyre::Result<Option<AppServerClient>> {
     if *target == AppServerTarget::Embedded {
         return Ok(None);
     }
-    match target.connect_session(config).await {
+    match target.connect_session(prefer_search_mcp).await {
         Ok(client) => Ok(Some(client)),
         Err(err) => match target {
             AppServerTarget::LocalDaemon {
@@ -610,6 +614,7 @@ pub(crate) async fn start_app_server_for_picker(
         codex_app_server_client::EmbeddedNetworkPolicy::load(&loader_overrides).await;
     let app_server = start_app_server(
         &mut target,
+        &LocalSettings::from_layers(&config.codex_home, &config.config_layer_stack)?,
         Arg0DispatchPaths::default(),
         config.clone(),
         cli_kv_overrides,
@@ -640,10 +645,8 @@ async fn start_embedded_app_server_for_test(
     config: &Config,
     arg0_paths: Arg0DispatchPaths,
 ) -> color_eyre::Result<AppServerSession> {
-    let mut target = AppServerTarget::Embedded;
     // Keep the shared test fixture's frame independent of embedded startup size.
-    let app_server = Box::pin(start_app_server(
-        &mut target,
+    let app_server = Box::pin(start_embedded_app_server(
         arg0_paths,
         config.clone(),
         Vec::new(),
@@ -658,8 +661,8 @@ async fn start_embedded_app_server_for_test(
     .await?;
     Ok(AppServerSession::new(
         crate::backend_id::BackendId::new(),
-        app_server,
-        target.thread_params_mode(),
+        AppServerClient::InProcess(app_server),
+        ThreadParamsMode::Embedded,
     )
     .with_local_codex_home(&config.codex_home))
 }
@@ -1365,39 +1368,42 @@ async fn run_ratatui_app(
     let launch_cwd = initial_config.cwd.clone();
     let launch_storage = initial_config.sqlite_config().clone();
     let (mut connected_client, network_policy) = connection.unzip();
-    let mut connect =
-        async |target: &mut AppServerTarget, config: &Config, bundle: &CloudConfigBundleLoader| {
-            if let Some(client) = connected_client.take() {
-                return Ok(client);
-            }
-            let mut config = config.clone();
-            let requirements = config.config_layer_stack.requirements_toml();
-            if config.cwd != launch_cwd && requirements.sqlite_home == launch_home {
-                config.sqlite = if requirements.log_dir == launch_logs {
-                    launch_storage.clone().enable_delete_mode_on_nfs(
-                        requirements
-                            .unsafe_enforce_sqlite_journal_mode
-                            .unwrap_or_default(),
-                    )
-                } else {
-                    config.sqlite.with_state_home_from(&launch_storage)?
-                };
-            }
-            Box::pin(start_app_server(
-                target,
-                arg0_paths.clone(),
-                config,
-                cli_kv_overrides.clone(),
-                loader_overrides.clone(),
-                strict_config,
-                bundle.clone(),
-                feedback.clone(),
-                environment_manager.clone(),
-                embedded_network_policy.clone(),
-                &mut embedded_storage,
-            ))
-            .await
-        };
+    let mut connect = async |target: &mut AppServerTarget,
+                             config: &Config,
+                             settings: &LocalSettings,
+                             bundle: &CloudConfigBundleLoader| {
+        if let Some(client) = connected_client.take() {
+            return Ok(client);
+        }
+        let mut config = config.clone();
+        let requirements = config.config_layer_stack.requirements_toml();
+        if config.cwd != launch_cwd && requirements.sqlite_home == launch_home {
+            config.sqlite = if requirements.log_dir == launch_logs {
+                launch_storage.clone().enable_delete_mode_on_nfs(
+                    requirements
+                        .unsafe_enforce_sqlite_journal_mode
+                        .unwrap_or_default(),
+                )
+            } else {
+                config.sqlite.with_state_home_from(&launch_storage)?
+            };
+        }
+        Box::pin(start_app_server(
+            target,
+            settings,
+            arg0_paths.clone(),
+            config,
+            cli_kv_overrides.clone(),
+            loader_overrides.clone(),
+            strict_config,
+            bundle.clone(),
+            feedback.clone(),
+            environment_manager.clone(),
+            embedded_network_policy.clone(),
+            &mut embedded_storage,
+        ))
+        .await
+    };
     if cli.resume_picker && network_policy.is_none() {
         draw_loading_sessions(&mut tui)?;
     }
@@ -1407,6 +1413,7 @@ async fn run_ratatui_app(
             connect(
                 &mut app_server_target,
                 &initial_config,
+                &local_settings,
                 &cloud_config_bundle,
             ),
         )
@@ -1607,7 +1614,12 @@ async fn run_ratatui_app(
             let client = startup_draft
                 .run_until(
                     &mut tui,
-                    connect(&mut app_server_target, &selected, &cloud_config_bundle),
+                    connect(
+                        &mut app_server_target,
+                        &selected,
+                        &local_settings,
+                        &cloud_config_bundle,
+                    ),
                 )
                 .await??;
             let mut server =
@@ -2038,7 +2050,12 @@ async fn run_ratatui_app(
         None => match startup_draft
             .run_until(
                 &mut tui,
-                connect(&mut app_server_target, &config, &cloud_config_bundle),
+                connect(
+                    &mut app_server_target,
+                    &config,
+                    &local_settings,
+                    &cloud_config_bundle,
+                ),
             )
             .await
         {
@@ -2155,7 +2172,12 @@ async fn run_ratatui_app(
                 // Keep the reconnect off the poll frame shared with later session transitions.
                 let client = boxed_future!(startup_draft.run_until(
                     &mut tui,
-                    connect(&mut app_server_target, &config, &cloud_config_bundle),
+                    connect(
+                        &mut app_server_target,
+                        &config,
+                        &local_settings,
+                        &cloud_config_bundle
+                    ),
                 ))
                 .await??;
                 app_server = AppServerSession::new(

@@ -398,26 +398,11 @@ async fn startup_fallback_requires_no_established_backend() -> Result<()> {
     ] {
         let mut target = daemon_target.clone();
         target.preserve_selected_backend(&selection);
-        let loader = LoaderOverrides::without_managed_config_for_tests();
-        let policy = codex_app_server_client::EmbeddedNetworkPolicy::load(&loader).await;
-        let result = crate::start_app_server(
-            &mut target,
-            Default::default(),
-            app.config.clone(),
-            Vec::new(),
-            loader,
-            /*strict_config*/ false,
-            crate::CloudConfigBundleLoader::default(),
-            codex_feedback::CodexFeedback::new(),
-            Arc::clone(&app.environment_manager),
-            policy,
-            &mut codex_app_server_client::EmbeddedStorage::default(),
-        )
-        .await;
+        let result =
+            crate::connect_or_fallback(&mut target, app.local_settings.prefer_search_mcp).await;
         if matches!(selection, SessionSelection::StartFresh) {
-            let client = result?;
+            assert!(result?.is_none());
             assert_eq!(target, AppServerTarget::Embedded);
-            client.shutdown().await?;
         } else {
             assert!(
                 result.is_err(),

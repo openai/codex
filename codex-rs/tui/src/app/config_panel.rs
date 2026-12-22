@@ -45,11 +45,13 @@ impl App {
             .load_local_config(Some(cwd))
             .await
             .wrap_err_with(|| format!("Failed to rebuild config for cwd {}", cwd.display()))?;
-        let settings = LocalSettings::from_bootstrap(
+        let mut settings = LocalSettings::from_bootstrap(
             &bootstrap,
             self.local_settings.codex_home.clone(),
             crate::system_motion::mode(),
         )?;
+        // Closing the picker does not restart services or apply pending feature changes.
+        settings.prefer_search_mcp = self.local_settings.prefer_search_mcp;
         // A different launch directory must not lift the active chat's opt-out.
         let show_raw_agent_reasoning = bootstrap
             .config_toml

@@ -727,6 +727,7 @@ pub(super) async fn run_main_inner(
             .run_until(worktree_startup::prepare(
                 &mut cli,
                 config.clone(),
+                &local_settings,
                 &mut overrides,
                 cli_kv_overrides.clone(),
                 loader_overrides.clone(),
@@ -869,7 +870,10 @@ pub(super) async fn run_main_inner(
     }
     let connection = if connect_now
         && let Some(client) = startup_draft
-            .run_until(connect_or_fallback(&mut app_server_target, &config))
+            .run_until(connect_or_fallback(
+                &mut app_server_target,
+                local_settings.prefer_search_mcp,
+            ))
             .await?
             .inspect_err(|_| clear_inline_loading(startup_draft.tui_mut(), &cli))
             .map_err(startup_io_error)?
@@ -914,7 +918,13 @@ pub(super) async fn run_main_inner(
     );
     let environment_manager = Arc::new(
         prepared_environment_manager
-            .build(Some(local_runtime_paths), config.http_client_factory())
+            .build(
+                Some(local_runtime_paths),
+                // MCP can send sensitive headers independently of the server's model provider.
+                local_settings
+                    .http_client_factory(&config.application_network_policy)
+                    .with_sensitive_header_protection(),
+            )
             .map_err(std::io::Error::other)?,
     );
 

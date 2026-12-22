@@ -166,6 +166,7 @@ async fn latest_thread_cwd(path: Option<PathBuf>, fallback: PathBuf) -> PathBuf 
 pub(super) async fn prepare(
     cli: &mut Cli,
     source: Config,
+    settings: &LocalSettings,
     overrides: &mut ConfigOverrides,
     cli_overrides: Vec<(String, toml::Value)>,
     loader_overrides: LoaderOverrides,
@@ -199,6 +200,7 @@ pub(super) async fn prepare(
         let mut lookup_target = target.clone();
         let client = Box::pin(start_app_server(
             &mut lookup_target,
+            settings,
             arg0_paths.clone(),
             lookup_config,
             cli_overrides.clone(),

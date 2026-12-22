@@ -406,8 +406,11 @@ pub(super) async fn start_app_server_for_session_command(
     );
     // An implicit daemon can accept the socket probe but reject initialization.
     // Check for a live daemon before embedded startup can recover local storage.
+    let search = config
+        .features
+        .enabled(codex_features::Feature::PreferSearchMcp);
     let app_server =
-        if let Some(client) = super::connect_or_fallback(&mut app_server_target, &config).await? {
+        if let Some(client) = super::connect_or_fallback(&mut app_server_target, search).await? {
             client
         } else {
             if command == SessionCommand::Queue {

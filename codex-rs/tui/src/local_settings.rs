@@ -21,6 +21,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LocalSettings {
+    pub(crate) prefer_search_mcp: bool,
     pub(crate) audio: Result<codex_config::config_toml::RealtimeAudioToml, String>,
     pub(crate) tui: Tui,
     pub(crate) transcript_mode: TranscriptMode,
@@ -57,7 +58,6 @@ pub(crate) fn client_features(bootstrap: &ConfigTomlLoadResult) -> impl Fn(Featu
 }
 
 impl LocalSettings {
-    #[cfg(not(debug_assertions))]
     pub(crate) fn http_client_factory(
         &self,
         policy: &codex_http_client::NetworkPolicy,
@@ -123,6 +123,7 @@ impl LocalSettings {
             respect_system_proxy: enabled(Feature::RespectSystemProxy),
             system_proxy_fallback: enabled(Feature::SystemProxyFallback),
             psp: enabled(Feature::Psp),
+            prefer_search_mcp: enabled(Feature::PreferSearchMcp),
             audio: Ok(Default::default()),
             transcript_mode: TranscriptMode::resolve(
                 tui.fullscreen_transcript,
