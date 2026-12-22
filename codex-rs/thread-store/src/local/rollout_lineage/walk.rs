@@ -27,6 +27,7 @@ enum NextRollout {
 }
 
 pub(in crate::local) struct LineageWalk<'a> {
+    project_missing: bool,
     store: &'a LocalThreadStore,
     requested_thread_id: ThreadId,
     mode: LineageResolutionMode,
@@ -48,6 +49,7 @@ impl<'a> LineageWalk<'a> {
         excluded: Option<&'a HashMap<ThreadId, FailedAncestor>>,
     ) -> Self {
         Self {
+            project_missing: false,
             store,
             requested_thread_id,
             mode,
@@ -71,6 +73,12 @@ impl<'a> LineageWalk<'a> {
             /*initial_path*/ None,
             /*excluded*/ None,
         )
+    }
+
+    /// Only readers of projected rows need replay. Resolving paths needs headers alone.
+    pub(in crate::local) fn with_missing_history_replay(mut self) -> Self {
+        self.project_missing = true;
+        self
     }
 
     /// Opens all remaining ancestors, oldest first in the resulting lineage.
@@ -238,6 +246,12 @@ impl<'a> LineageWalk<'a> {
             end,
             hides_parent: bounds.hides_parent,
         });
+        if self.project_missing
+            && let Some(segment) = self.segments.last()
+        {
+            super::super::thread_history_materialization::materialize_missing(store, segment)
+                .await?;
+        }
         Ok(true)
     }
 }

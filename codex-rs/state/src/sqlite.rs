@@ -153,7 +153,7 @@ const THREAD_HISTORY_DB: RuntimeDbSpec = RuntimeDbSpec {
     open_phase: "open_thread_history",
     migrate_phase: "migrate_thread_history",
     background_reclamation: false,
-    recovery: RecoveryMode::Unavailable,
+    recovery: RecoveryMode::BackupAndRebuild,
 };
 
 const RUNTIME_DBS: [RuntimeDbSpec; 7] = [

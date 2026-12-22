@@ -119,7 +119,7 @@ pub(in crate::local) async fn read_history_head(
     )
     .await?;
     let pool = store.thread_history_db().await?;
-    let mut lineage = LineageWalk::for_history_page(store, thread_id);
+    let mut lineage = LineageWalk::for_history_page(store, thread_id).with_missing_history_replay();
     read_history_head_from_segments(pool, &mut lineage, thread_id).await
 }
 
@@ -138,7 +138,8 @@ pub(in crate::local) async fn list_turns(
     .await?;
     validate_page_size(params.page_size)?;
     let pool = store.thread_history_db().await?;
-    let mut lineage = LineageWalk::for_history_page(store, params.thread_id);
+    let mut lineage =
+        LineageWalk::for_history_page(store, params.thread_id).with_missing_history_replay();
     let page_options = TurnReadOptions {
         include_sources: options.include_sources && store.turn_metadata_enabled().await,
         ..options
@@ -255,7 +256,8 @@ pub(in crate::local) async fn list_items(
     }
     validate_page_size(params.page_size)?;
     let pool = store.thread_history_db().await?;
-    let mut lineage = LineageWalk::for_history_page(store, params.thread_id);
+    let mut lineage =
+        LineageWalk::for_history_page(store, params.thread_id).with_missing_history_replay();
     let mut page = page_item_rows(pool, &mut lineage, &params).await?;
     hydrate_projected_payloads(
         store,

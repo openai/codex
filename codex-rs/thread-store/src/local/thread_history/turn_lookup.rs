@@ -165,9 +165,7 @@ WHERE thread_id = ?
     .bind(end_ordinal)
     .fetch_optional(pool)
     .await
-    .map_err(|err| ThreadStoreError::Internal {
-        message: format!("failed to resolve logical turn: {err}"),
-    })
+    .map_err(thread_history_error)
     .map(|row| {
         row.map(|row| TurnRow {
             rollout_id: segment.rollout_id(),

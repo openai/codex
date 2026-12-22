@@ -226,6 +226,7 @@ fn thread_section_store_error(
         | ThreadStoreError::Conflict { .. }
         | ThreadStoreError::Retryable { .. }
         | ThreadStoreError::OutcomeUnknown { .. }
+        | ThreadStoreError::HistoryCorrupt { .. }
         | ThreadStoreError::Internal { .. }) => {
             let action = operation
                 .strip_prefix("threadSection/")

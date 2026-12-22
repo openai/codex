@@ -70,6 +70,10 @@ pub enum ThreadStoreError {
         message: String,
     },
 
+    /// SQLite reported corruption in the rebuildable local history projection.
+    #[error("thread-store internal error: {message}")]
+    HistoryCorrupt { message: String },
+
     /// Catch-all for implementation failures that do not fit a more specific category.
     ///
     /// This includes unclassified failures: callers must not infer retryability or whether a
@@ -94,6 +98,7 @@ impl ThreadStoreError {
             | Self::Unsupported { .. }
             | Self::Retryable { .. }
             | Self::OutcomeUnknown { .. }
+            | Self::HistoryCorrupt { .. }
             | Self::Internal { .. } => false,
         }
     }

@@ -92,6 +92,9 @@ pub(in crate::local) async fn search_thread_occurrences(
                 .ok_or_else(|| invalid_cursor("position outside thread lineage"))
         })
         .transpose()?;
+    for segment in lineage.segments() {
+        super::super::thread_history_materialization::materialize_missing(store, segment).await?;
+    }
     let pool = store.thread_history_db().await?;
     let mut items = Vec::with_capacity(params.page_size);
     let mut effective_turn_ordinals = HashMap::new();

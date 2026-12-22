@@ -17,6 +17,7 @@ use tracing::warn;
 
 use super::LocalThreadStore;
 use super::rollout_lineage::AncestorReads;
+use super::rollout_lineage::RolloutLineageSegment;
 use super::thread_history::ProjectedRolloutLine;
 use super::thread_history::RolloutProjectionStep;
 use crate::ThreadStoreError;
@@ -30,9 +31,46 @@ const SQLITE_PROJECTION_ANOMALY_METRIC: &str = "codex.thread_history.sqlite_proj
 const BATCH_SOURCE_BYTES: u64 = 1024 * 1024;
 const BATCH_STEPS: usize = 256;
 
+#[derive(Clone)]
 struct ProjectionRollout {
     path: PathBuf,
     reads: AncestorReads,
+}
+
+/// A checkpoint can cover just one committed batch or a fork's inherited prefix.
+pub(super) async fn materialize_missing(
+    store: &LocalThreadStore,
+    segment: &RolloutLineageSegment,
+) -> ThreadStoreResult<()> {
+    let id = segment.rollout_id;
+    let path = &segment.rollout_path;
+    if let Some(end) = segment.end {
+        // Require the recorded prefix on this copy. Never accept a shorter ancestor.
+        let reads =
+            AncestorReads::new(std::collections::HashMap::from([(path.clone(), (end, id))]));
+        return materialize_to_sqlite_with_reads(store, id, path, &reads).await;
+    }
+    if let Some(state) = super::thread_history::projection_state(store, id).await? {
+        // A live writer publishes its own pending edits. Cold reads must catch
+        // up even when the previous replay stopped after a committed batch.
+        if store.live_recorders.lock().await.contains_key(&id) {
+            return Ok(());
+        }
+        if let Ok(file) = tokio::fs::metadata(codex_rollout::plain_rollout_path(path)).await
+            && state.next_byte_offset == file.len()
+        {
+            return Ok(());
+        }
+    } else if !codex_rollout::read_rollout_lines(path, |lines| {
+        Ok(lines.nth(1).transpose()?.is_some())
+    })
+    .await
+    .map_err(thread_store_io_error)?
+    {
+        // A newly reverted rollout may have only a replaceable header.
+        return Ok(());
+    }
+    materialize_to_sqlite(store, id, path).await
 }
 
 pub(super) async fn materialize_to_sqlite(
@@ -90,7 +128,11 @@ async fn materialize_projection(
     if store.state_db.is_none() {
         return Ok(());
     }
-    let result = materialize_to_sqlite_with_state_db(store, thread_id, rollout, flushed_len).await;
+    let result = store
+        .with_history_recovery(|| {
+            materialize_to_sqlite_with_state_db(store, thread_id, rollout.clone(), flushed_len)
+        })
+        .await;
     record_projection_outcome(&result);
     result
 }

@@ -171,7 +171,9 @@ pub struct LocalThreadStore {
     live_writer_locks: Arc<LiveWriterLocks>,
     writer_lock_coordinator: Arc<WriterLockCoordinator>,
     state_db: Option<StateDbHandle>,
-    thread_history_db: Arc<OnceCell<sqlx::SqlitePool>>,
+    thread_history_db: Arc<OnceCell<codex_state::ThreadHistoryDb>>,
+    /// Only needed if a query discovers corruption after the initial open.
+    recovered_history_db: Arc<OnceCell<sqlx::SqlitePool>>,
     /// Queue local history writers before they take a pool connection so readers
     /// can use the other connections while SQLite's single writer is busy.
     thread_history_writer: Arc<Semaphore>,
@@ -316,6 +318,7 @@ impl LocalThreadStore {
             writer_lock_coordinator,
             state_db,
             thread_history_db: Arc::new(OnceCell::new()),
+            recovered_history_db: Arc::default(),
             thread_history_writer: Arc::new(Semaphore::new(/* permits */ 1)),
             turn_changes: Default::default(),
             thread_data_cleanup: None,
@@ -367,14 +370,55 @@ impl LocalThreadStore {
                 operation: "paginated_history",
             });
         }
-        self.thread_history_db
-            .get_or_try_init(|| async {
-                codex_state::open_thread_history_db(&self.config.sqlite).await
-            })
+        if let Some(pool) = self.recovered_history_db.get() {
+            return Ok(pool);
+        }
+        let database = self
+            .thread_history_db
+            .get_or_try_init(|| codex_state::ThreadHistoryDb::open(&self.config.sqlite))
             .await
             .map_err(|err| ThreadStoreError::Internal {
                 message: format!("failed to open thread history database: {err}"),
+            })?;
+        if !database.pool.is_closed() {
+            return Ok(&database.pool);
+        }
+        // A failed backup leaves the old pool closed. Retry on the next access.
+        self.recover_history_db(database).await
+    }
+
+    async fn recover_history_db(
+        &self,
+        database: &codex_state::ThreadHistoryDb,
+    ) -> ThreadStoreResult<&sqlx::SqlitePool> {
+        self.recovered_history_db
+            .get_or_try_init(|| database.recover(&self.config.sqlite))
+            .await
+            .map_err(|err| ThreadStoreError::Internal {
+                message: format!("failed to rebuild thread history database: {err}"),
             })
+    }
+
+    /// Retry only reads and checkpointed projections. Never repeat a rollout append.
+    async fn with_history_recovery<T, F>(&self, operation: impl Fn() -> F) -> ThreadStoreResult<T>
+    where
+        F: std::future::Future<Output = ThreadStoreResult<T>>,
+    {
+        if self.recovered_history_db.get().is_some() {
+            return operation().await;
+        }
+        let result = operation().await;
+        if matches!(result, Err(ThreadStoreError::HistoryCorrupt { .. }))
+            && let Some(database) = self.thread_history_db.get()
+        {
+            tracing::warn!("Rebuilding corrupt thread history from saved rollouts");
+            self.recover_history_db(database).await?;
+        }
+        // A nested projection or a concurrent read may have switched pools too.
+        if self.recovered_history_db.get().is_some() {
+            return operation().await;
+        }
+        result
     }
 
     /// Read a local rollout-backed thread by path.
@@ -544,7 +588,14 @@ impl LocalThreadStore {
 
     /// Lists projection-backed turns without enabling app-server routing yet.
     pub async fn list_turns(&self, params: ListTurnsParams) -> ThreadStoreResult<TurnPage> {
-        thread_history::list_turns(self, params, thread_history::TurnReadOptions::default()).await
+        self.with_history_recovery(|| {
+            thread_history::list_turns(
+                self,
+                params.clone(),
+                thread_history::TurnReadOptions::default(),
+            )
+        })
+        .await
     }
 
     /// Reads each completed turn's source position in the same snapshot as its summary.
@@ -559,7 +610,8 @@ impl LocalThreadStore {
             turn_id,
             images,
         };
-        thread_history::list_turns(self, params, options).await
+        self.with_history_recovery(|| thread_history::list_turns(self, params.clone(), options))
+            .await
     }
 
     /// Lists items with all image references resolved.
@@ -575,7 +627,8 @@ impl LocalThreadStore {
         params: ListItemsParams,
         images: ImageHydration,
     ) -> ThreadStoreResult<ItemPage> {
-        thread_history::list_items(self, params, images).await
+        self.with_history_recovery(|| thread_history::list_items(self, params.clone(), images))
+            .await
     }
 
     /// Reads the independent realtime projection without starting a runtime.
@@ -583,7 +636,8 @@ impl LocalThreadStore {
         &self,
         params: crate::ListRealtimeParams,
     ) -> ThreadStoreResult<crate::RealtimePage> {
-        thread_history::list_realtime(self, params).await
+        self.with_history_recovery(|| thread_history::list_realtime(self, params.clone()))
+            .await
     }
 
     /// Lists bounded ordinary and realtime items from the rollout projection.
@@ -591,7 +645,8 @@ impl LocalThreadStore {
         &self,
         params: ListTimelineParams,
     ) -> ThreadStoreResult<TimelinePage> {
-        thread_history::list_timeline(self, params).await
+        self.with_history_recovery(|| thread_history::list_timeline(self, params.clone()))
+            .await
     }
 
     /// Searches projection-backed visible messages within one paginated thread.
@@ -599,7 +654,10 @@ impl LocalThreadStore {
         &self,
         params: SearchThreadOccurrencesParams,
     ) -> ThreadStoreResult<ThreadOccurrenceSearchPage> {
-        thread_history::search_thread_occurrences(self, params).await
+        self.with_history_recovery(|| {
+            thread_history::search_thread_occurrences(self, params.clone())
+        })
+        .await
     }
 }
 
@@ -953,7 +1011,10 @@ impl ThreadStore for LocalThreadStore {
             if self.realtime_frames_local_enabled.load(Ordering::Relaxed) {
                 return Ok(true);
             }
-            thread_history::has_canonical_realtime_session(self, thread_id).await
+            self.with_history_recovery(|| {
+                thread_history::has_canonical_realtime_session(self, thread_id)
+            })
+            .await
         })
     }
 
@@ -962,7 +1023,9 @@ impl ThreadStore for LocalThreadStore {
     }
 
     fn read_history_head(&self, thread_id: ThreadId) -> ThreadStoreFuture<'_, ThreadHistoryHead> {
-        Box::pin(thread_history::read_history_head(self, thread_id))
+        Box::pin(
+            self.with_history_recovery(move || thread_history::read_history_head(self, thread_id)),
+        )
     }
 
     fn list_turns(&self, params: ListTurnsParams) -> ThreadStoreFuture<'_, TurnPage> {
@@ -989,18 +1052,18 @@ impl ThreadStore for LocalThreadStore {
         thread_id: ThreadId,
         realtime_session_id: String,
     ) -> ThreadStoreFuture<'_, Option<Vec<codex_protocol::realtime::RealtimeItem>>> {
-        Box::pin(thread_history::load_realtime_session(
-            self,
-            thread_id,
-            realtime_session_id,
-        ))
+        Box::pin(self.with_history_recovery(move || {
+            thread_history::load_realtime_session(self, thread_id, realtime_session_id.clone())
+        }))
     }
 
     fn load_realtime_session_head(
         &self,
         thread_id: ThreadId,
     ) -> ThreadStoreFuture<'_, Option<String>> {
-        Box::pin(thread_history::load_realtime_session_head(self, thread_id))
+        Box::pin(self.with_history_recovery(move || {
+            thread_history::load_realtime_session_head(self, thread_id)
+        }))
     }
 
     fn search_threads(

@@ -57,6 +57,9 @@ pub(in crate::local) async fn list_timeline(
     let lineage = store
         .resolve_rollout_lineage_for_history_page(params.thread_id)
         .await?;
+    for segment in lineage.segments() {
+        super::super::thread_history_materialization::materialize_missing(store, segment).await?;
+    }
     let pool = store.thread_history_db().await?;
     let cursor = params
         .cursor
@@ -176,7 +179,9 @@ LIMIT ?7
                     .map_err(thread_history_error)?,
                 1 => ThreadTimelineEntry::Item {
                     position,
-                    turn_id: turn_id.ok_or_else(|| thread_history_error("missing turn ID"))?,
+                    turn_id: turn_id.ok_or_else(|| {
+                        thread_history_error(std::io::Error::other("missing turn ID"))
+                    })?,
                     item: Box::new(ThreadItem::new(
                         serde_json::from_str(&item_json).map_err(thread_history_error)?,
                         started_at_ms,
@@ -189,7 +194,11 @@ LIMIT ?7
                         .map_err(thread_history_error)?
                         .into(),
                 },
-                _ => return Err(thread_history_error("invalid timeline entry kind")),
+                _ => {
+                    return Err(thread_history_error(std::io::Error::other(
+                        "invalid timeline entry kind",
+                    )));
+                }
             });
         }
     }

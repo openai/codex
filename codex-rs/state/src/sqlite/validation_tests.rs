@@ -1,4 +1,4 @@
-//! Exercises startup validation, per-file caching, and report-only lazy databases.
+//! Exercises startup validation, per-file caching, and lazy database recovery.
 
 use super::QuickCheckOutcome;
 use super::SqliteQuickCheckManager;
@@ -76,8 +76,6 @@ async fn runtime_opens_recover_or_report_corruption_by_database_policy() -> anyh
 
         if path == sqlite.thread_history_db_path() {
             let telemetry = CorruptionTelemetry::default();
-            // Unrelated corruption must not disable lazy history reads when the
-            // caller has no recovery path. Exercise both migration and reopening.
             for _ in 0..2 {
                 let pool = sqlite
                     .open_thread_history_db(
@@ -93,7 +91,7 @@ async fn runtime_opens_recover_or_report_corruption_by_database_policy() -> anyh
                 );
                 assert_eq!(
                     quick_check(&pool, Instant::now() + Duration::from_secs(/*secs*/ 5)).await?,
-                    QuickCheckOutcome::CorruptedNeedsFixed
+                    QuickCheckOutcome::Complete
                 );
                 pool.close().await;
             }
@@ -104,13 +102,11 @@ async fn runtime_opens_recover_or_report_corruption_by_database_policy() -> anyh
                     tags: BTreeMap::from([("db".to_string(), "thread_history".to_string())]),
                 }]
             );
-            continue;
-        }
-
-        // Recovery happens inside the database opener, without a CLI or app server.
-        for _ in 0..2 {
-            let runtime = StateRuntime::init(sqlite.clone(), "openai".to_string()).await?;
-            runtime.close().await;
+        } else {
+            for _ in 0..2 {
+                let runtime = StateRuntime::init(sqlite.clone(), "openai".to_string()).await?;
+                runtime.close().await;
+            }
         }
         let backups = std::fs::read_dir(home.join("db-backups"))
             .with_context(|| format!("{} corruption did not create a backup", spec.label))?

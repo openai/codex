@@ -394,10 +394,78 @@ async fn close_sqlite_pools(pools: &[Option<&SqlitePool>]) {
 
 /// Open and migrate the rebuildable paginated thread-history database.
 pub async fn open_thread_history_db(sqlite: &SqliteConfig) -> anyhow::Result<SqlitePool> {
+    Ok(ThreadHistoryDb::open(sqlite).await?.pool)
+}
+
+/// A cached history pool and the identity of the file it opened.
+pub struct ThreadHistoryDb {
+    pub pool: SqlitePool,
+    file: file_id::FileId,
+}
+
+impl ThreadHistoryDb {
+    pub async fn open(sqlite: &SqliteConfig) -> anyhow::Result<Self> {
+        let path = sqlite.thread_history_db_path();
+        let _lock = history_recovery_lock(&path).await?;
+        let pool = open_history_under_lock(sqlite).await?;
+        Ok(Self {
+            pool,
+            file: file_id::get_file_id(path)?,
+        })
+    }
+
+    /// A delayed corruption report must never move another client's healthy rebuild.
+    pub async fn recover(&self, sqlite: &SqliteConfig) -> anyhow::Result<SqlitePool> {
+        self.pool.close().await;
+        let path = sqlite.thread_history_db_path();
+        let _lock = history_recovery_lock(&path).await?;
+        match file_id::get_file_id(&path) {
+            Ok(file) if file == self.file => {
+                backup_runtime_db_for_fresh_start(&path).await?;
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        open_history_under_lock(sqlite).await
+    }
+}
+
+// Lock a stable sibling across check, backup and open. The database itself is renamed.
+async fn history_recovery_lock(path: &Path) -> anyhow::Result<std::fs::File> {
+    let lock = tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("sqlite.lock"))
+        .await?
+        .into_std()
+        .await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(lock),
+            Err(std::fs::TryLockError::WouldBlock) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+async fn open_history_under_lock(sqlite: &SqliteConfig) -> anyhow::Result<SqlitePool> {
     let migrator = runtime_thread_history_migrator();
-    sqlite
-        .open_thread_history_db(&migrator, /*telemetry_override*/ None)
-        .await
+    let open = || sqlite.open_thread_history_db(&migrator, /*telemetry_override*/ None);
+    match open().await {
+        // History opens lazily, outside the startup retry. A damaged header can
+        // prevent SQLite from even reaching the standard integrity check.
+        Err(err) if is_sqlite_corruption_error(&err) => {
+            backup_runtime_db_for_fresh_start(&sqlite.thread_history_db_path()).await?;
+            open().await
+        }
+        result => result,
+    }
 }
 
 pub(super) async fn ensure_backfill_state_row_in_pool(

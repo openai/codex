@@ -36,7 +36,7 @@ pub(super) struct FailedAncestor {
 }
 
 impl AncestorReads {
-    pub(super) fn new(cutoffs: HashMap<PathBuf, (HistoryPosition, ThreadId)>) -> Self {
+    pub(in crate::local) fn new(cutoffs: HashMap<PathBuf, (HistoryPosition, ThreadId)>) -> Self {
         Self((!cutoffs.is_empty()).then(|| {
             Arc::new(TrackedAncestors {
                 cutoffs,
