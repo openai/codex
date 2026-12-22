@@ -2,7 +2,63 @@
 
 use super::app_server::configured_thread_session;
 use super::*;
+use crate::AppServerTarget;
+use crate::RemoteAppServerEndpoint;
+use crate::status::remote_connection::remote_connection_status_value;
 use pretty_assertions::assert_eq;
+
+#[tokio::test]
+async fn model_picker_explains_an_older_local_server_catalog() {
+    let (mut chat, _events, _ops) = make_chatwidget_manual(Some("gpt-5.5")).await;
+    let client = "0.177.3";
+    let server = Some("0.157.0");
+    let endpoint = RemoteAppServerEndpoint::UnixSocket {
+        socket_path: AbsolutePathBuf::relative_to_current_dir("daemon.sock").unwrap(),
+    };
+    let local = AppServerTarget::LocalDaemon {
+        endpoint: endpoint.clone(),
+        allow_embedded_fallback: true,
+    };
+
+    // Discovery supplies a live version before ownership has been checked.
+    chat.remote_connection = remote_connection_status_value(&local, server);
+    let version_only = chat.model_menu_warning_line(client);
+    insta::assert_snapshot!(
+        version_only.as_ref().unwrap(),
+        @"Older server v0.157.0 may list fewer models than CLI v0.177.3."
+    );
+    chat.remote_connection.as_mut().unwrap().is_managed_daemon = true;
+    insta::assert_snapshot!(
+        chat.model_menu_warning_line(client).unwrap(),
+        @"Older server v0.157.0 may list fewer models than CLI v0.177.3. To update, see /daemon."
+    );
+    chat.set_feature_enabled(Feature::DaemonUpdates, /*enabled*/ false);
+    assert_eq!(chat.model_menu_warning_line(client), version_only);
+    chat.set_feature_enabled(Feature::DaemonUpdates, /*enabled*/ true);
+
+    // Returning from Cloud rebuilds the local status without copying ownership.
+    chat.remote_connection = remote_connection_status_value(&AppServerTarget::Cloud, server);
+    assert_eq!(chat.model_menu_warning_line(client), None);
+    chat.remote_connection = remote_connection_status_value(&local, server);
+    assert_eq!(chat.model_menu_warning_line(client), version_only);
+
+    chat.set_model("gpt-reserve");
+    assert_eq!(chat.model_menu_warning_line(client), None);
+    chat.set_model("gpt-5.5");
+    chat.local_settings.tui.show_server_version_notice = false;
+    assert_eq!(chat.model_menu_warning_line(client), None);
+    chat.local_settings.tui.show_server_version_notice = true;
+    assert_eq!(chat.model_menu_warning_line("0.0.0"), None);
+    for version in [None, Some("vunknown"), Some("v0.177.3"), Some("v0.178.0")] {
+        chat.remote_connection.as_mut().unwrap().version = version.map(str::to_owned);
+        assert_eq!(chat.model_menu_warning_line(client), None);
+    }
+    chat.remote_connection =
+        remote_connection_status_value(&AppServerTarget::Remote { endpoint }, server);
+    assert_eq!(chat.model_menu_warning_line(client), None);
+    chat.remote_connection = remote_connection_status_value(&AppServerTarget::Embedded, server);
+    assert_eq!(chat.model_menu_warning_line(client), None);
+}
 
 #[tokio::test]
 async fn model_picker_compact_hint_and_actions_follow_configured_bindings() {
