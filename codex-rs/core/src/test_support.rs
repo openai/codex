@@ -142,7 +142,7 @@ pub async fn observe_turn_timing(
     impl Fn(std::time::Instant, std::time::Instant) -> Option<[std::time::Duration; 5]> + use<>,
 > {
     let active = thread.session.active_turn.lock().await;
-    let timing = Arc::clone(&active.as_ref()?.task()?.turn_context.turn_timing_state);
+    let timing = Arc::clone(&active.as_ref()?.running()?.turn_context.turn_timing_state);
     Some(move |start, end| {
         timing.snapshot_path(end).map(|path| {
             let totals = path.durations(start, end);

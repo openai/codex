@@ -29,13 +29,13 @@ impl CodexThread {
     pub async fn interrupt_if_no_pending_input(&self, turn_id: &str) -> CodexResult<bool> {
         let cancellation_token = {
             let active = self.session.active_turn.lock().await;
-            let Some(task) = active.as_ref().and_then(ActiveTurn::task) else {
+            let Some(running) = active.as_ref().and_then(ActiveTurn::running) else {
                 return Ok(false);
             };
-            if task.turn_context.sub_id != turn_id {
+            if running.turn_context.sub_id != turn_id {
                 return Ok(false);
             }
-            task.cancellation_token.clone()
+            running.cancellation_token.clone()
         };
         let (reply, mut result) = oneshot::channel();
         tokio::select! {
@@ -69,8 +69,8 @@ impl Session {
                 let _ = reply.send(false);
                 return;
             };
-            let eligible = turn.task().is_some_and(|task| {
-                task.turn_context.sub_id == turn_id && task.pending_input.is_empty()
+            let eligible = turn.running().is_some_and(|running| {
+                running.turn_context.sub_id == turn_id && running.pending_input.is_empty()
             });
             if !eligible || self.input_queue.has_pending_mailbox_items() || reply.is_closed() {
                 let _ = reply.send(false);
@@ -105,7 +105,7 @@ impl Session {
             .lock()
             .await
             .as_ref()
-            .and_then(|active| active.task_for(&turn))
+            .and_then(|active| active.running_for(&turn))
             .is_none()
         {
             return;

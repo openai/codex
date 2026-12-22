@@ -74,7 +74,7 @@ async fn execution_cancellation_respects_network_approval_boundary(
     session
         .start_command(
             Arc::clone(&turn),
-            crate::state::TaskKind::Regular,
+            crate::state::TurnKind::Regular,
             "network_approval_test",
             move |_, _, cancellation| async move {
                 tokio::select! {
@@ -279,7 +279,7 @@ async fn execution_cancellation_respects_network_approval_boundary(
         .await;
     assert!(session.active_turn.lock().await.is_some());
     session
-        .abort_all_tasks(codex_protocol::protocol::TurnAbortReason::Interrupted)
+        .abort_turn(codex_protocol::protocol::TurnAbortReason::Interrupted)
         .await;
 }
 

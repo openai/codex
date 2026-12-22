@@ -85,11 +85,11 @@ impl Session {
     ) -> CodexResult<()> {
         let active = self.active_turn.lock().await;
         let mut state = self.state.lock().await;
-        let task = active
+        let running = active
             .as_ref()
-            .and_then(ActiveTurn::task)
-            .filter(|task| {
-                task.turn_context.sub_id == turn_id && !task.cancellation_token.is_cancelled()
+            .and_then(ActiveTurn::running)
+            .filter(|running| {
+                running.turn_context.sub_id == turn_id && !running.cancellation_token.is_cancelled()
             })
             .ok_or_else(|| {
                 CodexErr::InvalidRequest("environment attach turn is no longer active".into())
@@ -119,13 +119,13 @@ impl Session {
         validate_environment_configs(
             &current,
             &self.features,
-            task.turn_context.config.spawn_environment_ids.as_deref(),
+            running.turn_context.config.spawn_environment_ids.as_deref(),
         )
         .and_then(|()| configuration.validate(&inherited))
         .and_then(|()| {
             self.validate_active_step_settings(
-                &task.turn_context,
-                &task.turn_context.next_step_settings.load(),
+                &running.turn_context,
+                &running.turn_context.next_step_settings.load(),
                 configuration,
                 &current,
             )

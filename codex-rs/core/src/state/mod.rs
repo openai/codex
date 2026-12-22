@@ -7,10 +7,10 @@ mod turn_token_usage;
 
 pub(crate) use crate::tools::ExecutedToolCalls;
 pub(crate) use active_turn::ActiveTurn;
-pub(crate) use active_turn::FinishingTask;
-pub(crate) use active_turn::RunningTask;
-pub(crate) use active_turn::TaskAdmission;
-pub(crate) use active_turn::TaskKind;
+pub(crate) use active_turn::FinishingTurn;
+pub(crate) use active_turn::RunningTurn;
+pub(crate) use active_turn::TurnAdmission;
+pub(crate) use active_turn::TurnKind;
 #[cfg(test)]
 pub(crate) use active_turn::fixtures::leave_finishing;
 pub(crate) use auto_compact_window::AutoCompactWindowIds;

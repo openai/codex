@@ -52,7 +52,7 @@ pub(super) async fn run(
         let token = cancellation.child_token();
         let prewarmed_client_session = async {
             sess.start_deferred_mcp_reprojection();
-            // Regular-start contributors run once, after the task is visible and interruptible.
+            // Regular-start contributors run once, after the turn is visible and interruptible.
             let preparation = sess
                 .emit_turn_start_lifecycle(
                     &ctx,

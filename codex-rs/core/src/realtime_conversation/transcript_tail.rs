@@ -35,8 +35,8 @@ pub(super) async fn record(
     let active = session.active_turn.lock().await;
     let running_turn = active
         .as_ref()
-        .and_then(ActiveTurn::task)
-        .map(|task| Arc::clone(&task.turn_context));
+        .and_then(ActiveTurn::running)
+        .map(|running| Arc::clone(&running.turn_context));
     let recording_turn = running_turn.is_none();
     let turn = running_turn.unwrap_or(recording_context);
     let input = ResolvedUserInput::text(text);

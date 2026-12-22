@@ -15,7 +15,7 @@ async fn start_or_steer_preserves_input_when_the_old_turn_finishes() -> anyhow::
     let attempts = gate_host_admission(&mut session);
     let finish = Arc::new(Notify::new());
     session
-        .spawn_held_turn(Arc::clone(&old), TaskKind::Regular, Arc::clone(&finish))
+        .spawn_held_turn(Arc::clone(&old), TurnKind::Regular, Arc::clone(&finish))
         .await;
     let limit = Duration::from_secs(5);
     timeout(limit, attempts.recv()).await??.send(()).unwrap();
@@ -89,7 +89,7 @@ async fn start_or_steer_preserves_input_when_the_old_turn_finishes() -> anyhow::
             .as_deref(),
         Some(&SubmittedAdditionalContext(context))
     );
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
     Ok(())
 }
 
@@ -127,7 +127,7 @@ async fn interrupted_prompt_does_not_schedule_async_submit_hook() -> anyhow::Res
     )
     .await?;
     let _pending = timeout(Duration::from_secs(10), attempts.recv()).await??;
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
     // Async hooks publish their result before leaving the task set.
     assert!(!session.hooks().has_pending_async_tasks());
     assert!(session.async_hook_results.is_empty());

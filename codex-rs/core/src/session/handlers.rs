@@ -27,7 +27,7 @@ use crate::context::GuardianApprovedAction;
 use crate::review_prompts::resolve_review_request;
 use crate::session::spawn_review_thread;
 use crate::state::PendingApproval;
-use crate::state::TaskKind;
+use crate::state::TurnKind;
 use crate::tasks::UserShellCommandMode;
 use crate::tasks::execute_user_shell_command;
 use crate::thread_manager::AgentTreeShutdownFailure;
@@ -126,7 +126,7 @@ impl PendingDeclines {
                     let active = session.active_turn.lock().await;
                     let Some(turn) = active
                         .as_ref()
-                        .filter(|turn| turn.task_for(expected).is_some())
+                        .filter(|turn| turn.running_for(expected).is_some())
                     else {
                         break;
                     };
@@ -160,7 +160,7 @@ impl PendingDeclines {
 }
 
 pub async fn interrupt(sess: &Arc<Session>) {
-    sess.interrupt_task(sess.active_turn.lock().await).await;
+    sess.interrupt_turn(sess.active_turn.lock().await).await;
 }
 
 pub async fn clean_background_terminals(sess: &Arc<Session>) {
@@ -230,7 +230,7 @@ pub async fn run_user_shell_command(
     sess.prepare_turn_replacement().await;
     sess.start_command(
         turn_context,
-        TaskKind::Regular,
+        TurnKind::Regular,
         "session_task.user_shell",
         move |session, ctx, cancellation| async move {
             execute_user_shell_command(
@@ -403,9 +403,9 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         // Keep the active turn's status and order the notice with turn registration.
         let active = sess.active_turn.lock().await;
         let status = sess.agent_status.borrow();
-        let turn_in_progress = active
-            .as_ref()
-            .is_some_and(|turn| turn.task().is_some() || matches!(*status, AgentStatus::Running));
+        let turn_in_progress = active.as_ref().is_some_and(|turn| {
+            turn.running().is_some() || matches!(*status, AgentStatus::Running)
+        });
         let msg = if turn_in_progress {
             EventMsg::Warning(WarningEvent { message })
         } else {
@@ -424,7 +424,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
         return;
     }
     // Stop the old turn before compaction picks up the next turn's environments.
-    sess.abort_all_tasks(TurnAbortReason::Replaced).await;
+    sess.abort_turn(TurnAbortReason::Replaced).await;
     let turn_context = if local_reset {
         sess.new_turn_with_default_settings(sub_id, Default::default())
             .await
@@ -442,7 +442,7 @@ pub async fn compact(sess: &Arc<Session>, sub_id: String) {
     sess.prepare_turn_replacement().await;
     sess.start_command(
         turn_context,
-        TaskKind::Compact,
+        TurnKind::Compact,
         "session_task.compact",
         Session::run_manual_compaction,
     )
@@ -499,7 +499,7 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
     }
     let (conversation_shutdown, ()) = tokio::join!(
         sess.conversation.shutdown(),
-        sess.abort_all_tasks(TurnAbortReason::Interrupted),
+        sess.abort_turn(TurnAbortReason::Interrupted),
     );
     if let Err(err) = conversation_shutdown {
         warn!("failed to shut down realtime conversation: {err}");

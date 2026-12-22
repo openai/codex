@@ -187,7 +187,7 @@ impl Session {
             if cancellation.is_cancelled()
                 || active
                     .as_ref()
-                    .and_then(|active| target.task(active))
+                    .and_then(|active| target.running(active))
                     .is_none()
             {
                 return Err("This proposal is no longer active.".into());

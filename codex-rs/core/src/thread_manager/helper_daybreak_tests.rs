@@ -352,10 +352,7 @@ async fn native_spawn_captures_the_saved_choice(
 
         assert!(manager.remove_thread(&root.thread_id).await.is_some());
         assert!(manager.get_thread(root.thread_id).await.is_err());
-        child
-            .session
-            .abort_all_tasks(TurnAbortReason::Interrupted)
-            .await;
+        child.session.abort_turn(TurnAbortReason::Interrupted).await;
 
         let direct = Some(CyberAccessProgram::DaybreakRed);
         child
@@ -396,10 +393,7 @@ async fn native_spawn_captures_the_saved_choice(
             Some(SavedDaybreakChoice::On)
         );
 
-        child
-            .session
-            .abort_all_tasks(TurnAbortReason::Interrupted)
-            .await;
+        child.session.abort_turn(TurnAbortReason::Interrupted).await;
         child
             .start_or_steer_turn(TurnInputRequest::user_input(text()))
             .await
@@ -549,7 +543,7 @@ async fn queued_choices_without_a_user_id_follow_the_live_owner(
     if initial.is_some() {
         thread
             .session
-            .abort_all_tasks(TurnAbortReason::Interrupted)
+            .abort_turn(TurnAbortReason::Interrupted)
             .await;
         // A replacement token for the same workspace is insufficient to identify the user.
         codex_login::auth::login_with_chatgpt_auth_tokens(
@@ -667,7 +661,7 @@ async fn copied_program_rechecks_the_spawning_turn_owner(program: Option<CyberAc
     // A new turn can override the thread setting without changing what the child inherits.
     root.thread
         .session
-        .abort_all_tasks(TurnAbortReason::Interrupted)
+        .abort_turn(TurnAbortReason::Interrupted)
         .await;
     root.thread
         .start_or_steer_turn(
@@ -749,7 +743,7 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
 
     thread
         .session
-        .abort_all_tasks(TurnAbortReason::Interrupted)
+        .abort_turn(TurnAbortReason::Interrupted)
         .await;
     thread
         .start_goal_turn_if_idle(goal_request())
@@ -775,7 +769,7 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
 
     thread
         .session
-        .abort_all_tasks(TurnAbortReason::Interrupted)
+        .abort_turn(TurnAbortReason::Interrupted)
         .await;
     thread
         .start_goal_turn_if_idle(goal_request())
@@ -807,7 +801,7 @@ async fn goal_daybreak_follows_saved_choice_without_leaking_to_foreground() {
 
     thread
         .session
-        .abort_all_tasks(TurnAbortReason::Interrupted)
+        .abort_turn(TurnAbortReason::Interrupted)
         .await;
     thread
         .start_or_steer_turn(TurnInputRequest::user_input(text()))
@@ -873,7 +867,7 @@ async fn nested_helper_uses_resolved_program_when_catalog_metadata_is_missing(
     save_choice(&nested, !enabled).await;
     nested
         .session
-        .abort_all_tasks(TurnAbortReason::Interrupted)
+        .abort_turn(TurnAbortReason::Interrupted)
         .await;
     nested
         .start_or_steer_turn(TurnInputRequest::user_input(text()))

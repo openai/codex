@@ -146,7 +146,7 @@ async fn replacement_keeps_its_mail_while_waiting_for_admission() -> anyhow::Res
         .await?;
 
     release.send(()).expect("finish the old response");
-    timeout(limit, old.task.handle).await??;
+    timeout(limit, old.running.handle).await??;
 
     let messages = |items: Vec<ResponseItem>| {
         items

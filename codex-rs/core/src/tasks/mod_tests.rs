@@ -6,7 +6,7 @@ use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::tests::make_session_and_context_with_rx;
 use crate::session::turn_context::TurnContext;
-use crate::state::TaskKind;
+use crate::state::TurnKind;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
 use codex_otel::SessionTelemetry;
@@ -42,7 +42,7 @@ use tokio::sync::Notify;
 impl Session {
     pub(crate) async fn spawn_cancellable_turn(self: &Arc<Self>, ctx: Arc<TurnContext>) {
         self.prepare_turn_replacement().await;
-        self.start_cancellable_turn(ctx, Vec::new(), TaskKind::Regular)
+        self.start_cancellable_turn(ctx, Vec::new(), TurnKind::Regular)
             .await;
     }
 
@@ -50,7 +50,7 @@ impl Session {
         self: &Arc<Self>,
         ctx: Arc<TurnContext>,
         input: Vec<TurnInput>,
-        kind: TaskKind,
+        kind: TurnKind,
     ) {
         self.register_turn(
             ctx,
@@ -79,7 +79,7 @@ impl Session {
             ctx,
             input,
             /*reservation*/ None,
-            TaskKind::Regular,
+            TurnKind::Regular,
             "session_task.pending",
             |_| Some(Box::pin(std::future::pending())),
         )
@@ -96,7 +96,7 @@ impl Session {
             ctx,
             input,
             /*reservation*/ None,
-            TaskKind::Regular,
+            TurnKind::Regular,
             "session_task.completing",
             |_| Some(Box::pin(async { Ok(()) })),
         )
@@ -106,7 +106,7 @@ impl Session {
     pub(crate) async fn spawn_held_turn(
         self: &Arc<Self>,
         ctx: Arc<TurnContext>,
-        kind: TaskKind,
+        kind: TurnKind,
         finish: Arc<Notify>,
     ) {
         self.prepare_turn_replacement().await;
@@ -229,13 +229,13 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
     session
         .spawn_uncooperative_turn(Arc::clone(&resumed), Vec::new())
         .await;
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
     let suspended = session.new_default_turn().await;
     session
         .spawn_uncooperative_turn(Arc::clone(&suspended), Vec::new())
         .await;
     turn_metrics::record_suspension(&suspended);
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 
     let snapshot = metrics.snapshot().expect("snapshot metrics");
     let metric = find_metric(&snapshot, MULTI_AGENT_TURN_LIFECYCLE_METRIC);
@@ -280,7 +280,7 @@ async fn subagent_lifecycle_counts_each_regular_attempt_with_bounded_labels() {
 }
 
 #[tokio::test]
-async fn task_finish_rejects_uploaded_audio_without_losing_other_pending_input() {
+async fn turn_completion_rejects_uploaded_audio_without_losing_other_pending_input() {
     let (session, turn_context, receiver) = make_session_and_context_with_rx().await;
     session
         .spawn_uncooperative_turn(Arc::clone(&turn_context), Vec::new())
@@ -292,7 +292,7 @@ async fn task_finish_rejects_uploaded_audio_without_losing_other_pending_input()
         .lock()
         .await
         .as_mut()
-        .and_then(crate::state::ActiveTurn::task_mut)
+        .and_then(crate::state::ActiveTurn::running_mut)
         .expect("active pending task")
         .pending_input
         .extend([TurnInput::UserInput {
@@ -828,7 +828,7 @@ async fn abort_drops_timing_guards_before_profile_completion(finished_before_wai
     session
         .start_command(
             Arc::clone(&context),
-            TaskKind::Regular,
+            TurnKind::Regular,
             "session_task.uncooperative_timing",
             {
                 let entered = Arc::clone(&entered);
@@ -864,9 +864,9 @@ async fn abort_drops_timing_guards_before_profile_completion(finished_before_wai
         .expect("active turn");
     if finished_before_wait {
         // The task exits after the abort claims the turn but before it waits.
-        let task = &turn.task;
+        let running = &turn.running;
         finish.notify_one();
-        while !task.handle.is_finished() {
+        while !running.handle.is_finished() {
             tokio::task::yield_now().await;
         }
     }

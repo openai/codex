@@ -91,17 +91,20 @@ impl SamplingInterrupt {
                     return;
                 }
                 interrupt.tools.cancel();
-                let Some(task) = turn.task() else { return };
-                task.mcp_elicitation_cancellation.cancel();
+                let Some(running) = turn.running() else {
+                    return;
+                };
+                running.mcp_elicitation_cancellation.cancel();
                 ControlFlow::Continue(
-                    task.turn_context
+                    running
+                        .turn_context
                         .config
                         .features
                         .enabled(Feature::CodeModeInterrupt),
                 )
             } else {
                 // Claim the hard abort under the same lock that admits a sampling attempt.
-                ControlFlow::Break(session.interrupt_task(active))
+                ControlFlow::Break(session.interrupt_turn(active))
             }
         };
         match action {
@@ -124,5 +127,5 @@ fn matching_turn<'a>(
 ) -> Option<&'a mut ActiveTurn> {
     active
         .as_mut()
-        .filter(|active| active.task_for(turn).is_some())
+        .filter(|active| active.running_for(turn).is_some())
 }

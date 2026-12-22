@@ -6,7 +6,7 @@ use crate::session::SamplingInterrupt;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use crate::state::TaskKind;
+use crate::state::TurnKind;
 use codex_protocol::error::Result as CodexResult;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::WarningEvent;
@@ -32,7 +32,7 @@ impl Session {
     pub(super) async fn run_installed_turn(
         self: &Arc<Self>,
         ctx: Arc<TurnContext>,
-        task_kind: TaskKind,
+        turn_kind: TurnKind,
         input: Vec<TurnInput>,
         cancellation: CancellationToken,
         command: Option<BoxFuture<'static, CodexResult<()>>>,
@@ -40,7 +40,7 @@ impl Session {
         let mut _tool_result_capture = None;
         let agent_turn = command.is_none();
         let mut on_admitted = || {
-            if task_kind == TaskKind::Regular
+            if turn_kind == TurnKind::Regular
                 && self.services.executed_tool_calls.captures_result_bodies()
                 && self.services.analytics_events_client.is_enabled()
             {
@@ -53,8 +53,8 @@ impl Session {
         };
         let announce = async {
             // Reviews forward the start of their delegate.
-            if task_kind != TaskKind::Review {
-                self.emit_turn_started(&ctx, task_kind).await;
+            if turn_kind != TurnKind::Review {
+                self.emit_turn_started(&ctx, turn_kind).await;
             }
         };
         // A hosted turn must be interruptible while it waits for capacity.

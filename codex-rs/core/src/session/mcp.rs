@@ -559,10 +559,10 @@ impl Session {
             let active_turn = self.active_turn.lock().await;
             active_turn
                 .as_ref()
-                .and_then(ActiveTurn::task)
-                .is_some_and(|task| {
-                    task.kind == TaskKind::Regular
-                        && task.turn_context.sub_id == turn_context.sub_id
+                .and_then(ActiveTurn::running)
+                .is_some_and(|running| {
+                    running.kind == TurnKind::Regular
+                        && running.turn_context.sub_id == turn_context.sub_id
                 })
         };
         if is_active_regular_turn {
@@ -880,7 +880,7 @@ impl Session {
             // A yielded cell can outlive its turn. A task-bound confirmation
             // must never register its reply on a different task.
             if let Some(expected) = expected_task
-                && expected.task(active.as_ref()?).is_none()
+                && expected.running(active.as_ref()?).is_none()
             {
                 return None;
             }
@@ -1052,12 +1052,12 @@ async fn review_guardian_mcp_elicitation(
 ) -> anyhow::Result<Option<ElicitationResponse>> {
     let (turn_context, cancellation_token) = {
         let active = session.active_turn.lock().await;
-        let Some(task) = active.as_ref().and_then(ActiveTurn::task) else {
+        let Some(running) = active.as_ref().and_then(ActiveTurn::running) else {
             return Ok(None);
         };
         (
-            Arc::clone(&task.turn_context),
-            task.mcp_elicitation_cancellation.child_token(),
+            Arc::clone(&running.turn_context),
+            running.mcp_elicitation_cancellation.child_token(),
         )
     };
 

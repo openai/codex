@@ -24,7 +24,7 @@ use crate::codex_delegate::run_codex_thread_one_shot;
 use crate::config::Constrained;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use crate::state::TaskKind;
+use crate::state::TurnKind;
 use codex_features::Feature;
 use codex_thread_store::PersistContext;
 use codex_user_input::ResolvedUserInput;
@@ -38,7 +38,7 @@ impl Session {
     ) {
         self.start_command(
             ctx,
-            TaskKind::Review,
+            TurnKind::Review,
             "session_task.review",
             move |session, ctx, cancellation| async move {
                 session.services.session_telemetry.counter(

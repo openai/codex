@@ -226,11 +226,11 @@ impl Session {
         input: Vec<ResponseItem>,
     ) -> Result<(), Vec<ResponseItem>> {
         let mut active = self.active_turn.lock().await;
-        let Some(task) = active.as_mut().and_then(ActiveTurn::task_mut) else {
+        let Some(running) = active.as_mut().and_then(ActiveTurn::running_mut) else {
             return Err(input);
         };
         self.input_queue.enqueue_and_notify(
-            &mut task.pending_input,
+            &mut running.pending_input,
             input
                 .into_iter()
                 .map(ResponseItemEnvelope::new)
@@ -296,8 +296,8 @@ impl Session {
             }
         }
         // The recording context can differ from the task that will consume these items.
-        if let Some(task) = active.as_ref().and_then(ActiveTurn::task) {
-            cyber_fallback::before_steer(&task.turn_context)
+        if let Some(running) = active.as_ref().and_then(ActiveTurn::running) {
+            cyber_fallback::before_steer(&running.turn_context)
                 .map_err(|_| cyber_fallback::steer_error())?;
         }
         if hosted && self.input_queue.try_enqueue_after_followup(&mut items) {
@@ -311,7 +311,7 @@ impl Session {
         let waking_for_mail = hosted
             && active
                 .as_ref()
-                .is_some_and(|turn| turn.from_recorded_mail && turn.task().is_none());
+                .is_some_and(|turn| turn.from_recorded_mail && turn.running().is_none());
         if !waking_for_mail
             && let Some(active_turn) = active.as_mut()
             && let Some(queue) = active_turn.input_mut()

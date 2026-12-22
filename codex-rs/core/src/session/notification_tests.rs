@@ -71,7 +71,7 @@ async fn forwarded_mcp_progress_uses_the_parent_turn_while_history_is_busy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_finish_preserves_notification_budget_and_queued_user_input() {
+async fn turn_completion_preserves_notification_budget_and_queued_user_input() {
     let (session, turn, _rx) = make_session_and_context_with_rx().await;
     session
         .spawn_uncooperative_turn(Arc::clone(&turn), Vec::new())

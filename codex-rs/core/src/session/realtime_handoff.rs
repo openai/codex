@@ -527,8 +527,8 @@ impl Session {
                 std::slice::from_mut(&mut input),
                 context.model_info().truncation_policy.into(),
             );
-            if let Some(task) = active.as_ref().and_then(ActiveTurn::task) {
-                InputOrigin::transcript(media_call_id).record(&task.turn_context);
+            if let Some(running) = active.as_ref().and_then(ActiveTurn::running) {
+                InputOrigin::transcript(media_call_id).record(&running.turn_context);
             }
         }
         history

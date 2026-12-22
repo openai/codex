@@ -2,18 +2,18 @@
 //! Callers must flush the rollout after capturing a live turn before persisting its snapshot.
 
 use super::Session;
-use crate::state::RunningTask;
-use crate::state::TaskKind;
+use crate::state::RunningTurn;
+use crate::state::TurnKind;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 
 /// The initial input and turn-start injections have entered the rollout writer.
 pub(super) struct RecordedTurnInput;
 
-impl RunningTask {
+impl RunningTurn {
     /// A flush can capture this turn's startup input even while later mail is in flight.
     pub(super) fn is_recovery_candidate(&self) -> bool {
-        self.kind == TaskKind::Regular
+        self.kind == TurnKind::Regular
             && !self.cancellation_token.is_cancelled()
             && self
                 .turn_context
@@ -39,11 +39,11 @@ impl Session {
         &self,
     ) -> Option<(String, crate::TurnStartOptions, TurnEnvironmentSelection)> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task()?;
-        if !task.is_recovery_candidate() {
+        let running = active.as_ref()?.running()?;
+        if !running.is_recovery_candidate() {
             return None;
         }
-        let context = &task.turn_context;
+        let context = &running.turn_context;
         let settings = context.next_step_settings.load();
         let environments = self.services.turn_environments.snapshot_now();
         // Remote identities/configuration are not persisted across daemon restarts.

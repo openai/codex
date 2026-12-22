@@ -181,7 +181,7 @@ impl Admission {
         let (active, state) = session.lock_active_with(&session.state).await;
         let task = active
             .as_ref()
-            .and_then(ActiveTurn::task)
+            .and_then(ActiveTurn::running)
             .ok_or(Skip::AttemptUnsafe)?;
         let config = &state.session_configuration;
         if self.claimed.get().is_none()

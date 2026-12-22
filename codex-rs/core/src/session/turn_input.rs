@@ -31,7 +31,7 @@ use crate::context::ContextualUserFragment;
 use crate::context::GuardianSenderMessages;
 use crate::realtime_history::RealtimeHistoryState;
 use crate::state::ActiveTurn;
-use crate::state::RunningTask;
+use crate::state::RunningTurn;
 use crate::state::TurnState;
 use codex_extension_api::NativeRealtimeOrigin;
 use codex_features::Feature;
@@ -544,10 +544,10 @@ impl TurnOffer {
 
     fn check_steer(
         &self,
-        active_task: &RunningTask,
+        running: &RunningTurn,
         expected_turn_id: Option<&str>,
     ) -> Result<(), NotSubmittedReason> {
-        let active_turn_id = &active_task.turn_context.sub_id;
+        let active_turn_id = &running.turn_context.sub_id;
 
         if let Some(expected_turn_id) = expected_turn_id
             && expected_turn_id != active_turn_id
@@ -558,14 +558,14 @@ impl TurnOffer {
             });
         }
 
-        match active_task.kind {
-            crate::state::TaskKind::Regular => {}
-            crate::state::TaskKind::Review => {
+        match running.kind {
+            crate::state::TurnKind::Regular => {}
+            crate::state::TurnKind::Review => {
                 return Err(NotSubmittedReason::ActiveTurnNotSteerable {
                     turn_kind: NonSteerableTurnKind::Review,
                 });
             }
-            crate::state::TaskKind::Compact => {
+            crate::state::TurnKind::Compact => {
                 return Err(NotSubmittedReason::ActiveTurnNotSteerable {
                     turn_kind: NonSteerableTurnKind::Compact,
                 });
@@ -580,7 +580,7 @@ impl TurnOffer {
         // Value equality ignores object key order while preserving array and
         // scalar distinctions; broader JSON Schema equivalence is out of scope.
         if let Some(required_schema) = &self.settings.start_options.final_output_json_schema
-            && active_task.turn_context.final_output_json_schema.as_ref() != Some(required_schema)
+            && running.turn_context.final_output_json_schema.as_ref() != Some(required_schema)
         {
             return Err(NotSubmittedReason::ActiveTurnOutputSchemaMismatch);
         }
@@ -637,10 +637,10 @@ impl TurnOffer {
         if let Some(context) = self.additional_context {
             turn_context.extension_data.insert(context);
         }
-        let mut task_input = Vec::new();
+        let mut initial_input = Vec::new();
         if !matches!(&self.input, SubmittedTurnInput::UserInput { content, .. } if content.is_empty())
         {
-            task_input.push(
+            initial_input.push(
                 pending_turn_input(
                     session,
                     self.input,
@@ -651,7 +651,7 @@ impl TurnOffer {
                 .await,
             );
         }
-        Ok(session.spawn_agent_turn(turn_context, task_input).await)
+        Ok(session.spawn_agent_turn(turn_context, initial_input).await)
     }
 }
 
@@ -799,7 +799,7 @@ async fn start_if_idle(
     };
 
     if session.input_queue.has_trigger_turn_mailbox_items() {
-        session.clear_taskless_turn(&turn_state).await;
+        session.clear_inactive_turn(&turn_state).await;
         session.maybe_start_turn_for_pending_work().await;
         return Ok(TurnInputSubmission::NotSubmitted {
             reason: NotSubmittedReason::PendingTriggerTurn,
@@ -818,7 +818,7 @@ async fn start_if_idle(
     {
         Ok(settings) => settings,
         Err(error) => {
-            session.clear_taskless_turn(&turn_state).await;
+            session.clear_inactive_turn(&turn_state).await;
             return Err(error);
         }
     };
@@ -837,13 +837,13 @@ async fn start_if_idle(
     {
         Ok(Some(turn_context)) => turn_context,
         Ok(None) => {
-            session.clear_taskless_turn(&turn_state).await;
+            session.clear_inactive_turn(&turn_state).await;
             return Ok(TurnInputSubmission::NotSubmitted {
                 reason: NotSubmittedReason::PlanMode,
             });
         }
         Err(error) => {
-            session.clear_taskless_turn(&turn_state).await;
+            session.clear_inactive_turn(&turn_state).await;
             return Err(error);
         }
     };
@@ -864,13 +864,13 @@ async fn start_if_idle(
         .await;
 
     let mut additional_context = additional_context.map(SubmittedAdditionalContext);
-    let mut task_input = Vec::new();
+    let mut initial_input = Vec::new();
     let mut queued = None;
     let sender_messages = capture_sender_user_messages(session, &mut input).await;
     match kind {
         TurnStartKind::User => {
             session.clear_connector_selection().await;
-            task_input.push(
+            initial_input.push(
                 pending_turn_input(
                     session,
                     input,
@@ -905,7 +905,7 @@ async fn start_if_idle(
         turn_context.extension_data.insert(context);
     }
     Ok(session
-        .start_reserved_turn(turn_context, &turn_state, task_input, queued)
+        .start_reserved_turn(turn_context, &turn_state, initial_input, queued)
         .await)
 }
 
@@ -921,10 +921,10 @@ impl Session {
         value: String,
     ) {
         let active = self.active_turn.lock().await;
-        let Some(task) = active
+        let Some(running) = active
             .as_ref()
-            .and_then(ActiveTurn::task)
-            .filter(|task| task.turn_context.sub_id == turn_id)
+            .and_then(ActiveTurn::running)
+            .filter(|running| running.turn_context.sub_id == turn_id)
         else {
             return;
         };
@@ -933,7 +933,8 @@ impl Session {
             AdditionalContextEntry::new(value, AdditionalContextKind::Untrusted),
         )]));
         // Tool-produced context belongs after tool results and before the next prompt.
-        task.turn_context
+        running
+            .turn_context
             .extension_data
             .get_or_init(super::turn_recording::PendingToolContext::default)
             .lock()
@@ -1075,13 +1076,13 @@ impl Session {
             && TurnStartKind::Automatic.permits_mode(config.step_settings.collaboration_mode.mode)
     }
 
-    pub(crate) async fn clear_taskless_turn(
+    pub(crate) async fn clear_inactive_turn(
         &self,
         turn_state: &Arc<tokio::sync::Mutex<TurnState>>,
     ) -> bool {
         let mut active_turn_guard = self.active_turn.lock().await;
         if let Some(active_turn) = active_turn_guard.as_ref()
-            && active_turn.task().is_none()
+            && active_turn.running().is_none()
             && Arc::ptr_eq(&active_turn.turn_state, turn_state)
         {
             let removed = active_turn_guard.take();
@@ -1111,7 +1112,7 @@ impl Session {
         }
 
         // Input ordering can wait for persistence. Keep the offer intact until
-        // we can commit to the same running task, even if its turn ID is reused.
+        // we can commit to the same running turn, even if its turn ID is reused.
         let mut prepared = None;
         let (settings, accepted) = loop {
             let next = {
@@ -1137,9 +1138,9 @@ impl Session {
                     }
                     Pending::Interrupt(interrupt.finished.clone())
                 } else if let Some(slot) = slot
-                    && let Some(task) = active.as_mut().and_then(ActiveTurn::task_mut)
+                    && let Some(running) = active.as_mut().and_then(ActiveTurn::running_mut)
                 {
-                    if let Err(reason) = offer.check_steer(task, expected_turn_id) {
+                    if let Err(reason) = offer.check_steer(running, expected_turn_id) {
                         return reject(reason);
                     }
                     if let Some((_, input)) = prepared
@@ -1147,18 +1148,18 @@ impl Session {
                         .filter(|(target, _)| Weak::ptr_eq(target, &slot))
                     {
                         break self.commit_steer(
-                            task,
+                            running,
                             offer,
                             input,
                             realtime.as_deref_mut(),
                             dispatch_span,
                         )?;
                     }
-                    if cyber_fallback::is_retrying(&task.turn_context) {
+                    if cyber_fallback::is_retrying(&running.turn_context) {
                         return Err(cyber_fallback::steer_error());
                     }
                     Pending::Prepare {
-                        turn_id: task.turn_context.sub_id.clone(),
+                        turn_id: running.turn_context.sub_id.clone(),
                         slot,
                     }
                 } else if expected_turn_id.is_some() {
@@ -1201,20 +1202,20 @@ impl Session {
         Ok(accepted)
     }
 
-    /// Publish the input, metadata and handoff together while the task is locked.
+    /// Publish the input, metadata and handoff together while the turn is locked.
     fn commit_steer(
         &self,
-        active_task: &mut RunningTask,
+        running: &mut RunningTurn,
         offer: TurnOffer,
         pending: Option<TurnInput>,
         realtime: Option<&mut RealtimeHistoryState>,
         dispatch_span: &tracing::Span,
     ) -> CodexResult<(PreparedTurnInputSettings, TurnInputSubmission)> {
-        let active_turn_id = &active_task.turn_context.sub_id;
+        let active_turn_id = &running.turn_context.sub_id;
         // Disarm recovery only when the steer and its metadata can commit.
-        cyber_fallback::before_steer(&active_task.turn_context)
+        cyber_fallback::before_steer(&running.turn_context)
             .map_err(|_| cyber_fallback::steer_error())?;
-        active_task
+        running
             .turn_context
             .turn_metadata_state
             .update_responsesapi_client_metadata(offer.client);
@@ -1240,14 +1241,14 @@ impl Session {
         }
         let user_steer =
             matches!(&input, TurnInput::UserInput { metadata, .. } if metadata.origin.is_user());
-        let queue = &mut active_task.pending_input;
+        let queue = &mut running.pending_input;
         // Keep the steer and its delivery hold in the same batch, even if
         // verification opens after the message arrives.
         if user_steer {
             queue.queued_steer = Some(
                 self.services
                     .elicitations
-                    .on_user_steer(&active_task.turn_context.retained_prompts),
+                    .on_user_steer(&running.turn_context.retained_prompts),
             );
         }
         self.input_queue.enqueue_and_notify(
@@ -1258,12 +1259,12 @@ impl Session {
                 is_initial_submission: false,
             }],
         );
-        if let Some(link) = active_task.span_link.clone() {
+        if let Some(link) = running.span_link.clone() {
             link.add_to(dispatch_span);
         }
         let accepted = TurnInputSubmission::Steered {
             turn_id: active_turn_id.clone(),
-            root_turn_id: active_task.turn_context.root_turn_id(),
+            root_turn_id: running.turn_context.root_turn_id(),
         };
         Ok((offer.settings, accepted))
     }

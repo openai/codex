@@ -401,11 +401,11 @@ pub(crate) async fn handle_output_item_done(
                     && let Some(preempt) = &ctx.step_context.preempt
                 {
                     let active = ctx.sess.active_turn.lock().await;
-                    let task = active
+                    let running = active
                         .as_ref()
-                        .and_then(|turn| turn.task_for(&ctx.step_context.turn));
-                    dispatch(task.is_some_and(|task| {
-                        !task.pending_input.has_user_input() && !preempt.is_cancelled()
+                        .and_then(|turn| turn.running_for(&ctx.step_context.turn));
+                    dispatch(running.is_some_and(|running| {
+                        !running.pending_input.has_user_input() && !preempt.is_cancelled()
                     }))
                 } else {
                     dispatch(true)

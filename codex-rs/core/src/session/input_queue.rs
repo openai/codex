@@ -3,7 +3,7 @@ use super::turn_context::TurnContext;
 use crate::agent::api::AgentControl;
 use crate::agent_communication::PENDING_MAILBOX_MESSAGES;
 use crate::state::ActiveTurn;
-use crate::state::RunningTask;
+use crate::state::RunningTurn;
 use crate::state::TurnState;
 use codex_diagnostics::GaugeGuard;
 use codex_history::ResponseItemEnvelope;
@@ -441,7 +441,7 @@ impl InputQueue {
             .collect()
     }
 
-    /// Clear the stopped task's waiters. Return unread results to the mailbox.
+    /// Clear the stopped turn's waiters. Return unread results to the mailbox.
     pub(crate) async fn clear_pending(
         &self,
         state: &Mutex<TurnState>,
@@ -499,17 +499,23 @@ impl InputQueue {
             .send_replace(activity.unwrap_or(InputQueueActivity::Steer));
     }
 
-    fn take_eligible(&self, task: &mut RunningTask) -> Vec<InputQueueEntry> {
-        if task.pending_input.mail_deferred {
+    fn take_eligible(&self, running: &mut RunningTurn) -> Vec<InputQueueEntry> {
+        if running.pending_input.mail_deferred {
             return Vec::new();
         }
         let mailbox_items = self.drain_mailbox_input_items();
-        if task.turn_context.config.multi_agent_v2.disable_native_tools {
-            task.turn_context
+        if running
+            .turn_context
+            .config
+            .multi_agent_v2
+            .disable_native_tools
+        {
+            running
+                .turn_context
                 .extension_data
                 .insert(PendingInputInFlight);
         }
-        let mut pending_input = task.pending_input.take();
+        let mut pending_input = running.pending_input.take();
         pending_input.extend(mailbox_items.into_iter().map(InputQueueEntry::from));
         pending_input
     }
@@ -541,36 +547,36 @@ impl Session {
             let activity = self.input_queue.subscribe_activity();
             let pending = active
                 .as_ref()
-                .and_then(ActiveTurn::task)
-                .filter(|task| matches(&task.turn_context))
-                .and_then(|task| task.pending_input.pending_activity());
+                .and_then(ActiveTurn::running)
+                .filter(|running| matches(&running.turn_context))
+                .and_then(|running| running.pending_input.pending_activity());
             (activity, pending)
         };
         (activity, self.input_queue.pending_activity(pending))
     }
 
-    /// A delayed callback must not change the task that recovered the same turn ID.
+    /// A delayed callback must not change the turn that recovered the same turn ID.
     pub(crate) async fn turn_state_for(
         &self,
         context: &TurnContext,
     ) -> Option<Arc<Mutex<TurnState>>> {
         let active = self.active_turn.lock().await;
         let turn = active.as_ref()?;
-        turn.task_for(context)?;
+        turn.running_for(context)?;
         Some(Arc::clone(&turn.turn_state))
     }
 
     /// Only the worker still serving this turn can plan a follow-up step.
     pub(crate) async fn has_input_for_sampling(&self, context: &TurnContext) -> CodexResult<bool> {
         let active = self.active_turn.lock().await;
-        let task = active
+        let running = active
             .as_ref()
-            .and_then(|turn| turn.task_for(context))
+            .and_then(|turn| turn.running_for(context))
             .ok_or(CodexErr::TurnAborted)?;
-        if task.pending_input.mail_deferred {
+        if running.pending_input.mail_deferred {
             return Ok(false);
         }
-        if !task.pending_input.is_empty() {
+        if !running.pending_input.is_empty() {
             return Ok(true);
         }
         Ok(self.input_queue.has_pending_mailbox_items())
@@ -582,23 +588,23 @@ impl Session {
         ctx: &TurnContext,
     ) -> CodexResult<Vec<InputQueueEntry>> {
         let mut active = self.active_turn.lock().await;
-        let task = active
+        let running = active
             .as_mut()
-            .and_then(|turn| turn.task_for_mut(ctx))
+            .and_then(|turn| turn.running_for_mut(ctx))
             .ok_or(CodexErr::TurnAborted)?;
-        Ok(self.input_queue.take_eligible(task))
+        Ok(self.input_queue.take_eligible(running))
     }
 
     /// Native and injected mail qualify only while the matching turn still accepts mail.
     pub(super) async fn should_preempt_sampling_for_mail(&self, context: &TurnContext) -> bool {
         let native_mail_pending = self.input_queue.has_pending_mailbox_items();
         let active = self.active_turn.lock().await;
-        let Some(task) = active.as_ref().and_then(|turn| turn.task_for(context)) else {
+        let Some(running) = active.as_ref().and_then(|turn| turn.running_for(context)) else {
             return false;
         };
-        !task.pending_input.mail_deferred
+        !running.pending_input.mail_deferred
             && (native_mail_pending
-                || task.pending_input.items.iter().any(|entry| {
+                || running.pending_input.items.iter().any(|entry| {
                     matches!(
                         &entry.input,
                         TurnInput::ResponseItem(ResponseItemEnvelope {
@@ -613,8 +619,8 @@ impl Session {
         let active = self.active_turn.lock().await;
         active
             .as_ref()
-            .and_then(|turn| turn.task_for(context))
-            .is_some_and(|task| task.pending_input.has_user_input())
+            .and_then(|turn| turn.running_for(context))
+            .is_some_and(|running| running.pending_input.has_user_input())
     }
 
     /// Only one request samples this turn at a time. Dropping the returned handle
@@ -625,33 +631,39 @@ impl Session {
         interrupt: CancellationToken,
     ) -> Option<Arc<CancellationToken>> {
         let mut active = self.active_turn.lock().await;
-        let task = active
+        let running = active
             .as_mut()
-            .and_then(|turn| turn.task_for_mut(context))?;
-        if task.pending_input.has_user_input() {
+            .and_then(|turn| turn.running_for_mut(context))?;
+        if running.pending_input.has_user_input() {
             interrupt.cancel();
             return None;
         }
         let interrupt = Arc::new(interrupt);
-        task.pending_input.preempt = Arc::downgrade(&interrupt);
+        running.pending_input.preempt = Arc::downgrade(&interrupt);
         Some(interrupt)
     }
 
     pub(crate) async fn accept_mailbox_delivery_for_current_turn(&self, context: &TurnContext) {
         let mut active = self.active_turn.lock().await;
-        if let Some(task) = active.as_mut().and_then(|turn| turn.task_for_mut(context)) {
-            task.pending_input.mail_deferred = false;
+        if let Some(running) = active
+            .as_mut()
+            .and_then(|turn| turn.running_for_mut(context))
+        {
+            running.pending_input.mail_deferred = false;
         }
     }
 
     pub(crate) async fn defer_mailbox_delivery_to_next_turn(&self, context: &TurnContext) {
         let mut active = self.active_turn.lock().await;
-        let Some(task) = active.as_mut().and_then(|turn| turn.task_for_mut(context)) else {
+        let Some(running) = active
+            .as_mut()
+            .and_then(|turn| turn.running_for_mut(context))
+        else {
             return;
         };
         // Explicit same-turn work still needs a follow-up. Queue-only agent mail does not: keep
         // it pending so task completion records it for the next turn without sampling again.
-        task.pending_input.mail_deferred = task
+        running.pending_input.mail_deferred = running
             .pending_input
             .items
             .iter()
@@ -715,8 +727,8 @@ mod tests {
             active_turn: &Mutex<Option<ActiveTurn>>,
         ) -> Vec<InputQueueEntry> {
             let mut active = active_turn.lock().await;
-            if let Some(task) = active.as_mut().and_then(ActiveTurn::task_mut) {
-                self.take_eligible(task)
+            if let Some(running) = active.as_mut().and_then(ActiveTurn::running_mut) {
+                self.take_eligible(running)
             } else {
                 self.drain_mailbox_input_items()
                     .into_iter()

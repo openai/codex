@@ -164,7 +164,7 @@ async fn activate_turn_with_new_review_authority(session: &Arc<Session>) -> Arc<
         .await
         .expect("next turn should accept different approval authority");
     session
-        .start_cancellable_turn(current_turn, Vec::new(), TaskKind::Regular)
+        .start_cancellable_turn(current_turn, Vec::new(), TurnKind::Regular)
         .await;
 
     let (active_turn, _, _, _) = session
@@ -295,7 +295,7 @@ async fn request_permissions_routes_to_guardian_when_reviewer_is_enabled() {
     let session = Arc::new(session);
     let turn_context = Arc::new(turn_context_raw);
     session
-        .start_cancellable_turn(Arc::clone(&turn_context), Vec::new(), TaskKind::Regular)
+        .start_cancellable_turn(Arc::clone(&turn_context), Vec::new(), TurnKind::Regular)
         .await;
     let step_context = StepContext::for_test(Arc::clone(&turn_context));
 
@@ -753,7 +753,7 @@ async fn strict_auto_review_turn_grant_forces_guardian_for_exec_command_policy_s
     let session = Arc::new(session);
     let turn_context = Arc::new(turn_context_raw);
     session
-        .start_cancellable_turn(Arc::clone(&turn_context), Vec::new(), TaskKind::Regular)
+        .start_cancellable_turn(Arc::clone(&turn_context), Vec::new(), TurnKind::Regular)
         .await;
 
     let handler = crate::tools::handlers::ExecCommandHandler::default();
@@ -811,17 +811,17 @@ async fn network_approval_uses_published_task_authority_within_same_turn(
     )
     .await;
     session
-        .start_cancellable_turn(Arc::clone(&turn), Vec::new(), TaskKind::Regular)
+        .start_cancellable_turn(Arc::clone(&turn), Vec::new(), TurnKind::Regular)
         .await;
     // Inject later-step authority directly while live policy changes remain gated.
     {
         let active = session.active_turn.lock().await;
-        let task = active
+        let running = active
             .as_ref()
             .expect("active turn")
-            .task()
+            .running()
             .expect("active task");
-        let mut settings = task.turn_context.next_step_settings.load_full();
+        let mut settings = running.turn_context.next_step_settings.load_full();
         update_selected_settings_for_test(Arc::make_mut(&mut settings), |selected| {
             selected
                 .approval_policy
@@ -829,7 +829,7 @@ async fn network_approval_uses_published_task_authority_within_same_turn(
                 .expect("update policy");
             selected.approvals_reviewer = ApprovalsReviewer::User;
         });
-        task.turn_context.next_step_settings.store(settings);
+        running.turn_context.next_step_settings.store(settings);
     }
     let decision = session
         .services
@@ -877,7 +877,7 @@ async fn network_approval_uses_published_task_authority_within_same_turn(
             .expect("network decision"),
         NetworkDecision::Allow
     );
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]

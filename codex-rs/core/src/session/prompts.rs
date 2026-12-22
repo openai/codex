@@ -189,7 +189,7 @@ impl Session {
                 return;
             };
             // Clients treat errors as terminal. A finishing turn can still succeed.
-            let interrupt = serving.task().is_some();
+            let interrupt = serving.running().is_some();
             let msg = if interrupt {
                 EventMsg::PermissionReplyError { message }
             } else {
@@ -203,7 +203,7 @@ impl Session {
             if !interrupt {
                 return;
             }
-            (self.interrupt_task(active), request)
+            (self.interrupt_turn(active), request)
         };
         interrupt.await;
         // Let the task observe cancellation before dropping its reply sender.

@@ -4,7 +4,7 @@
 use super::*;
 use crate::session::tests::make_session_and_context_with_rx;
 use crate::session::tests::make_thread_for_session;
-use crate::state::TaskKind;
+use crate::state::TurnKind;
 use codex_protocol::protocol::Op;
 use codex_protocol::protocol::SessionSource;
 use opentelemetry::trace::TracerProvider;
@@ -36,7 +36,7 @@ async fn interrupt_with_warning_exports_turn_profile_under_caller_span() -> anyh
     session
         .spawn_held_turn(
             Arc::clone(&turn),
-            TaskKind::Regular,
+            TurnKind::Regular,
             Arc::new(Notify::new()),
         )
         .await;
@@ -111,7 +111,7 @@ async fn interrupt_if_no_pending_input_handles_cancelled_submission() {
     session
         .spawn_held_turn(
             Arc::clone(&turn_context),
-            TaskKind::Regular,
+            TurnKind::Regular,
             Arc::new(Notify::new()),
         )
         .await;
@@ -121,7 +121,7 @@ async fn interrupt_if_no_pending_input_handles_cancelled_submission() {
         .await
         .as_ref()
         .expect("active turn")
-        .task()
+        .running()
         .expect("active task")
         .cancellation_token
         .clone();
@@ -148,7 +148,7 @@ async fn interrupt_if_no_pending_input_handles_cancelled_submission() {
     );
     assert!(!rx_sub.is_closed());
     assert_eq!(rx_sub.len(), 1);
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]

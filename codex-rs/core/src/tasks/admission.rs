@@ -14,7 +14,7 @@ use crate::agent::host::AgentTurnAdmissionRequest;
 use crate::session::TurnInput;
 use crate::session::session::Session;
 use crate::session::turn_context::TurnContext;
-use crate::state::TaskAdmission;
+use crate::state::TurnAdmission;
 
 pub(super) async fn admit(
     session: &Arc<Session>,
@@ -32,19 +32,19 @@ pub(super) async fn admit(
         .map_err(|_| CodexErr::new(CodexErrorDetails::TurnAborted))??;
 
     // Acquiring this lock waits for turn registration to finish before attaching the permit.
-    // A cancelled/replaced task must never install its permit into a newer task,
+    // A cancelled or replaced turn must never install its permit into a newer turn,
     // even if recovery reused the turn ID.
     let mut active = session.active_turn.lock().await;
-    let task = active
+    let running = active
         .as_mut()
-        .and_then(crate::state::ActiveTurn::task_mut)
-        .filter(|task| Arc::ptr_eq(&task.turn_context, context))
+        .and_then(crate::state::ActiveTurn::running_mut)
+        .filter(|running| Arc::ptr_eq(&running.turn_context, context))
         .filter(|_| !cancellation.is_cancelled())
         .ok_or_else(|| CodexErr::new(CodexErrorDetails::TurnAborted))?;
     let input = context.take_initial_input().ok_or_else(|| {
         CodexErr::Fatal("initial input missing from the task awaiting host admission".into())
     })?;
-    task.admission = TaskAdmission::Granted {
+    running.admission = TurnAdmission::Granted {
         _guard: Some(guard),
     };
     Ok(input)

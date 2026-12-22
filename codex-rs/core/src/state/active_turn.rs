@@ -1,6 +1,6 @@
-//! A reservation acquires a turn ID during registration. While the task
-//! runs, it owns that ID and its execution permit. A finishing slot retains
-//! the last admission state for observers.
+//! A reservation acquires a turn ID during registration. The running turn
+//! owns its input and execution permit. The finishing phase keeps the last
+//! admission state visible to observers.
 
 use super::PendingApproval;
 use super::TurnState;
@@ -36,7 +36,7 @@ enum Phase {
         turn_id: Option<String>,
         pending_input: TurnInputQueue,
     },
-    Running(Box<RunningTask>),
+    Running(Box<RunningTurn>),
     Finishing {
         admission: TurnAdmissionState,
         /// Waiters writing history can proceed after the final batch.
@@ -54,18 +54,18 @@ impl Default for Phase {
 }
 
 impl Phase {
-    /// Consuming the running phase gives exactly one caller the task.
-    fn into_task(self) -> Option<Box<RunningTask>> {
-        let Self::Running(task) = self else {
+    /// Only one caller can take the running turn.
+    fn into_running(self) -> Option<Box<RunningTurn>> {
+        let Self::Running(running) = self else {
             return None;
         };
-        Some(task)
+        Some(running)
     }
 }
 
-/// Taking a running task also gives the caller its remaining input.
-pub(crate) struct FinishingTask {
-    pub(crate) task: Box<RunningTask>,
+/// The caller that finishes the turn takes its remaining input.
+pub(crate) struct FinishingTurn {
+    pub(crate) running: Box<RunningTurn>,
     pub(crate) state: Arc<Mutex<TurnState>>,
     pub(crate) prompts: Prompts,
     /// A visible slot lets history writers proceed as soon as its last batch is recorded.
@@ -80,9 +80,9 @@ impl ActiveTurn {
             Phase::Preparing { turn_id, .. } => TurnAdmissionState::Pending {
                 turn_id: turn_id.clone(),
             },
-            Phase::Running(task) => {
-                let turn_id = task.turn_context.sub_id.clone();
-                if matches!(task.admission, TaskAdmission::Granted { .. }) {
+            Phase::Running(running) => {
+                let turn_id = running.turn_context.sub_id.clone();
+                if matches!(running.admission, TurnAdmission::Granted { .. }) {
                     TurnAdmissionState::Admitted { turn_id }
                 } else {
                     TurnAdmissionState::Pending {
@@ -94,16 +94,16 @@ impl ActiveTurn {
         }
     }
 
-    pub(crate) fn task(&self) -> Option<&RunningTask> {
+    pub(crate) fn running(&self) -> Option<&RunningTurn> {
         match &self.phase {
-            Phase::Running(task) => Some(task),
+            Phase::Running(running) => Some(running),
             Phase::Preparing { .. } | Phase::Finishing { .. } => None,
         }
     }
 
-    pub(crate) fn task_mut(&mut self) -> Option<&mut RunningTask> {
+    pub(crate) fn running_mut(&mut self) -> Option<&mut RunningTurn> {
         match &mut self.phase {
-            Phase::Running(task) => Some(task),
+            Phase::Running(running) => Some(running),
             Phase::Preparing { .. } | Phase::Finishing { .. } => None,
         }
     }
@@ -112,7 +112,7 @@ impl ActiveTurn {
     pub(crate) fn input_mut(&mut self) -> Option<&mut TurnInputQueue> {
         match &mut self.phase {
             Phase::Preparing { pending_input, .. } => Some(pending_input),
-            Phase::Running(task) => Some(&mut task.pending_input),
+            Phase::Running(running) => Some(&mut running.pending_input),
             Phase::Finishing { .. } => None,
         }
     }
@@ -129,7 +129,7 @@ impl ActiveTurn {
         true
     }
 
-    pub(crate) fn install(&mut self, build: impl FnOnce(TurnInputQueue) -> RunningTask) {
+    pub(crate) fn install(&mut self, build: impl FnOnce(TurnInputQueue) -> RunningTurn) {
         let Phase::Preparing {
             turn_id,
             pending_input,
@@ -137,9 +137,9 @@ impl ActiveTurn {
         else {
             unreachable!("bound the reservation before installing its task")
         };
-        let task = build(std::mem::take(pending_input));
-        debug_assert_eq!(turn_id.as_ref(), Some(&task.turn_context.sub_id));
-        self.phase = Phase::Running(Box::new(task));
+        let running = build(std::mem::take(pending_input));
+        debug_assert_eq!(turn_id.as_ref(), Some(&running.turn_context.sub_id));
+        self.phase = Phase::Running(Box::new(running));
     }
 
     pub(crate) fn input_barrier(&self) -> Option<CancellationToken> {
@@ -154,16 +154,16 @@ impl ActiveTurn {
     }
 
     /// Keep admission visible until the terminal event.
-    pub(crate) fn finish(&mut self) -> Option<FinishingTask> {
-        self.task()?;
+    pub(crate) fn finish(&mut self) -> Option<FinishingTurn> {
+        self.running()?;
         let recorded = CancellationToken::new();
         let closing = Phase::Finishing {
             admission: self.admission(),
             recorded: recorded.clone(),
         };
-        let task = std::mem::replace(&mut self.phase, closing).into_task()?;
-        Some(FinishingTask {
-            task,
+        let running = std::mem::replace(&mut self.phase, closing).into_running()?;
+        Some(FinishingTurn {
+            running,
             state: Arc::clone(&self.turn_state),
             prompts: self.prompts.clone(),
             recorded: Some(recorded.drop_guard()),
@@ -172,16 +172,16 @@ impl ActiveTurn {
     }
 
     /// Conditional Stop keeps the slot. Existing waiters belong to the interruption.
-    pub(crate) fn take_for_conditional_stop(&mut self) -> Option<FinishingTask> {
+    pub(crate) fn take_for_conditional_stop(&mut self) -> Option<FinishingTurn> {
         let mut closing = self.finish()?;
         closing.waiters = self.sampling_interrupt.take();
         Some(closing)
     }
 
     /// A detached slot has no new history writers to notify.
-    pub(crate) fn detach(self) -> Option<FinishingTask> {
-        Some(FinishingTask {
-            task: self.phase.into_task()?,
+    pub(crate) fn detach(self) -> Option<FinishingTurn> {
+        Some(FinishingTurn {
+            running: self.phase.into_running()?,
             state: self.turn_state,
             prompts: self.prompts,
             recorded: None,
@@ -189,14 +189,14 @@ impl ActiveTurn {
         })
     }
 
-    pub(crate) fn task_for_mut(&mut self, context: &TurnContext) -> Option<&mut RunningTask> {
-        self.task_mut()
-            .filter(|task| task.turn_context.same_execution(context))
+    pub(crate) fn running_for_mut(&mut self, context: &TurnContext) -> Option<&mut RunningTurn> {
+        self.running_mut()
+            .filter(|running| running.turn_context.same_execution(context))
     }
 
-    pub(crate) fn task_for(&self, expected: &TurnContext) -> Option<&RunningTask> {
-        self.task()
-            .filter(|task| task.turn_context.same_execution(expected))
+    pub(crate) fn running_for(&self, expected: &TurnContext) -> Option<&RunningTurn> {
+        self.running()
+            .filter(|running| running.turn_context.same_execution(expected))
     }
 
     pub(crate) async fn take_pending_approval(
@@ -213,33 +213,33 @@ impl ActiveTurn {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TaskKind {
+pub(crate) enum TurnKind {
     Regular,
     Review,
     Compact,
 }
 
-pub(crate) enum TaskAdmission {
+pub(crate) enum TurnAdmission {
     Pending,
     Granted { _guard: Option<AgentExecutionGuard> },
 }
 
-pub(crate) struct RunningTask {
+pub(crate) struct RunningTurn {
     pub(crate) pending_input: TurnInputQueue,
     pub(crate) span_link: Option<codex_otel::SpanLink>,
-    pub(crate) kind: TaskKind,
+    pub(crate) kind: TurnKind,
     pub(crate) cancellation_token: CancellationToken,
     /// MCP reviews can span sampling attempts and must stop even while the sampler drains.
     pub(crate) mcp_elicitation_cancellation: CancellationToken,
     pub(crate) handle: AbortOnDropHandle<()>,
     pub(crate) turn_context: Arc<TurnContext>,
-    pub(crate) admission: TaskAdmission,
+    pub(crate) admission: TurnAdmission,
     // Drops after the execution permit on abort. The finalizer holds it until the turn clears.
     pub(crate) slot_released: Option<tokio_util::sync::DropGuard>,
-    /// Follows the task into whichever finalizer claims its terminal event.
+    /// Follows the turn into whichever finalizer claims its terminal event.
     pub(crate) outcome_handoff: Option<TaskTrackerToken>,
     pub(crate) _diagnostics_guard: GaugeGuard,
-    // Timer recorded when the task drops to capture the full turn duration.
+    // Recorded when the running turn drops.
     pub(crate) _timer: Option<codex_otel::Timer>,
 }
 

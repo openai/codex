@@ -5,7 +5,7 @@ use crate::session::step_settings::StepSettingsUpdate;
 use crate::session::tests::make_session_and_context;
 use crate::session::tests::make_session_and_context_with_rx;
 use crate::session::tests::submit_steer_only;
-use crate::state::TaskKind;
+use crate::state::TurnKind;
 use codex_features::Feature;
 use codex_protocol::AgentPath;
 use codex_protocol::approvals::ExecApprovalKind;
@@ -66,7 +66,7 @@ async fn submit_start_only(
 
 async fn replace_task(session: &Arc<Session>, first: &Arc<TurnContext>) -> Arc<TurnContext> {
     session.spawn_cancellable_turn(Arc::clone(first)).await;
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
     let current = session
         .new_turn_with_default_settings(first.sub_id.clone(), Default::default())
         .await;
@@ -104,7 +104,7 @@ async fn aborting_a_reservation_keeps_its_input_out_of_the_replacement() {
         .inject_if_running(vec![user_message("only for the reservation")])
         .await
         .unwrap();
-    session.abort_all_tasks(TurnAbortReason::Replaced).await;
+    session.abort_turn(TurnAbortReason::Replaced).await;
     assert!(session.active_turn.lock().await.is_none());
 
     let next = session
@@ -122,7 +122,7 @@ async fn aborting_a_reservation_keeps_its_input_out_of_the_replacement() {
         },
     );
     assert!(session.take_for_sampling(&next).await.unwrap().is_empty());
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -154,7 +154,7 @@ async fn a_steer_only_preempts_a_listening_request() {
     assert!(!current.is_cancelled());
     steer().await;
     assert!(current.is_cancelled());
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -189,7 +189,7 @@ async fn stale_execution_cannot_close_a_reused_turn_id() {
             .await
             .is_some()
     );
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -222,7 +222,7 @@ async fn stale_execution_cannot_consume_replacement_input() {
         session.take_for_sampling(&current).await.unwrap(),
         vec![InputQueueEntry::from(TurnInput::ResponseItem(note.into()))]
     );
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -358,7 +358,7 @@ async fn steering_does_not_wait_for_realtime_history() {
         );
     }
     drop(handoff.await);
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -426,7 +426,7 @@ async fn start_only_rejects_active_turn_without_injecting() {
             .await
     );
 
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -500,7 +500,7 @@ async fn recovery_rejects_active_turn_without_injecting_or_applying_settings() {
         Vec::<InputQueueEntry>::new()
     );
 
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -969,7 +969,7 @@ async fn start_only_accepts_user_input_in_plan_mode() {
             .is_empty()
     );
 
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -1083,7 +1083,7 @@ async fn suspension_prevents_a_wake_while_joining_the_worker() {
         .await
         .as_ref()
         .expect("active turn")
-        .task()
+        .running()
         .expect("running task")
         .cancellation_token
         .clone();
@@ -1231,9 +1231,9 @@ async fn steer_only_enforces_expected_turn_id() {
 
 #[tokio::test]
 async fn rejects_non_regular_turns() {
-    for (task_kind, turn_kind) in [
-        (TaskKind::Review, NonSteerableTurnKind::Review),
-        (TaskKind::Compact, NonSteerableTurnKind::Compact),
+    for (kind, turn_kind) in [
+        (TurnKind::Review, NonSteerableTurnKind::Review),
+        (TurnKind::Compact, NonSteerableTurnKind::Compact),
     ] {
         let (session, incoming_turn_context, _rx) = make_session_and_context_with_rx().await;
         incoming_turn_context
@@ -1254,7 +1254,7 @@ async fn rejects_non_regular_turns() {
                     content: vec![ResolvedUserInput::text("hello".to_string())],
                     client_id: None,
                 }],
-                task_kind,
+                kind,
             )
             .await;
 
@@ -1285,7 +1285,7 @@ async fn rejects_non_regular_turns() {
             Some("active-root")
         );
 
-        session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+        session.abort_turn(TurnAbortReason::Interrupted).await;
     }
 }
 
@@ -1340,7 +1340,7 @@ async fn steer_preserves_request_origin(
             },
         }]
     );
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 /// Request metadata can never claim someone else's voice session or make an unbound voice handoff typed.
@@ -1508,5 +1508,5 @@ async fn scored_prompt_keeps_its_submission_item_id() {
         })
         .collect::<std::collections::HashSet<_>>();
     assert_eq!(ui_ids.len(), 3);
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }

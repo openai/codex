@@ -141,7 +141,7 @@ use crate::responses_metadata::CodexResponsesRequestKind;
 use crate::rollout::recorder::RolloutRecorder;
 use crate::session::Submission;
 use crate::state::ActiveTurn;
-use crate::state::TaskKind;
+use crate::state::TurnKind;
 use crate::tasks::UserShellCommandMode;
 use crate::tasks::execute_user_shell_command;
 use crate::tools::ToolRouter;
@@ -696,7 +696,7 @@ async fn regular_turn_emits_turn_started_with_trace_id_without_waiting_for_start
     assert_eq!(turn_started.trace_id, tc.trace_id);
     assert_eq!(turn_started.root_turn_id, Some(tc.sub_id.clone()));
 
-    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    sess.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[test_case(SessionSource::Exec, true; "root")]
@@ -882,7 +882,7 @@ async fn interrupting_regular_turn_waiting_on_startup_prewarm_emits_turn_aborted
         EventMsg::TurnStarted(TurnStartedEvent { turn_id, .. }) if turn_id == tc.sub_id
     ));
 
-    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    sess.abort_turn(TurnAbortReason::Interrupted).await;
 
     let marker_evt = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
         .await
@@ -3712,7 +3712,7 @@ async fn turn_start_lifecycle_exposes_turn_metadata_and_token_baseline() {
 
     let sess = Arc::new(session);
     sess.spawn_cancellable_turn(Arc::new(turn_context)).await;
-    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    sess.abort_turn(TurnAbortReason::Interrupted).await;
 
     let actual = records
         .lock()
@@ -8393,7 +8393,7 @@ async fn turn_environments_set_default_environment() {
 }
 
 #[tokio::test]
-async fn new_task_does_not_change_an_already_running_tasks_environments() {
+async fn preparing_another_turn_preserves_the_active_environments() {
     let (session, running_turn, events) = make_session_and_context_with_rx().await;
     let current_cwd = running_turn.config.cwd.clone();
     let next_workspace = tempfile::tempdir().expect("next workspace");
@@ -8411,7 +8411,7 @@ async fn new_task_does_not_change_an_already_running_tasks_environments() {
         .await
         .expect("save next task's settings");
     session
-        .spawn_held_turn(running_turn, TaskKind::Regular, Arc::clone(&finish))
+        .spawn_held_turn(running_turn, TurnKind::Regular, Arc::clone(&finish))
         .await;
 
     let candidate = session
@@ -8595,7 +8595,7 @@ async fn turn_span_inherits_dispatch_trace_context() {
         sess.prepare_turn_replacement().await;
         sess.start_command(
             Arc::clone(&tc),
-            TaskKind::Regular,
+            TurnKind::Regular,
             "session_task.trace_capture",
             move |_, _, _| async move {
                 let mut trace = captured_trace
@@ -9860,7 +9860,7 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
         })
     );
 
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
     let (next_turn, _) = session
         .new_turn_with_sub_id(
             "next-turn".to_string(),
@@ -9909,7 +9909,7 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
         .environment_ready(&selection, owner_config)
         .await
         .expect("attachment owner should install its restricted permissions");
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
     let restricted_turn = session
         .new_turn_with_default_settings("owner-restricted".to_string(), Default::default())
         .await;
@@ -9928,7 +9928,7 @@ async fn mcp_elicitation_reviewer_uses_active_reviewer_and_latest_runtime_policy
         })
     );
 
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 }
 
 #[tokio::test]
@@ -10359,7 +10359,7 @@ async fn mcp_dependency_refresh_preserves_current_server_constraints() -> anyhow
 }
 
 #[tokio::test]
-async fn spawn_task_does_not_update_previous_turn_settings_for_non_run_turn_tasks() {
+async fn starting_a_command_preserves_previous_turn_settings() {
     let (sess, tc, _rx) = make_session_and_context_with_rx().await;
     sess.set_previous_turn_settings(/*previous_turn_settings*/ None)
         .await;
@@ -10370,10 +10370,10 @@ async fn spawn_task_does_not_update_previous_turn_settings_for_non_run_turn_task
     }];
 
     sess.prepare_turn_replacement().await;
-    sess.start_cancellable_turn(Arc::clone(&tc), input, TaskKind::Regular)
+    sess.start_cancellable_turn(Arc::clone(&tc), input, TurnKind::Regular)
         .await;
 
-    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    sess.abort_turn(TurnAbortReason::Interrupted).await;
     assert_eq!(sess.previous_turn_settings().await, None);
 }
 
@@ -11848,7 +11848,7 @@ async fn finished_turn_retains_last_known_step_context(terminal: TerminalEventKi
     let (session, turn, events) = make_session_and_context_with_rx().await;
     let finish = Arc::new(Notify::new());
     session
-        .spawn_held_turn(Arc::clone(&turn), TaskKind::Regular, Arc::clone(&finish))
+        .spawn_held_turn(Arc::clone(&turn), TurnKind::Regular, Arc::clone(&finish))
         .await;
     let expected = session
         .capture_step_context(turn, &CancellationToken::new())
@@ -11862,7 +11862,7 @@ async fn finished_turn_retains_last_known_step_context(terminal: TerminalEventKi
     match terminal {
         TerminalEventKind::TurnComplete => finish.notify_one(),
         TerminalEventKind::TurnAborted => {
-            session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+            session.abort_turn(TurnAbortReason::Interrupted).await;
         }
     }
     recv_terminal_event(&events, terminal).await;
@@ -12050,7 +12050,7 @@ async fn remote_compaction_v2_retains_only_the_selected_step(first_attempt: Firs
             .iter()
             .all(|request| request.inputs_of_type("compaction_trigger").len() == 1),
     );
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
     recv_terminal_event(&events, TerminalEventKind::TurnAborted).await;
 }
 
@@ -12131,7 +12131,7 @@ async fn interrupting_compaction_fallback_retains_last_known_step_context() {
         .expect("fallback step");
     assert_eq!(fallback.settings.model_info.slug, "gpt-5.2");
 
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
     recv_terminal_event(&events, TerminalEventKind::TurnAborted).await;
     assert_eq!(
         state
@@ -12172,7 +12172,7 @@ async fn extension_interrupt_emits_thread_idle() {
     session
         .start_command(
             Arc::new(turn_context),
-            TaskKind::Regular,
+            TurnKind::Regular,
             "session_task.extension_interrupted",
             |session, ctx, cancellation_token| async move {
                 session
@@ -12208,7 +12208,7 @@ async fn extension_interrupt_survives_the_calling_runtime() {
         client_id: None,
     }];
     sess.prepare_turn_replacement().await;
-    sess.start_cancellable_turn(Arc::clone(&tc), input, TaskKind::Regular)
+    sess.start_cancellable_turn(Arc::clone(&tc), input, TurnKind::Regular)
         .await;
 
     let session_for_review = Arc::clone(&sess);
@@ -12288,13 +12288,13 @@ async fn turn_aborted_flushes_terminal_event_after_delivery() {
         client_id: None,
     }];
     sess.prepare_turn_replacement().await;
-    sess.start_cancellable_turn(Arc::clone(&tc), input, TaskKind::Regular)
+    sess.start_cancellable_turn(Arc::clone(&tc), input, TurnKind::Regular)
         .await;
 
     let abort_task = tokio::spawn({
         let sess = Arc::clone(&sess);
         async move {
-            sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+            sess.abort_turn(TurnAbortReason::Interrupted).await;
         }
     });
 
@@ -12315,7 +12315,7 @@ async fn turn_aborted_flushes_terminal_event_after_delivery() {
 #[test_case(false; "forced")]
 #[test_case(true; "cooperative")]
 #[test_log::test(tokio::test(flavor = "multi_thread", worker_threads = 2))]
-async fn abort_regular_task_emits_marker_before_turn_aborted(listen_to_cancellation_token: bool) {
+async fn abort_regular_turn_emits_marker_before_turn_aborted(listen_to_cancellation_token: bool) {
     let (sess, tc, rx) = make_session_and_context_with_rx().await;
     let input = vec![TurnInput::UserInput {
         metadata: Default::default(),
@@ -12324,7 +12324,7 @@ async fn abort_regular_task_emits_marker_before_turn_aborted(listen_to_cancellat
     }];
     if listen_to_cancellation_token {
         sess.prepare_turn_replacement().await;
-        sess.start_cancellable_turn(Arc::clone(&tc), input, TaskKind::Regular)
+        sess.start_cancellable_turn(Arc::clone(&tc), input, TurnKind::Regular)
             .await;
     } else {
         sess.spawn_uncooperative_turn(Arc::clone(&tc), input).await;
@@ -12335,7 +12335,7 @@ async fn abort_regular_task_emits_marker_before_turn_aborted(listen_to_cancellat
         .expect("timeout waiting for turn start")
         .expect("event");
     assert!(matches!(started.msg, EventMsg::TurnStarted(_)));
-    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    sess.abort_turn(TurnAbortReason::Interrupted).await;
 
     // The model-visible marker must precede the abort event.
     let marker_evt = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
@@ -12410,7 +12410,7 @@ pub(super) async fn submit_steer_only(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input() {
+async fn turn_completion_emits_turn_item_lifecycle_for_leftover_pending_user_input() {
     let (sess, mut tc, rx) = make_session_and_context_with_auth_and_config_and_rx(
         CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
@@ -12572,7 +12572,7 @@ async fn task_finish_emits_turn_item_lifecycle_for_leftover_pending_user_input()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn task_finish_emits_thread_idle_lifecycle_after_active_turn_clears() {
+async fn turn_completion_emits_thread_idle_lifecycle_after_active_turn_clears() {
     struct ThreadIdleRecorder {
         calls: Arc<std::sync::atomic::AtomicUsize>,
         idle_tx: async_channel::Sender<()>,
@@ -12697,7 +12697,7 @@ async fn queue_only_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
         Vec::new()
     );
 
-    sess.abort_all_tasks(TurnAbortReason::Replaced).await;
+    sess.abort_turn(TurnAbortReason::Replaced).await;
 
     assert_eq!(
         sess.input_queue.get_pending_input(&sess.active_turn).await,
@@ -12728,7 +12728,7 @@ async fn trigger_turn_mailbox_mail_waits_for_next_turn_after_answer_boundary() {
         "trigger-turn mailbox mail should not extend the current turn after its answer boundary"
     );
 
-    sess.abort_all_tasks(TurnAbortReason::Replaced).await;
+    sess.abort_turn(TurnAbortReason::Replaced).await;
 
     assert!(sess.input_queue.has_trigger_turn_mailbox_items());
 }
@@ -12790,7 +12790,7 @@ async fn active_turn_keeps_first_root_when_mail_coalesces(inherited_root: Option
     );
     assert!(!sess.input_queue.has_pending_mailbox_items());
 
-    sess.abort_all_tasks(TurnAbortReason::Replaced).await;
+    sess.abort_turn(TurnAbortReason::Replaced).await;
 }
 
 #[tokio::test]
@@ -12927,7 +12927,7 @@ async fn tool_calls_reopen_mailbox_delivery_for_current_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn abort_review_task_emits_exited_then_aborted_and_records_history() {
+async fn abort_review_emits_exited_then_aborted_and_records_history() {
     let (sess, tc, rx) = make_session_and_context_with_rx().await;
     sess.prepare_turn_replacement().await;
     sess.start_review(
@@ -12936,7 +12936,7 @@ async fn abort_review_task_emits_exited_then_aborted_and_records_history() {
     )
     .await;
 
-    sess.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    sess.abort_turn(TurnAbortReason::Interrupted).await;
 
     // Aborting a review task should exit review mode before surfacing the abort to the client.
     // We scan for these events (rather than relying on fixed ordering) since unrelated events

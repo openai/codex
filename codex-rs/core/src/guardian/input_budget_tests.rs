@@ -268,7 +268,7 @@ async fn cancelled_startup_does_not_record_unselected_review_evidence() {
         .unwrap()
         .unwrap();
     assert!(matches!(started.msg, EventMsg::TurnStarted(_)));
-    session.abort_all_tasks(TurnAbortReason::Interrupted).await;
+    session.abort_turn(TurnAbortReason::Interrupted).await;
 
     let history = session.clone_history().await;
     let recorded = history.raw_items().collect::<Vec<_>>();

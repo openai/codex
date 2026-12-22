@@ -547,7 +547,7 @@ async fn persist_thread_for_tree_resume(thread: &Arc<CodexThread>, message: &str
     // unrelated active turn.
     thread
         .session
-        .abort_all_tasks(TurnAbortReason::Interrupted)
+        .abort_turn(TurnAbortReason::Interrupted)
         .await;
     thread
         .inject_response_items(vec![user_message(message)])

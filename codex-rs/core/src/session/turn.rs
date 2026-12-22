@@ -206,8 +206,8 @@ async fn preserve_initial_input_during<T>(
         let active = sess.active_turn.lock().await;
         active
             .as_ref()
-            .and_then(ActiveTurn::task)
-            .filter(|task| Arc::ptr_eq(&task.turn_context, turn_context))
+            .and_then(ActiveTurn::running)
+            .filter(|running| Arc::ptr_eq(&running.turn_context, turn_context))
             .ok_or_else(|| CodexErr::new(CodexErrorDetails::TurnAborted))?;
         Ok::<_, CodexErr>(active)
     };

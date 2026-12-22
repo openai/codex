@@ -225,7 +225,7 @@ impl ReviewHost for ReviewRuntime {
         &self,
     ) -> Option<(String, Arc<codex_protocol::openai_models::ModelInfo>)> {
         let active = self.session.active_turn.lock().await;
-        let turn = &active.as_ref()?.task()?.turn_context;
+        let turn = &active.as_ref()?.running()?.turn_context;
         Some((turn.sub_id.clone(), Arc::clone(&turn.model_info().model)))
     }
 

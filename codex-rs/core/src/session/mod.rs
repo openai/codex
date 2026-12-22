@@ -380,7 +380,7 @@ use crate::state::PendingApproval;
 use crate::state::ReasoningEffortPin;
 use crate::state::SessionServices;
 use crate::state::SessionState;
-use crate::state::TaskKind;
+use crate::state::TurnKind;
 #[cfg(test)]
 use crate::stream_events_utils::HandleOutputCtx;
 #[cfg(test)]
@@ -3009,9 +3009,9 @@ impl Session {
             .trusted_guardian_reviewer
     }
 
-    pub(crate) async fn emit_turn_started(&self, turn_context: &TurnContext, task_kind: TaskKind) {
+    pub(crate) async fn emit_turn_started(&self, turn_context: &TurnContext, turn_kind: TurnKind) {
         let event = TurnStartedEvent {
-            turn_attribution: (task_kind == TaskKind::Regular).then(|| turn_context.attribution()),
+            turn_attribution: (turn_kind == TurnKind::Regular).then(|| turn_context.attribution()),
             turn_id: turn_context.sub_id.clone(),
             client_turn_id: turn_context.client_turn_id.clone(),
             root_turn_id: Some(turn_context.root_turn_id()),
@@ -3626,19 +3626,19 @@ impl Session {
         let active = self.active_turn.lock().await;
         active
             .as_ref()
-            .and_then(ActiveTurn::task)
-            .filter(|task| task.turn_context.sub_id == sub_id)
-            .map(|task| Arc::clone(&task.turn_context))
+            .and_then(ActiveTurn::running)
+            .filter(|running| running.turn_context.sub_id == sub_id)
+            .map(|running| Arc::clone(&running.turn_context))
     }
 
     async fn active_turn_context_and_cancellation_token(
         &self,
     ) -> Option<(Arc<TurnContext>, CancellationToken)> {
         let active = self.active_turn.lock().await;
-        let task = active.as_ref()?.task()?;
+        let running = active.as_ref()?.running()?;
         Some((
-            Arc::clone(&task.turn_context),
-            task.cancellation_token.child_token(),
+            Arc::clone(&running.turn_context),
+            running.cancellation_token.child_token(),
         ))
     }
 
@@ -3898,10 +3898,10 @@ impl Session {
             if let Some(binding) = turn_binding
                 && active
                     .as_ref()
-                    .and_then(ActiveTurn::task)
-                    .is_none_or(|task| {
+                    .and_then(ActiveTurn::running)
+                    .is_none_or(|running| {
                         binding == NetworkApprovalTurn::Originating
-                            && !task.turn_context.same_execution(turn_context)
+                            && !running.turn_context.same_execution(turn_context)
                     })
             {
                 return ReviewDecision::Abort;
@@ -4344,8 +4344,8 @@ impl Session {
     )> {
         let active = self.active_turn.lock().await;
         let active = active.as_ref()?;
-        let task = active.task()?;
-        let turn_context = Arc::clone(&task.turn_context);
+        let running = active.running()?;
+        let turn_context = Arc::clone(&running.turn_context);
         let settings = turn_context.next_step_settings.load_full();
         let strict_auto_review = turn_context.strict_auto_review_enabled();
         let environments = self.services.turn_environments.snapshot_now();
@@ -4396,7 +4396,9 @@ impl Session {
             .take_pending_approval(approval_id, expected_turn_id)
             .await?;
         // A live Cancel interrupts the turn servicing the prompt, which can differ from its origin.
-        let serving = turn.task().map(|task| Arc::clone(&task.turn_context));
+        let serving = turn
+            .running()
+            .map(|running| Arc::clone(&running.turn_context));
         Some((pending, serving))
     }
 
