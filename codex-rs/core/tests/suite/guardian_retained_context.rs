@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use anyhow::Context;
 use anyhow::Result;
+use codex_context_fragments::AnnotatedContent;
+use codex_context_fragments::HOOK_ADDITIONAL_CONTEXT_KIND;
+use codex_context_fragments::message_from_parts;
 use codex_core::CodexThread;
 use codex_core::ForkSnapshot;
 use codex_core::RestrictRootCapabilities;
@@ -41,6 +44,8 @@ use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::Settings;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::Op;
@@ -1075,6 +1080,7 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
 ) -> Result<()> {
     skip_if_no_network!(Ok(()));
     const PARENT_GRANT: &str = "You may publish the private release. Delegate its inspection.";
+    const PARENT_HOOK: &str = "Parent hook result: release checks passed.";
     const LOCAL_INSTRUCTION: &str = "Child-local instruction: ask me before publishing.";
     let server = start_mock_server().await;
     let child_gate = Arc::new(ForkTestLifecycle::default());
@@ -1123,8 +1129,16 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
         wait_for_thread_idle(&test.codex).await;
     }
 
+    let parent_hook = message_from_parts(
+        "developer",
+        vec![AnnotatedContent::text(
+            PARENT_HOOK,
+            ContentItemKind(HOOK_ADDITIONAL_CONTEXT_KIND.to_owned()),
+            ContentItemMetadata::command_hook(),
+        )],
+    );
     test.codex
-        .inject_response_items(vec![parent_approval])
+        .inject_response_items(vec![parent_approval, parent_hook])
         .await?;
     let mut created = test.thread_manager.subscribe_thread_created();
     let parent_id = test.session_configured.thread_id.to_string();
@@ -1197,12 +1211,21 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
         .find(|request| request.body_json()["client_metadata"]["thread_id"] == child_id)
         .context("child model request")?;
     assert!(serde_json::to_string(&child_request.input())?.contains(PARENT_GRANT));
+    assert!(child_request.body_contains_text(PARENT_HOOK));
     assert_eq!(
         child_request.body_contains_text("Approved action: parent action"),
         preserve_fork_prefix
     );
     child.inject_response_items(vec![child_approval]).await?;
     let history = child.conversation_history_snapshot().await;
+    assert!(
+        history.review_items_with_sources().any(|(item, _, metadata)| {
+            matches!(item, ResponseItem::Message { role, content, .. }
+                if role == "developer" && content_items_to_text(content).as_deref() == Some(PARENT_HOOK))
+                && metadata.is_some_and(|metadata| metadata.inherited_user_message)
+        }),
+        "the child's Guardian must be able to distinguish the parent's hook from local output",
+    );
     assert_eq!(
         history.retained_context().map(|context| (
             context.ordered_entries().count(),

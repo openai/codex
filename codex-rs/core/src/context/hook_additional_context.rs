@@ -18,7 +18,7 @@ impl HookAdditionalContext {
 
 impl ContextualUserFragment for HookAdditionalContext {
     fn content_kind(&self) -> ContentItemKind {
-        ContentItemKind("hooks.additional_context".to_string())
+        ContentItemKind(codex_context_fragments::HOOK_ADDITIONAL_CONTEXT_KIND.to_owned())
     }
 
     fn role(&self) -> &'static str {

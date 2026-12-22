@@ -29,6 +29,7 @@ use crate::TranscriptRetentionConfig;
 use crate::TruncationObservation;
 use crate::budget::ByteCount;
 use crate::transcript_record::TranscriptRecord;
+use crate::transcript_record::write_quoted_line;
 
 use self::window::TranscriptWindow;
 mod window;
@@ -173,6 +174,7 @@ impl ContextProfile {
                     ConversationTranscriptEntryKind::SelectedExecOutput
                     | ConversationTranscriptEntryKind::ToolCall(_)
                     | ConversationTranscriptEntryKind::EnclosingToolCall(_)
+                    | ConversationTranscriptEntryKind::HookOutput
                     | ConversationTranscriptEntryKind::ToolOutput(_)
                     | ConversationTranscriptEntryKind::ToolAudioTranscript(_)
                     | ConversationTranscriptEntryKind::NodeReplToolOutput(_) => {
@@ -440,6 +442,7 @@ fn prepare_fixed_content<'a>(
     let tokens = match &entry.kind {
         ConversationTranscriptEntryKind::ToolCall(_)
         | ConversationTranscriptEntryKind::EnclosingToolCall(_)
+        | ConversationTranscriptEntryKind::HookOutput
         | ConversationTranscriptEntryKind::ToolOutput(_)
         | ConversationTranscriptEntryKind::ToolAudioTranscript(_) => limits.tool_tokens,
         ConversationTranscriptEntryKind::Assistant
@@ -453,13 +456,15 @@ fn prepare_fixed_content<'a>(
         }
     };
     let capped = crate::truncate_text(text, tokens);
-    // Only the body changes under a text cap. Count JSON escaping without
-    // allocating a second, potentially unbounded, rendered record.
-    let removed = if profile.target == ContextTarget::Sync
-        && profile.transcript_format == TranscriptFormat::Json
-        && capped != text
-    {
-        let encoded = |text: &str| ByteCount::measure(|out| serde_json::to_writer(out, text));
+    // Measure the rendered body loss without allocating an uncapped record.
+    let removed = if profile.target == ContextTarget::Sync && capped != text {
+        let encoded = |body: &str| match profile.transcript_format {
+            TranscriptFormat::Json => ByteCount::measure(|out| serde_json::to_writer(out, body)),
+            TranscriptFormat::Line if entry.kind == ConversationTranscriptEntryKind::HookOutput => {
+                ByteCount::measure(|out| write_quoted_line(out, body))
+            }
+            TranscriptFormat::Line => body.len(),
+        };
         encoded(text).saturating_sub(encoded(&capped))
     } else {
         text.len().saturating_sub(capped.len())

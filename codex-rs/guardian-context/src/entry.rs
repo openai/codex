@@ -23,6 +23,8 @@ pub enum ConversationTranscriptEntryKind {
     EnclosingToolCall(String),
     /// Tool result with a call-derived, explicit, or generic fallback label.
     ToolOutput(String),
+    /// Untrusted additional context supplied by a command or MCP hook.
+    HookOutput,
     /// Transcribed text from a recording returned by a tool call.
     ToolAudioTranscript(String),
     /// Whole Code Mode exec output selected by its host-recorded nested tool calls.
@@ -46,6 +48,7 @@ impl ConversationTranscriptEntryKind {
             | Self::ToolOutput(role)
             | Self::ToolAudioTranscript(role)
             | Self::NodeReplToolOutput(role) => role.as_str(),
+            Self::HookOutput => "tool hook result",
             Self::SelectedExecOutput => "tool exec result",
             Self::Reasoning => "reasoning",
         }

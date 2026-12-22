@@ -79,7 +79,8 @@ fn sanitize_forked_rollout_item(
         if preserve_fork_prefix
             || explicitly_retained
             || (version.uses_v2_runtime()
-                && matches!(&envelope.item, ResponseItem::Message { role, .. } if role == "user" || role == "assistant"))
+                && matches!(&envelope.item, ResponseItem::Message { role, .. }
+                    if matches!(role.as_str(), "user" | "assistant" | "developer")))
         {
             envelope
                 .metadata

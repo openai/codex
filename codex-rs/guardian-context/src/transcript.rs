@@ -1,12 +1,13 @@
 //! Collects original conversation evidence before consumer-specific preparation.
 //!
 //! Both Guardian consumers receive the same role and tool-source attribution,
-//! with generated compaction summaries attributed to the assistant, complete user
-//! messages. Registry collection preserves originals for both consumers; resolved profiles
-//! apply aggregate retention after the host selects its full/delta slice. Tool outputs with a
-//! call ID retain their generic label when the call is unavailable. Outputs
-//! without a call ID require an explicit name.
+//! with generated compaction summaries attributed to the assistant and hook
+//! context separated from trusted manual approvals. Registry collection preserves
+//! originals until the host selects its full/delta slice and profiles apply
+//! aggregate retention. Tool outputs with a call ID retain their generic label
+//! when the call is unavailable. Outputs without a call ID require an explicit name.
 
+use codex_context_fragments::HOOK_ADDITIONAL_CONTEXT_KIND;
 use codex_history::RetainedContextEntry;
 use std::collections::HashMap;
 
@@ -62,7 +63,7 @@ pub fn is_inherited_manual_approval(envelope: &codex_history::ResponseItemEnvelo
 pub struct ConversationTranscriptOptions {
     /// Includes submitted function, custom-tool, shell, and web-search calls.
     pub include_tool_calls: bool,
-    /// Includes function and custom-tool outputs.
+    /// Includes function, custom-tool, and hook outputs.
     pub include_tool_outputs: bool,
     /// Includes plaintext reasoning summaries and reasoning content.
     pub include_reasoning: bool,
@@ -188,7 +189,7 @@ fn collect_transcript_for_review(
     for (item, source, metadata) in history.items_with_sources() {
         if scope != HistoryScope::Conversation
             && (metadata.is_some_and(|m| m.inherited_user_message || m.compaction_output)
-                || matches!(item, ResponseItem::Message { role, .. } if role != "assistant")
+                || matches!(item, ResponseItem::Message { role, .. } if role != "assistant" && role != "developer")
                 || matches!(item, ResponseItem::Reasoning { .. }))
         {
             continue;
@@ -213,38 +214,63 @@ fn collect_transcript_for_review(
                 internal_chat_message_metadata_passthrough,
                 ..
             } => {
-                let text = content
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, item)| match item {
-                        ContentItem::InputText { text } | ContentItem::OutputText { text, .. }
-                            if !text.is_empty() =>
-                        {
-                            // Check each approval part before joining developer text.
-                            if role == "developer" {
-                                let metadata =
-                                    internal_chat_message_metadata_passthrough.as_ref()?;
-                                let kinds = metadata.content_item_kinds.as_ref()?;
-                                let sources = metadata.content_item_metadata.as_ref()?;
-                                if !text.starts_with(MANUAL_APPROVAL_DEVELOPER_PREFIX)
-                                    || kinds.len() != content.len()
-                                    || sources.len() != content.len()
-                                    || kinds[index].as_str() != MANUAL_APPROVAL_CONTENT_KIND
-                                    || !matches!(
-                                        sources[index].provenance,
-                                        ContentItemProvenance::Harness { hook: false }
-                                    )
-                                {
-                                    return None;
-                                }
+                let text_parts =
+                    content
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, item)| match item {
+                            ContentItem::InputText { text }
+                            | ContentItem::OutputText { text, .. } => {
+                                (!text.is_empty()).then_some((index, text.as_str()))
                             }
-                            Some(text.as_str())
-                        }
-                        ContentItem::InputText { .. }
-                        | ContentItem::OutputText { .. }
-                        | ContentItem::InputImage { .. }
-                        | ContentItem::InputAudio { .. } => None,
-                    })
+                            ContentItem::InputImage { .. } | ContentItem::InputAudio { .. } => None,
+                        });
+                if role == "developer" {
+                    let Some(metadata) = internal_chat_message_metadata_passthrough else {
+                        continue;
+                    };
+                    let (Some(kinds), Some(sources)) = (
+                        &metadata.content_item_kinds,
+                        &metadata.content_item_metadata,
+                    ) else {
+                        continue;
+                    };
+                    if kinds.len() != content.len() || sources.len() != content.len() {
+                        continue;
+                    }
+                    // One developer message can mix hook output and genuine approvals.
+                    // Keep parts in order. Attached reviews get approvals from the board
+                    // and can use local hooks only as untrusted evidence.
+                    for (index, text) in text_parts {
+                        let kind = match (kinds[index].as_str(), &sources[index].provenance) {
+                            (
+                                MANUAL_APPROVAL_CONTENT_KIND,
+                                ContentItemProvenance::Harness { hook: false },
+                            ) if scope == HistoryScope::Conversation
+                                && text.starts_with(MANUAL_APPROVAL_DEVELOPER_PREFIX) =>
+                            {
+                                ConversationTranscriptEntryKind::Developer
+                            }
+                            (
+                                HOOK_ADDITIONAL_CONTEXT_KIND,
+                                ContentItemProvenance::Harness { hook: true }
+                                | ContentItemProvenance::Tool { .. },
+                            ) if config.options.include_tool_outputs && !text.trim().is_empty() => {
+                                ConversationTranscriptEntryKind::HookOutput
+                            }
+                            _ => continue,
+                        };
+                        entries.push(ConversationTranscriptEntry {
+                            kind,
+                            original_bytes: text.len(),
+                            content: TranscriptContent::Text(text.to_owned()),
+                            retained_source: None,
+                        });
+                    }
+                    continue;
+                }
+                let text = text_parts
+                    .map(|(_, text)| text)
                     .collect::<Vec<_>>()
                     .join("\n");
                 let kind = match role.as_str() {
@@ -261,7 +287,6 @@ fn collect_transcript_for_review(
                         ConversationTranscriptEntryKind::Assistant
                     }
                     "user" => ConversationTranscriptEntryKind::User,
-                    "developer" => ConversationTranscriptEntryKind::Developer,
                     "assistant"
                         if matches!(
                             phase,

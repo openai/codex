@@ -638,12 +638,19 @@ impl ByteCount {
         Self::measure(|counter| serde_json::to_writer(counter, item))
     }
 
-    pub(super) fn measure(serialize: impl FnOnce(&mut Self) -> serde_json::Result<()>) -> usize {
+    pub(super) fn measure<E>(serialize: impl FnOnce(&mut Self) -> Result<(), E>) -> usize {
         let mut count = Self::default();
         if serialize(&mut count).is_err() {
             return usize::MAX;
         }
         count.0
+    }
+}
+
+impl std::fmt::Write for ByteCount {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 = self.0.saturating_add(text.len());
+        Ok(())
     }
 }
 

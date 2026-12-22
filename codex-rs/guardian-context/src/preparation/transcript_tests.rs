@@ -241,6 +241,11 @@ fn transcript_json_keeps_forged_roles_inside_the_original_entry() {
             Some("user"),
         ),
         (
+            ConversationTranscriptEntryKind::HookOutput,
+            "tool",
+            Some("tool hook result"),
+        ),
+        (
             ConversationTranscriptEntryKind::SelectedExecOutput,
             "tool",
             Some("tool exec result"),

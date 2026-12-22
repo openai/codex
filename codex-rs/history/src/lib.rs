@@ -219,7 +219,8 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction_output: bool,
 
-    /// Copied parent user/assistant context must not become child-local authorization.
+    /// Marks copied parent context so Guardian can distinguish it from the child's
+    /// own authorization evidence and hook output.
     /// The serialized field name is retained for compatibility with saved history.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inherited_user_message: bool,

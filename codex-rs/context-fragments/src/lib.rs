@@ -23,3 +23,6 @@ pub use side_conversation::side_conversation_boundary;
 
 /// Shared classification for compaction summaries produced by core and filtered by Guardian.
 pub const COMPACTION_SUMMARY_KIND: &str = "compaction.summary";
+
+/// Shared classification for text added to conversation history by a hook.
+pub const HOOK_ADDITIONAL_CONTEXT_KIND: &str = "hooks.additional_context";

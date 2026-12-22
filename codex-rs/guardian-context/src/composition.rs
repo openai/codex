@@ -83,7 +83,7 @@ impl SectionDelivery {
     }
 }
 
-/// JSON and audio records keep their labels during admission. Other line entries truncate whole.
+/// JSON and quoted line records keep their labels during admission. Other line entries truncate whole.
 #[derive(Clone, PartialEq)]
 pub(crate) enum SectionContent {
     Transcript(TranscriptRecord),
@@ -93,7 +93,7 @@ pub(crate) enum SectionContent {
 impl From<TranscriptRecord> for SectionContent {
     fn from(record: TranscriptRecord) -> Self {
         match record.format() {
-            TranscriptFormat::Line if !record.is_audio_transcript => {
+            TranscriptFormat::Line if !record.is_quoted_line() => {
                 Self::Other(record.into_content_item())
             }
             TranscriptFormat::Line | TranscriptFormat::Json => Self::Transcript(record),
