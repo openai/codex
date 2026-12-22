@@ -1803,6 +1803,13 @@ impl CodexThread {
         self.session.refresh_codex_apps_tools().await
     }
 
+    /// Populate the initial cloud skill and plugin catalogs using the current resource keys.
+    /// Waits for discovery in progress. A regular step or explicit refresh supersedes this
+    /// request, even if the refresh is still queued. Later steps handle failed discovery.
+    pub async fn ensure_cloud_catalogs(&self) -> anyhow::Result<()> {
+        self.session.ensure_cloud_catalogs().await
+    }
+
     /// Refreshes cloud plugin and skill catalogs before input admission, without starting a turn.
     /// Serializes publication with step preparation and queues MCP prewarm as plugins are published.
     /// Accepts complete or partial catalogs; failed discovery remains retryable.

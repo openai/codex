@@ -44,7 +44,7 @@ pub struct CatalogRefreshInput<'a> {
     pub turn_store: &'a ExtensionData,
 }
 
-/// Inputs for explicit cloud discovery, including before a thread has any turns.
+/// Inputs for initial cloud discovery or an explicit refresh outside of a turn.
 #[derive(Clone, Copy)]
 pub struct CloudCatalogRefreshInput<'a> {
     pub session_store: &'a ExtensionData,

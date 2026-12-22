@@ -18,6 +18,8 @@ use tracing::Instrument;
 pub(super) struct CloudCatalogPreparation {
     /// Serializes catalog refreshes and snapshot capture.
     refresh_lock: Mutex<CatalogRefreshState>,
+    /// A regular step or any refresh owns first discovery. Model warmup only takes a snapshot.
+    discovery_started: AtomicBool,
     /// Requests resource invalidation on the next lock acquisition.
     /// Survives cancellation while waiting.
     refresh_pending: AtomicBool,
@@ -51,6 +53,35 @@ impl Session {
 
     pub(crate) fn cancel_cloud_catalog_refreshes(&self) {
         self.cloud_catalog_preparation.refresh_shutdown.cancel();
+    }
+
+    pub(super) fn mark_cloud_discovery_started(&self) {
+        self.cloud_catalog_preparation
+            .discovery_started
+            .store(true, Ordering::Release);
+    }
+
+    #[expect(
+        clippy::await_holding_invalid_type,
+        reason = "catalog publication must remain serialized with step preparation"
+    )]
+    #[tracing::instrument(name = "cloud_catalog.ensure", skip_all)]
+    pub(crate) async fn ensure_cloud_catalogs(self: &Arc<Self>) -> anyhow::Result<()> {
+        let preparation = &self.cloud_catalog_preparation;
+        let discover = async {
+            let mut catalogs = acquire_refresh_lock(&preparation.refresh_lock).await;
+            // A step or a newer refresh can win while startup waits for the lock.
+            // Leave any pending invalidation for that refresh or the next snapshot.
+            if preparation.discovery_started.swap(true, Ordering::AcqRel) {
+                return Ok(());
+            }
+            self.refresh_locked_catalogs(&mut catalogs).await
+        };
+        tokio::select! {
+            biased;
+            _ = preparation.refresh_shutdown.cancelled() => Ok(()),
+            result = discover => result,
+        }
     }
 
     pub(crate) async fn refresh_cloud_plugins(self: &Arc<Self>) -> anyhow::Result<()> {
@@ -128,10 +159,12 @@ impl Session {
         self: &Arc<Self>,
         lookup_budget: Option<Duration>,
     ) -> anyhow::Result<()> {
+        self.mark_cloud_discovery_started();
         self.cloud_catalog_preparation
             .refresh_pending
             .store(true, Ordering::Release);
         let mut catalogs = acquire_refresh_lock(&self.cloud_catalog_preparation.refresh_lock).await;
+        self.prepare_locked_catalogs(&mut catalogs);
         let refresh = self.refresh_locked_catalogs(&mut catalogs);
         if let Some(budget) = lookup_budget {
             tokio::time::timeout(budget, refresh).await?
@@ -144,7 +177,6 @@ impl Session {
         self: &Arc<Self>,
         catalogs: &mut CatalogRefreshState,
     ) -> anyhow::Result<()> {
-        self.prepare_locked_catalogs(catalogs);
         catalogs.startup_retry_pending = true;
         self.refresh_mcp_if_dirty().await;
         let results = futures::future::join_all(

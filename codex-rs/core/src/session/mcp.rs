@@ -566,6 +566,7 @@ impl Session {
                 })
         };
         if is_active_regular_turn {
+            self.mark_cloud_discovery_started();
             // Refresh cloud catalogs without holding the MCP permit or active-turn lock.
             futures::future::join_all(
                 self.services
