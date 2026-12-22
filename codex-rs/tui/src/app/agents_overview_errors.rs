@@ -42,6 +42,7 @@ impl App {
                     Line::from(message.clone().dim()),
                 ])),
                 items,
+                allow_input_when_disconnected: true,
                 ..SelectionViewParams::picker()
             });
         }

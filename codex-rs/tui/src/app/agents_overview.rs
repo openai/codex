@@ -41,21 +41,25 @@ use codex_app_server_protocol::Thread;
 use codex_app_server_protocol::ThreadHistoryMode;
 use codex_app_server_protocol::ThreadStatus as Status;
 use codex_protocol::protocol::SubAgentSource;
+use futures::FutureExt;
 use std::collections::VecDeque;
 use tokio::sync::oneshot;
 
 pub(crate) const AGENTS_OVERVIEW_VIEW_ID: &str = "agents-overview";
+pub(super) const CLOUD_ARCHIVE_LOGIN_TIMEOUT: Duration = Duration::from_secs(/*secs*/ 8);
 
 /// A successful archive can also detach a primary discovered by its ancestry check.
 type ArchiveOutcome = Result<Option<ThreadId>, String>;
 
 pub(super) struct PendingArchive {
+    pub(super) preflight_by: tokio::time::Instant,
     /// Protect a resumed chat with missing ancestry without assuming it was removed.
     pub(super) unchecked_primary: Option<ThreadId>,
     pub(super) targets: HashSet<ThreadId>,
     pub(super) restored: HashSet<ThreadId>,
     pub(super) input_hold: Option<(ThreadKey, Arc<()>)>,
-    pub(super) outcome: oneshot::Receiver<ArchiveOutcome>,
+    pub(super) resume: Option<SessionTarget>,
+    pub(super) outcome: futures::future::Shared<oneshot::Receiver<ArchiveOutcome>>,
 }
 
 impl PendingArchive {
@@ -189,11 +193,14 @@ impl OverviewThreads {
     ) -> (&mut PendingArchive, oneshot::Sender<ArchiveOutcome>) {
         let (sender, outcome) = oneshot::channel();
         let archive = PendingArchive {
+            // Composer archives go straight to the worker. Command Center also checks before voice teardown.
+            preflight_by: tokio::time::Instant::now(),
             unchecked_primary: None,
             targets,
             restored: HashSet::new(),
             input_hold: None,
-            outcome,
+            resume: None,
+            outcome: outcome.shared(),
         };
         let entry = self.pending_archives.entry(key).insert_entry(archive);
         (entry.into_mut(), sender)

@@ -1,6 +1,7 @@
 //! In-app session picker transitions, preserving per-thread input and the view on cancellation.
 
 use super::*;
+use futures::FutureExt;
 
 impl App {
     pub(super) async fn capture_session_inputs(&mut self) {
@@ -45,6 +46,14 @@ impl App {
         Vec::new()
     }
 
+    pub(super) fn resume_picker_ready(&self) -> bool {
+        // Local subtrees and the displayed attachment still need UI reconciliation.
+        self.threads.overview.pending_archives.keys().all(|key| {
+            key.backend_id != self.selected_backend_id()
+                && self.backend_registry.is_cloud(key.backend_id)
+        })
+    }
+
     pub(super) async fn open_resume_picker_for_backends(
         &mut self,
         tui: &mut tui::Tui,
@@ -79,19 +88,39 @@ impl App {
         if let Some(session) = active_owner.and_then(|owner| backends.session(owner)) {
             self.cancel_cloud_inventory_refresh(session).await;
         }
-        let selection =
+        let mut sources = crate::resume_picker::ResumePickerAppServers::new(sessions, picker_owner);
+        for (key, archive) in &self.threads.overview.pending_archives {
+            sources
+                .pending_archives
+                .entry(key.backend_id)
+                .or_default()
+                .push(archive.outcome.clone().map(drop).boxed());
+        }
+        let config = self.config.clone();
+        let settings = self.local_settings.clone();
+        let host_cwd = self.backend_preference_context.local_cwd.clone();
+        let resume_picker =
             crate::resume_picker::run_resume_picker_from_existing_session_with_app_servers(
                 self.environment_manager
                     .default_environment()
                     .is_some_and(|environment| environment.is_remote()),
                 tui,
-                &self.config,
-                &self.local_settings,
-                self.backend_preference_context.local_cwd.as_deref(),
-                crate::resume_picker::ResumePickerAppServers::new(sessions, picker_owner),
+                &config,
+                &settings,
+                host_cwd.as_deref(),
+                sources,
                 current_thread_id,
-            )
-            .await;
+            );
+        let selection = {
+            tokio::pin!(resume_picker);
+            loop {
+                tokio::select! {
+                    result = &mut resume_picker => break result,
+                    Some(AppEvent::ResetRemovedVoice(key, id, revoked, ready)) =
+                        self.saved_openings.voice_rx.recv() => self.reset_removed_voice(key, id, revoked, ready),
+                }
+            }
+        };
         match selection {
             Ok(selection) => {
                 self.apply_resume_picker_selection(
@@ -118,6 +147,14 @@ impl App {
         match selection {
             SessionSelection::Resume(target_session) => {
                 if target_session.backend_id != app_server.backend_id() {
+                    // A retry or immediate restore must wait for ArchiveFinished to clear the row.
+                    let key = target_session.backend_id.thread(target_session.thread_id);
+                    if let Some(job) = self.threads.overview.pending_archives.get_mut(&key)
+                        && matches!(job.outcome.peek(), Some(Ok(_)))
+                    {
+                        job.resume = Some(target_session);
+                        return Ok(AppRunControl::Continue);
+                    }
                     self.app_event_tx
                         .send(AppEvent::ResumeBackendSession(target_session));
                     return Ok(AppRunControl::Continue);

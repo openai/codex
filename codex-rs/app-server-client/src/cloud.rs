@@ -264,6 +264,7 @@ impl CloudStreamLosses {
 }
 
 pub struct CloudClient {
+    pub(super) stopping: tokio::sync::watch::Sender<bool>,
     pub(super) stream_losses: CloudStreamLosses,
     handle: CloudRequestHandle,
     events: mpsc::UnboundedReceiver<AppServerEvent>,
@@ -306,6 +307,7 @@ impl CloudClient {
         (
             Self {
                 stream_losses: CloudStreamLosses::default(),
+                stopping: Default::default(),
                 handle: CloudRequestHandle {
                     commands,
                     reconnect: Default::default(),
@@ -385,6 +387,7 @@ impl CloudClient {
     }
 
     pub(crate) async fn shutdown(self) -> io::Result<()> {
+        self.stopping.send_replace(true);
         tokio::time::timeout(
             crate::SHUTDOWN_TIMEOUT,
             self.handle.unit(CloudOperation::Shutdown),

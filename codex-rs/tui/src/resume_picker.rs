@@ -400,6 +400,7 @@ enum PageCursor {
 pub(crate) struct ResumePickerAppServers {
     ordered: Vec<AppServerSession>,
     displayed_owner: crate::backend_id::BackendId,
+    pub(crate) pending_archives: HashMap<BackendId, Vec<futures::future::BoxFuture<'static, ()>>>,
 }
 
 impl ResumePickerAppServers {
@@ -415,6 +416,7 @@ impl ResumePickerAppServers {
         Self {
             ordered,
             displayed_owner,
+            pending_archives: HashMap::new(),
         }
     }
 
@@ -425,6 +427,7 @@ impl ResumePickerAppServers {
 }
 
 struct AppServerPickerBackend {
+    pending_archives: Vec<futures::future::BoxFuture<'static, ()>>,
     uses_remote_filesystem: bool,
     session: AppServerSession,
     archive_request_handle: AppServerRequestHandle,
@@ -437,13 +440,17 @@ fn resume_picker_backends(
     uses_remote_filesystem: bool,
     config: &Config,
     include_non_interactive: bool,
-    app_servers: ResumePickerAppServers,
+    mut app_servers: ResumePickerAppServers,
 ) -> (Vec<AppServerPickerBackend>, crate::backend_id::BackendId) {
     let displayed_owner = app_servers.displayed_owner;
     let backends = app_servers
         .ordered
         .into_iter()
         .map(|session| AppServerPickerBackend {
+            pending_archives: app_servers
+                .pending_archives
+                .remove(&session.backend_id())
+                .unwrap_or_default(),
             uses_remote_filesystem: uses_remote_filesystem || session.uses_remote_workspace(),
             archive_request_handle: session.request_handle(),
             config: (!session.uses_remote_workspace()).then(|| config.clone()),
@@ -915,6 +922,7 @@ fn spawn_app_server_page_loader(
 ) -> PickerBackground {
     spawn_app_server_page_loaders(
         vec![AppServerPickerBackend {
+            pending_archives: Vec::new(),
             uses_remote_filesystem,
             session: app_server,
             archive_request_handle,
@@ -939,6 +947,7 @@ fn spawn_app_server_page_loaders(
 
 fn spawn_app_server_source(backend: AppServerPickerBackend) -> sources::Source {
     let AppServerPickerBackend {
+        pending_archives,
         uses_remote_filesystem,
         session: app_server,
         archive_request_handle,
@@ -956,6 +965,14 @@ fn spawn_app_server_source(backend: AppServerPickerBackend) -> sources::Source {
     let (request_tx, mut request_rx) = mpsc::unbounded_channel::<PickerLoadRequest>();
 
     let task = tokio::spawn(async move {
+        // A parked Cloud archive only delays its own source. Other rows are usable meanwhile.
+        for outcome in pending_archives {
+            tokio::select! {
+                biased;
+                _ = bg_tx.closed() => return,
+                () = outcome => {}
+            }
+        }
         let mut app_server = app_server;
         let mut page_cwd_filter = PageCwdFilter::default();
         while let Some(request) = request_rx.recv().await {

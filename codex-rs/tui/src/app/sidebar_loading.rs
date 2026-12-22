@@ -34,15 +34,21 @@ pub(super) struct Openings {
     // Background completions survive app event channel rotation on reconnect.
     pub(super) tx: AppEventSender,
     completions: mpsc::UnboundedReceiver<AppEvent>,
+    // Resume may need to acknowledge a reset while normal completions are paused.
+    pub(super) voice_tx: AppEventSender,
+    pub(super) voice_rx: mpsc::UnboundedReceiver<AppEvent>,
 }
 
 impl Default for Openings {
     fn default() -> Self {
         let (tx, completions) = mpsc::unbounded_channel();
+        let (voice_tx, voice_rx) = mpsc::unbounded_channel();
         Self {
             active: HashMap::new(),
             tx: AppEventSender::new(tx),
             completions,
+            voice_tx: AppEventSender::new(voice_tx),
+            voice_rx,
         }
     }
 }
@@ -55,6 +61,7 @@ impl Openings {
         tokio::select! {
             event = events.recv() => event,
             event = self.completions.recv() => event,
+            event = self.voice_rx.recv() => event,
         }
     }
 

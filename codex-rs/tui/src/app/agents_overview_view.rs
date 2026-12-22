@@ -1022,7 +1022,8 @@ impl AgentsOverviewView {
             .action_for(key)
             .filter(|_| !hidden || !self.editor_keymap.agents_binding_matches(key));
         let toggle_pin = row_action && self.agents_keymap.toggle_pin.is_pressed(key);
-        if (hidden || self.state().task_actions_blocked(!toggle_pin))
+        let archive = row_action && self.agents_keymap.archive.is_pressed(key);
+        if (hidden || self.state().task_actions_blocked(!toggle_pin && !archive))
             && list_action != Some(ListAction::Cancel)
         {
             if !self.browse_while_blocked(list_action) && hidden && self.dock_id.is_some() {

@@ -1,6 +1,9 @@
 use super::*;
 use crate::app::agents_overview_discovery::list_pinned_threads;
+use crate::app::backend_registry::BackendRegistry;
+use crate::app::backend_sessions::BackendSessions;
 use crate::app_event::AgentsOverviewAction;
+use codex_app_server_client::CloudOperation;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadLoadedListParams;
@@ -12,6 +15,7 @@ use core_test_support::responses;
 use core_test_support::streaming_sse::StreamingSseChunk;
 use core_test_support::streaming_sse::start_streaming_sse_server;
 use pretty_assertions::assert_eq;
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn pin_action_updates_shared_section_state() -> Result<()> {
@@ -211,8 +215,11 @@ async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> 
     use serde_json::json;
 
     let mut app = make_test_app().await;
+    app.backend_registry = BackendRegistry::new([app.selected_backend_id()].into());
     app.app_server_target = AppServerTarget::Cloud;
     let parent = ThreadId::new();
+    app.backend_registry
+        .observe(app.selected_backend_id(), parent);
     let child = ThreadId::new();
     let other = ThreadId::new();
     let threads = HashMap::from([
@@ -274,7 +281,7 @@ async fn cloud_archive_preserves_attached_child_and_other_tasks() -> Result<()> 
 
     let (client, mut commands, _events) = CloudClient::channel(/*capacity*/ 1);
     let mut session = AppServerSession::new(
-        crate::backend_id::BackendId::new(),
+        app.selected_backend_id(),
         AppServerClient::Cloud(client),
         crate::app_server_session::ThreadParamsMode::Cloud,
     );
@@ -487,6 +494,7 @@ async fn archiving_selects_the_next_displayed_task() -> Result<()> {
                 crate::app::test_support::use_modal_agents_overview(&mut app);
                 let mut app_server =
                     crate::start_embedded_app_server_for_picker(&app.config).await?;
+                app.bind_test_backend(app_server.backend_id());
                 let mut tui = crate::tui::test_support::make_test_tui()?;
                 tui.pause_events();
                 app.app_server_target = AppServerTarget::LocalDaemon {
@@ -639,10 +647,22 @@ async fn archiving_selects_the_next_displayed_task() -> Result<()> {
     Ok(())
 }
 
+fn finish_cloud_archive(call: CloudCommand, id: ThreadId) {
+    assert!(matches!(call.operation, CloudOperation::Request(request)
+        if matches!(request.as_ref(), ClientRequest::ThreadArchive { params, .. }
+            if params.thread_id == id.to_string())));
+    call.response.send(Ok(Ok(serde_json::json!({})))).unwrap();
+}
+
 #[tokio::test]
-async fn archiving_keeps_another_backends_page_in_flight() -> Result<()> {
-    let mut app = make_test_app().await;
-    let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+async fn archiving_local_task_keeps_cloud_chat_and_page_in_flight() -> Result<()> {
+    let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+    let app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let foreign = BackendId::new();
+    let (mut cloud, mut commands, _events) =
+        overview_session_stub(foreign, ThreadParamsMode::Cloud);
+    app.backend_registry = BackendRegistry::new(HashSet::from([foreign]));
+    app.backend_registry.connect(&cloud);
     app.backend_registry.connect(&app_server);
     let rollout_id = app_test_support::create_fake_rollout(
         &app.config.codex_home,
@@ -656,9 +676,14 @@ async fn archiving_keeps_another_backends_page_in_flight() -> Result<()> {
     let thread_id = ThreadId::from_string(&rollout_id)?;
     app.backend_registry
         .observe(app_server.backend_id(), thread_id);
-    let foreign = crate::backend_id::BackendId::new();
     let foreign_thread = ThreadId::new();
     app.backend_registry.observe(foreign, foreign_thread);
+    app.app_server_target = AppServerTarget::Cloud;
+    app.bind_test_backend(foreign);
+    app.bind_task_root(foreign_thread);
+    attach_thread(&mut app, foreign_thread);
+    app.chat_widget.apply_external_edit("Cloud draft".into());
+    let draft = app.chat_widget.capture_thread_input_state();
     let foreign_request = Uuid::new_v4();
     app.agents_overview.active_refresh = Some((foreign_request, foreign));
     app.agents_overview.refresh_show_more = true;
@@ -667,7 +692,7 @@ async fn archiving_keeps_another_backends_page_in_flight() -> Result<()> {
             codex_app_server_protocol::ThreadStartedNotification {
                 thread: overview_thread(
                     id,
-                    /*parent_thread_id*/ None,
+                    (id == foreign_thread).then_some(thread_id),
                     "Task",
                     ThreadStatus::Idle,
                 ),
@@ -677,15 +702,34 @@ async fn archiving_keeps_another_backends_page_in_flight() -> Result<()> {
     let mut tui = crate::tui::test_support::make_test_tui()?;
     tui.pause_events();
 
-    Box::pin(app.run_agents_overview_action(
-        &mut tui,
-        &mut app_server,
-        thread_id,
-        AgentsOverviewAction::Archive,
-    ))
-    .await?;
-    app.drain_archives(&mut tui, &mut app_server).await?;
+    app.reconnect.offline = true;
+    app.agents_overview.view().connection_notice = Some("Offline");
+    single_task_overview(&app, thread_id).handle_key_event(KeyCode::Char('a').into());
+    let confirm = std::iter::from_fn(|| events.try_recv().ok())
+        .find(|event| matches!(event, AppEvent::ConfirmAgentsOverviewAction { .. }))
+        .expect("archive shortcut requested confirmation");
+    app.handle_event(&mut tui, &mut cloud, confirm).await?;
+    let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    let choice = popup.lines().find(|line| line.contains("2.")).unwrap();
+    insta::assert_snapshot!(choice.trim(), @"2. Archive task and child agents");
+    let key = TuiEvent::Key(KeyCode::Char('2').into());
+    Box::pin(app.handle_tui_event(&mut tui, &mut cloud, key)).await?;
+    let confirmed = std::iter::from_fn(|| events.try_recv().ok())
+        .find(|event| matches!(event, AppEvent::RunAgentsOverviewAction { .. }))
+        .expect("Archive accepted the confirmation key while Cloud was offline");
+    let mut backends =
+        BackendSessions::from_initial(cloud.request_view(), vec![app_server.request_view()]);
+    let slot = app
+        .overview_archive_session(&backends, thread_id)
+        .await
+        .unwrap();
+    app.handle_event(&mut tui, backends.session_at_mut(slot), confirmed)
+        .await?;
+    app.drain_archives(&mut tui, &mut cloud).await?;
 
+    assert_eq!(app.task_root, Some(foreign.thread(foreign_thread)));
+    assert_eq!(app.chat_widget.capture_thread_input_state(), draft);
+    assert!(commands.try_recv().is_err());
     let overview = &app.agents_overview;
     assert!(app.threads.overview.removed_threads.contains(&thread_id));
     assert_eq!(overview.active_refresh, Some((foreign_request, foreign)));
@@ -722,6 +766,145 @@ async fn archiving_keeps_another_backends_page_in_flight() -> Result<()> {
     assert!(app.threads.overview.removed_threads.contains(&thread_id));
     assert!(!app.threads.overview.threads.contains_key(&thread_id));
     assert!(app.threads.overview.threads.contains_key(&foreign_thread));
+    app_server.shutdown().await?;
+    Ok(())
+}
+
+impl App {
+    /// The channel-backed test servers have no saved Cloud login.
+    pub(in crate::app) async fn run_agents_overview_action(
+        &mut self,
+        tui: &mut tui::Tui,
+        server: &mut AppServerSession,
+        id: ThreadId,
+        action: AgentsOverviewAction,
+    ) -> color_eyre::Result<()> {
+        self.run_agents_overview_action_with_login(tui, server, id, action, async |_| true)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn local_archives_finish_while_cloud_waits_for_login_and_for_its_reply() -> Result<()> {
+    let mut app = make_test_app().await;
+    let mut local = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    let owner = BackendId::new();
+    let (cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    app.backend_registry = BackendRegistry::new([owner].into());
+    app.backend_registry.connect(&local);
+    app.backend_registry.connect(&cloud);
+    let mut backends = BackendSessions::from_initial(local.request_view(), vec![cloud]);
+    app.agents_overview
+        .initialized
+        .extend([owner, local.backend_id()]);
+    let [root, first, second] = [1, 2, 3].map(|day| {
+        let id = app_test_support::create_fake_rollout(
+            &app.config.codex_home,
+            &format!("2025-01-0{day}T12-00-00"),
+            &format!("2025-01-0{day}T12:00:00Z"),
+            "Local task",
+            Some(&app.config.model_provider_id),
+            /*git_info*/ None,
+        )
+        .unwrap();
+        ThreadId::from_string(&id).unwrap()
+    });
+    let cloud_id = ThreadId::new();
+    app.backend_registry.observe(owner, cloud_id);
+    for id in [root, first, second] {
+        app.backend_registry.observe(local.backend_id(), id);
+    }
+    for id in [root, first, second, cloud_id] {
+        let thread = overview_thread(
+            id,
+            /*parent_thread_id*/ None,
+            "Task",
+            ThreadStatus::Idle,
+        );
+        app.threads.overview.threads.insert(id, Some(thread));
+    }
+    app.bind_test_backend(local.backend_id());
+    app.bind_task_root(root);
+    attach_thread(&mut app, root);
+    app.chat_widget.apply_external_edit("Local draft".into());
+    let draft = app.chat_widget.capture_thread_input_state();
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.pause_events();
+    let action = AgentsOverviewAction::Archive;
+    app.confirm_agents_overview_action(cloud_id, action);
+    let popup = render_bottom_popup(&app.chat_widget, /*width*/ 80);
+    let choice = popup.lines().find(|line| line.contains("2.")).unwrap();
+    insta::assert_snapshot!(choice.trim(), @"2. Archive task");
+    app.chat_widget.handle_key_event(KeyCode::Esc.into());
+
+    let wait = Duration::from_secs(/*secs*/ 5);
+    let (sign_in, login) = tokio::sync::oneshot::channel();
+    app.update_cloud_rows(&tui, &backends);
+    let slot = app
+        .overview_archive_session(&backends, cloud_id)
+        .await
+        .unwrap();
+    timeout(
+        wait,
+        app.run_agents_overview_action_with_login(
+            &mut tui,
+            backends.session_at_mut(slot),
+            cloud_id,
+            action,
+            async move |_| login.await.unwrap(),
+        ),
+    )
+    .await??;
+    assert!(commands.try_recv().is_err());
+
+    let mut archive_local = async |app: &mut App, thread_id| -> Result<()> {
+        let slot = app
+            .overview_archive_session(&backends, thread_id)
+            .await
+            .unwrap();
+        let event = AppEvent::RunAgentsOverviewAction { thread_id, action };
+        app.handle_event(&mut tui, backends.session_at_mut(slot), event)
+            .await?;
+        assert_eq!(app.threads.overview.pending_archives.len(), 2);
+        let (_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let event = timeout(wait, app.saved_openings.next_event(&mut events))
+            .await?
+            .unwrap();
+        assert!(
+            matches!(&event, AppEvent::ArchiveFinished { backend_id, thread_id: id, result: Ok(()), .. }
+            if *backend_id == local.backend_id() && *id == thread_id)
+        );
+        app.handle_event(&mut tui, &mut local, event).await?;
+        assert!(app.threads.overview.archived_threads.contains(&thread_id));
+        assert!(app.threads.overview.is_archiving(&cloud_id));
+        assert!(!app.archive_blocks_chat());
+        Ok(())
+    };
+    archive_local(&mut app, first).await?;
+    // Closing the visible subscriptions (as on exit) does not revoke a confirmed archive.
+    app.agents_overview.cloud_rows.reset();
+    sign_in.send(true).unwrap();
+    let command = timeout(wait, commands.recv()).await?.unwrap();
+    archive_local(&mut app, second).await?;
+    finish_cloud_archive(command, cloud_id);
+    timeout(wait, app.drain_archives(&mut tui, &mut local)).await??;
+    assert!(app.threads.overview.archived_threads.contains(&cloud_id));
+    assert_eq!(app.task_root, Some(local.backend_id().thread(root)));
+    assert_eq!(app.chat_widget.capture_thread_input_state(), draft);
+    local.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_completion_respects_backend_and_restored_children() -> Result<()> {
+    let mut app = make_test_app().await;
+    let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    app.bind_test_backend(app_server.backend_id());
+    app.backend_registry.connect(&app_server);
+    let foreign = BackendId::new();
+    let foreign_thread = ThreadId::new();
+    app.backend_registry.observe(foreign, foreign_thread);
+    let mut tui = crate::tui::test_support::make_test_tui()?;
     app.chat_widget.insert_str("Keep selected draft");
     let draft = app.chat_widget.capture_thread_input_state().unwrap();
     let selected_key = app_server.backend_id().thread(foreign_thread);
@@ -757,6 +940,212 @@ async fn archiving_keeps_another_backends_page_in_flight() -> Result<()> {
     assert_eq!(app.threads.input_states, retained);
     assert_eq!(app.chat_widget.capture_thread_input_state(), Some(draft));
     app_server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn quit_during_cloud_login_waits_for_the_confirmed_archive() -> Result<()> {
+    let mut app = make_test_app().await;
+    let owner = BackendId::new();
+    let (mut cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    app.backend_registry = BackendRegistry::new([owner].into());
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let id = ThreadId::new();
+    app.run_agents_overview_action_with_login(
+        &mut tui,
+        &mut cloud,
+        id,
+        AgentsOverviewAction::Archive,
+        async |_| {
+            tokio::time::sleep(Duration::from_secs(/*secs*/ 6)).await;
+            true
+        },
+    )
+    .await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(/*secs*/ 5);
+    let reply = async {
+        let command = commands.recv().await.unwrap();
+        // A second slow check is possible at dispatch, after the early voice guard.
+        tokio::time::sleep(Duration::from_secs(/*secs*/ 8)).await;
+        finish_cloud_archive(command, id);
+    };
+    let (warnings, ()) = tokio::join!(app.finish_pending_archives(deadline), reply);
+    assert_eq!(warnings, Vec::<String>::new());
+    assert!(app.threads.overview.removed_threads.contains(&id));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_all_lists_the_other_backend_while_cloud_waits_for_voice_reset() -> Result<()> {
+    let mut app = make_test_app().await;
+    // A remote app server without a directory override opens Resume on All.
+    let (other, mut other_calls, _other_events) =
+        overview_session_stub(app.selected_backend_id(), ThreadParamsMode::Remote);
+    let owner = BackendId::new();
+    let (mut cloud, mut cloud_calls, _cloud_events) =
+        overview_session_stub(owner, ThreadParamsMode::Cloud);
+    let id = ThreadId::new();
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_alt_screen_enabled(/*enabled*/ false);
+    tui.pause_events();
+    app.bind_test_backend(owner);
+    crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, id);
+    let (settled, login) = tokio::sync::oneshot::channel();
+    app.run_agents_overview_action_with_login(
+        &mut tui,
+        &mut cloud,
+        id,
+        AgentsOverviewAction::Archive,
+        async move |_| login.await.unwrap(),
+    )
+    .await?;
+    assert!(!app.resume_picker_ready());
+    assert_eq!(app.take_voice_stop(), Some(id));
+    app.bind_test_backend(other.backend_id());
+    assert!(!app.resume_picker_ready());
+    app.backend_registry = BackendRegistry::new([owner].into());
+    assert!(app.resume_picker_ready());
+    let mut backends = BackendSessions::from_initial(other, vec![cloud]);
+    let picker = app.open_resume_picker_for_backends(&mut tui, &mut backends);
+    let wait = Duration::from_secs(/*secs*/ 1);
+    let list = async |calls: &mut mpsc::Receiver<CloudCommand>| {
+        let call = timeout(wait, calls.recv()).await.unwrap().unwrap();
+        assert!(matches!(call.operation, CloudOperation::Request(r)
+            if matches!(r.as_ref(), ClientRequest::ThreadList { .. })));
+        call.response
+    };
+    let pages = async {
+        let reply = list(&mut other_calls).await;
+        let row = overview_thread(
+            ThreadId::new(),
+            /*parent_thread_id*/ None,
+            "Other",
+            ThreadStatus::Idle,
+        );
+        let page = serde_json::json!({"data":[row],"nextCursor":null});
+        reply.send(Ok(Ok(page))).unwrap();
+        assert!(timeout(wait, cloud_calls.recv()).await.is_err());
+        settled.send(true).unwrap();
+        let archive = timeout(wait, cloud_calls.recv()).await.unwrap().unwrap();
+        finish_cloud_archive(archive, id);
+        let _reply = list(&mut cloud_calls).await;
+    };
+    tokio::select! {
+        result = picker => panic!("picker closed before listing both sources: {result:?}"),
+        () = pages => {}
+    }
+    let now = tokio::time::Instant::now();
+    assert_eq!(app.finish_pending_archives(now).await, Vec::<String>::new());
+    assert!(app.threads.overview.removed_threads.contains(&id));
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn archiving_a_cloud_row_requires_its_connected_login() -> Result<()> {
+    use Login::*;
+
+    enum Login {
+        Stale,
+        Stalled,
+        Revoked,
+        BeforeReset,
+        DuringStop,
+        AtDispatch,
+    }
+    let mut app = make_test_app().await;
+    let owner = BackendId::new();
+    let (mut cloud, mut commands, _events) = overview_session_stub(owner, ThreadParamsMode::Cloud);
+    let id = ThreadId::new();
+    app.backend_registry = BackendRegistry::new(HashSet::from([owner]));
+    app.backend_registry.connect(&cloud);
+    app.backend_registry.observe(owner, id);
+    app.agents_overview.active_refresh = Some((Uuid::new_v4(), owner));
+    let backends = BackendSessions::new(cloud.request_view());
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.pause_events();
+    let unknown = ThreadId::new();
+    assert!(
+        app.overview_archive_session(&backends, unknown)
+            .await
+            .is_err()
+    );
+    let slot = app.overview_archive_session(&backends, id).await.unwrap();
+    assert_eq!(backends.session_at(slot).backend_id(), owner);
+    assert_eq!(app.agents_overview.active_refresh, None);
+    app.bind_test_backend(owner);
+    app.bind_task_root(id);
+    attach_thread(&mut app, id);
+    app.chat_widget
+        .apply_external_edit("Keep this draft".into());
+    let draft = app.chat_widget.capture_thread_input_state();
+    crate::chatwidget::activate_voice_for_thread(&mut app.chat_widget, id);
+    let action = AgentsOverviewAction::Archive;
+    let wait = Duration::from_secs(/*secs*/ 10);
+    for case in [Stale, Stalled, Revoked, BeforeReset, DuringStop, AtDispatch] {
+        app.update_cloud_rows(&tui, &backends);
+        let (finish, login) = tokio::sync::oneshot::channel();
+        app.run_agents_overview_action_with_login(
+            &mut tui,
+            &mut cloud,
+            id,
+            action,
+            async move |_| login.await.unwrap(),
+        )
+        .await?;
+        match case {
+            Stale => finish.send(false).unwrap(),
+            Stalled => {}
+            AtDispatch => {
+                finish.send(true).unwrap();
+                let archive = timeout(wait, commands.recv()).await?.unwrap();
+                assert!(matches!(archive.operation, CloudOperation::Request(r)
+                    if matches!(r.as_ref(), ClientRequest::ThreadArchive { .. })));
+                archive
+                    .response
+                    .send(Err(std::io::Error::other(
+                        codex_app_server_client::CloudRecoverySignInChanged,
+                    )))
+                    .unwrap();
+            }
+            Revoked => {
+                app.agents_overview.cloud_rows.require_sign_in(owner);
+                finish.send(true).unwrap();
+            }
+            BeforeReset | DuringStop => {
+                finish.send(true).unwrap();
+                let (_tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+                let reset = timeout(wait, app.saved_openings.next_event(&mut events))
+                    .await?
+                    .unwrap();
+                assert!(matches!(reset, AppEvent::ResetRemovedVoice(..)));
+                if matches!(case, BeforeReset) {
+                    app.agents_overview.cloud_rows.require_sign_in(owner);
+                    app.agents_overview.cloud_rows.reset();
+                }
+                app.handle_event(&mut tui, &mut cloud, reset).await?;
+                if matches!(case, DuringStop) {
+                    let stop = timeout(wait, commands.recv()).await?.unwrap();
+                    assert!(matches!(stop.operation, CloudOperation::Request(request)
+                        if matches!(request.as_ref(), ClientRequest::ThreadRealtimeStop { .. })));
+                    app.agents_overview.cloud_rows.require_sign_in(owner);
+                    stop.response.send(Ok(Ok(serde_json::json!({})))).unwrap();
+                }
+            }
+        }
+        timeout(wait, app.drain_archives(&mut tui, &mut cloud)).await??;
+        assert!(!app.threads.overview.removed_threads.contains(&id));
+        let expected_voice = (!matches!(case, DuringStop | AtDispatch)).then_some(id);
+        assert_eq!(app.voice_owner_thread_id(), expected_voice);
+        assert_eq!(app.task_root, Some(owner.thread(id)));
+        assert_eq!(app.chat_widget.capture_thread_input_state(), draft);
+        assert!(commands.try_recv().is_err());
+        if app.agents_overview.cloud_rows.sign_in_required(owner) {
+            assert!(app.overview_archive_session(&backends, id).await.is_err());
+            app.agents_overview.cloud_rows.reset();
+        }
+    }
+    app.disconnect_backend(owner);
+    assert!(app.overview_archive_session(&backends, id).await.is_err());
     Ok(())
 }
 
@@ -1140,6 +1529,7 @@ async fn rejected_delete_preserves_a_live_attachment_and_draft() -> Result<()> {
     let (mut app, _rx, _op_rx) = crate::app::tests::make_test_app_with_channels().await;
     app.config.ephemeral = true;
     let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    app.bind_test_backend(app_server.backend_id());
     let started = app_server.start_thread(&app.config).await?;
     let id = started.session.thread_id;
     app.enqueue_primary_thread_session(started.session, started.turns)

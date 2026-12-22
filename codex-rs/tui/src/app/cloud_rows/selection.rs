@@ -157,6 +157,7 @@ impl App {
             || self.threads.thread_event_channels.contains_key(&id);
         let rows = &mut self.agents_overview.cloud_rows;
         if saved && !matches!(&rows.handle, Some(h) if Box::pin(verify(h)).await) {
+            rows.login_revoked.cancel();
             rows.reset();
             self.cloud_account_access_lost(owner);
             self.add_session_picker_error("Check your Cloud sign-in and reopen Codex.".into());

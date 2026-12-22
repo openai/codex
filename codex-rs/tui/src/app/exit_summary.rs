@@ -1,6 +1,7 @@
 //! Exit output distinguishes a disconnected client from a stopped embedded server.
 //! After embedded shutdown, a parent-owned sub-agent can only be reopened through its root.
 
+use super::agents_overview::CLOUD_ARCHIVE_LOGIN_TIMEOUT;
 use super::*;
 use crate::RemoteAppServerEndpoint;
 use crate::exec_command::escape_command;
@@ -63,8 +64,16 @@ impl App {
         deadline: tokio::time::Instant,
     ) -> Vec<String> {
         let mut warnings = Vec::new();
+        let now = tokio::time::Instant::now();
         for (key, mut archive) in self.threads.overview.pending_archives.drain() {
             let thread_id = key.thread_id;
+            // Reserve the remaining sign-in time once, even when several jobs drain together.
+            let deadline = if self.backend_registry.is_cloud(key.backend_id) {
+                let dispatch_by = archive.preflight_by + CLOUD_ARCHIVE_LOGIN_TIMEOUT;
+                deadline + dispatch_by.saturating_duration_since(now)
+            } else {
+                deadline
+            };
             match tokio::time::timeout_at(deadline, archive.outcome).await {
                 Ok(Ok(Ok(detached))) => {
                     archive.targets.extend(detached);

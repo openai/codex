@@ -301,6 +301,85 @@ async fn rejected_metadata_requests_preserve_the_loaded_cloud_thread() -> Result
     Ok(())
 }
 
+#[test]
+fn queued_archive_rechecks_the_saved_login_before_sending() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()?;
+    runtime.block_on(archive_with_blocked_login(/*shutdown*/ false))?;
+    runtime.block_on(archive_with_blocked_login(/*shutdown*/ true))
+}
+
+async fn archive_with_blocked_login(shutdown: bool) -> Result<()> {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir()?;
+    let catalog = preview::tests::saved_preview_catalog(home.path(), &server.uri()).await?;
+    let policy = codex_http_client::OutboundProxyPolicy::ReqwestDefault;
+    let http = codex_http_client::HttpClientFactory::new(policy);
+    let auth = cloud::Credentials::new(&catalog.login.token, &catalog.login.account)?;
+    let client = cloud::Client::new(&http, &server.uri(), auth)?;
+    let account = serde_json::from_value(serde_json::json!({"requiresOpenaiAuth": true}))?;
+    let worker = start_worker(client, catalog, account, /*title_client*/ None, vec![]);
+    let AppServerRequestHandle::Cloud(handle) = worker.request_handle() else {
+        unreachable!()
+    };
+    assert!(handle.preview_login_is_current().await);
+    // Hold this runtime's only blocking thread so the saved login read cannot finish.
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let reader = tokio::task::spawn_blocking(move || {
+        let _ = started.send(());
+        let _ = held.recv();
+    });
+    ready.await?;
+    let mut archive = Box::pin(handle.request(protocol::ClientRequest::ThreadArchive {
+        request_id: protocol::RequestId::Integer(1),
+        params: protocol::ThreadArchiveParams {
+            thread_id: "t".into(),
+        },
+    }));
+    // On this single-threaded runtime the worker cannot dequeue until we yield.
+    assert!(futures::poll!(&mut archive).is_pending());
+    std::fs::remove_file(home.path().join("auth.json"))?;
+    // The mock rejects every RPC. A server rejection still proves the command reached it.
+    let interrupt = handle.request(protocol::ClientRequest::TurnInterrupt {
+        request_id: protocol::RequestId::Integer(2),
+        params: protocol::TurnInterruptParams {
+            thread_id: "other".into(),
+            turn_id: "turn".into(),
+        },
+    });
+    let timeout = std::time::Duration::from_secs(/*secs*/ 3);
+    assert!(tokio::time::timeout(timeout, interrupt).await??.is_err());
+    assert!(futures::poll!(&mut archive).is_pending());
+    if shutdown {
+        // Fill the deferred queue so shutdown cannot rely on another receive.
+        let restores = (0..32).map(|n| {
+            handle.request(protocol::ClientRequest::ThreadUnarchive {
+                request_id: protocol::RequestId::Integer(3 + n),
+                params: protocol::ThreadUnarchiveParams {
+                    thread_id: n.to_string(),
+                },
+            })
+        });
+        let mut restores = Box::pin(futures::future::try_join_all(restores));
+        assert!(futures::poll!(&mut restores).is_pending());
+        worker.shutdown().await?;
+        assert!(restores.await?.iter().all(Result::is_err));
+        assert!(archive.await.is_err());
+        assert_eq!(server.received_requests().await.unwrap().len(), 33);
+        return Ok(());
+    }
+    drop(release);
+    reader.await?;
+    let error = archive.await.unwrap_err();
+    worker.shutdown().await?;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert!(error.get_ref().unwrap().is::<CloudRecoverySignInChanged>());
+    Ok(())
+}
+
 #[tokio::test]
 async fn failed_archive_loaded_list_tracks_attachment_not_cached_metadata() -> Result<()> {
     let server = MockServer::start().await;

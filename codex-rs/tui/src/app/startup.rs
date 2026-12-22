@@ -15,6 +15,7 @@ use super::reconnect::ReconnectState;
 use super::startup_bootstrap::bootstrap_server_owned_start;
 use super::startup_bootstrap::uses_server_owned_fresh_bootstrap;
 use super::*;
+use crate::app_event::AgentsOverviewAction;
 use crate::app_server_session::confirm_added_directories;
 use crate::reactive::Task;
 use crate::session_start::SessionStartAction;
@@ -290,9 +291,11 @@ impl App {
         tui: &tui::Tui,
         app_event_rx: &mpsc::UnboundedReceiver<AppEvent>,
     ) -> bool {
+        let archives = &self.threads.overview.pending_archives;
         self.focus_updates.is_empty()
             && self.pending_input_drain.is_none()
             && self.pending_thread_switch_resets == 0
+            && archives.values().all(|job| job.resume.is_none())
             && (app_event_rx.is_empty()
                 || (!self.chat_widget.has_pending_submission()
                     // Apply earlier effort changes before a trial can switch models.
@@ -1853,10 +1856,7 @@ See the Codex keymap documentation for supported actions and examples."
                 }) {
                     app.reconnect.cloud_resume = None;
                 }
-                // Process archive completions before the picker can list or mutate those threads.
-                if app.pending_open_resume_picker
-                    && app.threads.overview.pending_archives.is_empty()
-                {
+                if app.pending_open_resume_picker && app.resume_picker_ready() {
                     app.pending_open_resume_picker = false;
                     match Box::pin(app.open_resume_picker_for_backends(tui, &mut backends)).await {
                         Ok(AppRunControl::Continue) => {}
@@ -2160,6 +2160,16 @@ See the Codex keymap documentation for supported actions and examples."
                         let event_session = match &event {
                             // Account-wide reports use the local server even while viewing a Cloud thread.
                             AppEvent::OpenAnalytics { .. } => local_session.unwrap_or(displayed_session),
+                            AppEvent::RunAgentsOverviewAction { thread_id, action: AgentsOverviewAction::Archive } => {
+                                match app.overview_archive_session(&backends, *thread_id).await {
+                                    Ok(slot) => slot,
+                                    Err(message) => {
+                                        app.add_agents_overview_error(message.into());
+                                        tui.frame_requester().schedule_frame();
+                                        continue;
+                                    }
+                                }
+                            }
                             AppEvent::SideCreated { backend_id, .. } if *backend_id != displayed_owner => {
                                 parked_side_completions.entry(*backend_id).or_default().push(event);
                                 continue;

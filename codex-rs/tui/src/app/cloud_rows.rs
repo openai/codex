@@ -35,7 +35,8 @@ pub(super) struct CloudRows {
     // Resetting the bound connection revokes every editor's unsent confirmation.
     login: Arc<()>,
     owner: Option<BackendId>,
-    sign_in_required: bool,
+    // An explicit rejection also invalidates in-flight login checks on this connection.
+    login_revoked: CancellationToken,
     manual: HashSet<ThreadKey>,
     wanted: Vec<ThreadKey>,
     // Selection and cancellation can both leave a stream parked until the worker releases it.
@@ -89,15 +90,28 @@ pub(super) enum Progress {
 
 impl CloudRows {
     pub(super) fn manages(&self, owner: BackendId) -> bool {
-        self.owner == Some(owner) && (self.handle.is_some() || self.sign_in_required)
+        self.owner == Some(owner) && (self.handle.is_some() || self.login_revoked.is_cancelled())
     }
 
     pub(super) fn sign_in_required(&self, owner: BackendId) -> bool {
-        self.owner == Some(owner) && self.sign_in_required
+        self.owner == Some(owner) && self.login_revoked.is_cancelled()
+    }
+
+    pub(super) fn login_revocation(&self, owner: BackendId) -> Option<CancellationToken> {
+        (self.owner == Some(owner)).then(|| self.login_revoked.clone())
+    }
+
+    pub(super) fn require_sign_in(&mut self, owner: BackendId) {
+        // Simply closing subscriptions on exit must still let confirmed archives finish.
+        let revoked = self.login_revoked.clone();
+        revoked.cancel();
+        self.reset();
+        self.owner = Some(owner);
+        self.login_revoked = revoked;
     }
 
     fn check_access(&mut self, owner: BackendId) -> Result<(), &'static str> {
-        if self.sign_in_required {
+        if self.login_revoked.is_cancelled() {
             return Err("Cloud sign-in changed. Sign in again and reopen Codex.");
         }
         let handle = self.handle.as_ref();
@@ -204,7 +218,7 @@ impl App {
             self.cloud_account_access_lost(owner);
         }
         let rows = &mut self.agents_overview.cloud_rows;
-        if rows.owner != Some(owner) || rows.sign_in_required {
+        if rows.owner != Some(owner) || rows.login_revoked.is_cancelled() {
             return;
         }
         if reset {
@@ -529,9 +543,7 @@ impl App {
         {
             if matches!(source.get_ref(), Some(e) if e.is::<CloudRecoverySignInChanged>()) {
                 // All rows share these pinned credentials.
-                rows.reset();
-                rows.owner = Some(owner);
-                rows.sign_in_required = true;
+                rows.require_sign_in(owner);
             } else if source.kind() == std::io::ErrorKind::Unsupported {
                 rows.manual.insert(key);
                 rows.rows.remove(&key);

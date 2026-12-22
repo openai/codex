@@ -1595,7 +1595,12 @@ pub(crate) enum AppEvent {
         control: VoiceControl,
     },
     RealtimeConversationStateChanged,
-    ResetRemovedVoice(ThreadKey, ThreadId, tokio::sync::oneshot::Sender<bool>),
+    ResetRemovedVoice(
+        ThreadKey,
+        ThreadId,
+        Option<CancellationToken>,
+        tokio::sync::oneshot::Sender<bool>,
+    ),
     RealtimeSleepStopTimeout {
         thread_id: ThreadId,
         attempt_id: u64,

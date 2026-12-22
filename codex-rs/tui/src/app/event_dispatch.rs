@@ -10,6 +10,7 @@ use super::rate_limit_refresh::RateLimitRefreshOutcome;
 use super::session_lifecycle::FreshSessionStart;
 use super::session_lifecycle::ThreadAttachPresentation;
 use super::*;
+use crate::app_event::AgentsOverviewAction;
 use crate::app_event::OverviewRemoval;
 use crate::app_event::RateLimitReadError;
 use crate::app_event::RecapTrigger;
@@ -222,6 +223,8 @@ impl App {
                     | AppEvent::FinishPromptRevert { .. }
                     | AppEvent::ManagedWorktreeCreated(_)
                     | AppEvent::AgentsOverviewWorktreeCreated(_)
+                    | AppEvent::ConfirmAgentsOverviewAction { action: AgentsOverviewAction::Archive, .. }
+                    | AppEvent::RunAgentsOverviewAction { action: AgentsOverviewAction::Archive, .. }
                     | AppEvent::ToggleAgentsOverviewPin { .. }
                     | AppEvent::AgentsOverviewPinToggled { .. }
                     | AppEvent::ThreadNameSaved { .. }
@@ -1546,12 +1549,8 @@ impl App {
             AppEvent::RealtimeConversationStateChanged => {
                 self.repaint_agents_overview();
             }
-            AppEvent::ResetRemovedVoice(key, thread_id, ready) => {
-                if let Some(job) = self.threads.overview.pending_archives.get_mut(&key).filter(|j| !j.restored.contains(&thread_id)) {
-                    job.targets.insert(thread_id);
-                    let owned = self.voice_owner_thread_id() == Some(thread_id);
-                    let _ = ready.send(owned && self.take_voice_stop().is_some());
-                }
+            AppEvent::ResetRemovedVoice(key, thread_id, revoked, ready) => {
+                self.reset_removed_voice(key, thread_id, revoked, ready);
             }
             AppEvent::RealtimeSleepStopTimeout { thread_id, attempt_id } => {
                 if let Some(owner) = self.voice_widget_for_thread(thread_id) {
@@ -2915,6 +2914,27 @@ impl App {
         {
             drop(hold);
             self.chat_widget.maybe_send_next_queued_input();
+        }
+    }
+
+    pub(super) fn reset_removed_voice(
+        &mut self,
+        key: ThreadKey,
+        thread_id: ThreadId,
+        revoked: Option<tokio_util::sync::CancellationToken>,
+        ready: tokio::sync::oneshot::Sender<bool>,
+    ) {
+        if let Some(job) = self
+            .threads
+            .overview
+            .pending_archives
+            .get_mut(&key)
+            .filter(|j| !j.restored.contains(&thread_id))
+        {
+            job.targets.insert(thread_id);
+            let owned = self.voice_owner_thread_id() == Some(thread_id)
+                && !revoked.is_some_and(|login| login.is_cancelled());
+            let _ = ready.send(owned && self.take_voice_stop().is_some());
         }
     }
 

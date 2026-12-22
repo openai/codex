@@ -45,6 +45,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
+use tokio::time::timeout_at;
 
 pub(crate) use auth::CloudPluginCatalog;
 pub use auth::connect_cli;
@@ -111,6 +112,7 @@ enum RestoredTurn {
 
 #[derive(Default)]
 struct Replies {
+    stopping: tokio::sync::watch::Sender<bool>,
     plugin_catalog: Option<Arc<CloudPluginCatalog>>,
     visible: tokio::sync::watch::Sender<std::collections::HashSet<String>>,
     settings_read_at: Option<tokio::time::Instant>,
@@ -638,6 +640,7 @@ fn start_worker(
         visible: handle.visible.unwrap_or_default(),
         idle: Some(idle::Recovery::new(handle.reconnect, client, login)),
         stream_losses: app_client.stream_losses.clone(),
+        stopping: app_client.stopping.clone(),
         ..Default::default()
     };
     tokio::spawn(async move {
@@ -653,6 +656,32 @@ async fn run_worker(
     output: &mpsc::UnboundedSender<AppServerEvent>,
 ) {
     run_worker_with_prepared(commands, requests, replies, output, /*prepared*/ None).await;
+}
+
+// Only work scoped to another task can pass an archive. Never let a later request
+// for a queued task jump ahead of its own earlier command.
+fn command_thread(operation: &CloudOperation) -> Option<String> {
+    use protocol::ClientRequest as Request;
+    match operation {
+        CloudOperation::Request(request) => match request.as_ref() {
+            Request::ThreadTurnsList { params, .. } => Some(params.thread_id.clone()),
+            Request::ThreadItemsList { params, .. } => Some(params.thread_id.clone()),
+            _ => match request.serialization_scope()? {
+                protocol::ClientRequestSerializationScope::Thread { thread_id } => Some(thread_id),
+                _ => None,
+            },
+        },
+        CloudOperation::PrepareVisibleThread { params, .. }
+        | CloudOperation::PrepareThreadResume { params, .. } => Some(params.thread_id.clone()),
+        CloudOperation::SelectLoadedThread(id)
+        | CloudOperation::ForkThread { thread_id: id, .. }
+        | CloudOperation::ProbeRestoredTurn { thread_id: id, .. }
+        | CloudOperation::ResumeDisconnectedThread { thread_id: id, .. }
+        | CloudOperation::UnsubscribeIfIdle { thread_id: id, .. } => Some(id.clone()),
+        CloudOperation::SubmitUserMessage(params) => Some(params.thread_id.clone()),
+        CloudOperation::ThreadNameSaved(params) => Some(params.thread_id.clone()),
+        _ => None,
+    }
 }
 
 async fn run_worker_with_prepared(
@@ -674,11 +703,16 @@ async fn run_worker_with_prepared(
         Arc::clone(&replies.voice_closes),
     ));
     let mut shutdown = None;
+    let mut stopping = replies.stopping.subscribe();
+    let mut draining = false;
     let mut visibility = replies.visible.subscribe();
     let mut previous = std::collections::HashSet::new();
     visibility.mark_changed();
     let mut preloads = visible::Preloads::default();
-    loop {
+    let catalog = replies.plugin_catalog.clone();
+    let mut interrupted = None;
+    let mut waiting = std::collections::VecDeque::<crate::CloudCommand>::new();
+    'worker: loop {
         let mut command = tokio::select! {
             _ = visibility.changed() => {
                 let visible = visibility.borrow_and_update();
@@ -694,7 +728,7 @@ async fn run_worker_with_prepared(
                 previous.clone_from(&visible);
                 continue;
             }
-            result = preloads.next() => {
+            result = preloads.next(), if interrupted.is_none() => {
                 if let Some(commit) = result {
                     commit.install(requests, replies, output).await;
                 }
@@ -702,13 +736,18 @@ async fn run_worker_with_prepared(
             }
             _ = output.closed() => break,
             () = replies.next_event(output) => continue,
-            command = commands.recv() => match command { Some(command) => command, None => break },
+            command = async {
+                match waiting.pop_front() {
+                    Some(command) => Some(command),
+                    None => commands.recv().await,
+                }
+            } => match command { Some(command) => command, None => break },
             command = async {
                 match &mut prepared {
                     Some(candidate) => candidate.history.recv().await,
                     None => std::future::pending().await,
                 }
-            } => {
+            }, if interrupted.is_none() => {
                 let Some(candidate) = prepared.take() else {
                     continue;
                 };
@@ -716,6 +755,69 @@ async fn run_worker_with_prepared(
                 continue;
             }
         };
+        if let CloudOperation::Request(request) = &command.operation
+            && let protocol::ClientRequest::ThreadArchive { params, .. } = request.as_ref()
+            && let Some(catalog) = &catalog
+        {
+            let verify = |by| Box::pin(timeout_at(by, catalog.bound_login_is_current()));
+            let mut stale = interrupted.is_some();
+            let (by, mut check) = interrupted.take().unwrap_or_else(|| {
+                preloads.cancel(&params.thread_id);
+                let by =
+                    tokio::time::Instant::now() + std::time::Duration::from_secs(/*secs*/ 8);
+                (by, verify(by))
+            });
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = output.closed() => break 'worker,
+                    // Wake even at capacity. The queued Shutdown still orders earlier writes.
+                    _ = stopping.wait_for(|stop| *stop) => {
+                        draining = true;
+                        prepared = None;
+                        preloads = Default::default();
+                        continue 'worker;
+                    }
+                    current = &mut check => {
+                        if !matches!(current, Ok(true)) || tokio::time::Instant::now() >= by {
+                            let _ = command.response.send(Err(io::Error::other(CloudRecoverySignInChanged)));
+                            continue 'worker;
+                        }
+                        if !stale { break; }
+                        // An intervening command can outlive the read. Finish that read
+                        // before starting another, keeping the original dispatch deadline.
+                        stale = false;
+                        check = verify(by);
+                    }
+                    next = commands.recv(), if waiting.len() < commands.max_capacity() => {
+                        let Some(next) = next else { break 'worker };
+                        // Keep attachment, turn admission and lifecycle changes in FIFO order.
+                        use protocol::ClientRequest as Request;
+                        let allowed = matches!(&next.operation, CloudOperation::Request(r)
+                            if matches!(r.as_ref(),
+                                Request::TurnInterrupt { .. }
+                                | Request::ThreadRealtimeStop { .. }
+                                | Request::ThreadRead { .. }
+                                | Request::ThreadItemsList { .. }
+                                | Request::ThreadTurnsList { .. }
+                            ));
+                        let independent = allowed && command_thread(&next.operation).is_some_and(|id| {
+                            id != params.thread_id && !waiting.iter().any(|prior| {
+                                command_thread(&prior.operation).is_some_and(|other| other == id)
+                            })
+                        });
+                        if independent {
+                            interrupted = Some((by, check));
+                            waiting.push_front(command);
+                            command = next;
+                            break;
+                        }
+                        waiting.push_back(next);
+                    }
+                    () = replies.next_event(output) => {}
+                }
+            }
+        }
         let (is_thread_start, selects_attachment) = match &command.operation {
             CloudOperation::Request(request) => match request.as_ref() {
                 protocol::ClientRequest::ThreadStart { .. } => (true, true),
@@ -723,6 +825,12 @@ async fn run_worker_with_prepared(
                 _ => (false, false),
             },
             CloudOperation::StartThreadWithEnvironment { .. } => (true, true),
+            CloudOperation::PrepareVisibleThread { .. }
+            | CloudOperation::PrepareThreadResume { .. }
+                if draining =>
+            {
+                continue;
+            }
             CloudOperation::PrepareThreadResume { .. } if command.response.is_closed() => continue,
             CloudOperation::PrepareThreadResume { .. } => (false, true),
             _ => (false, false),
@@ -839,7 +947,9 @@ async fn run_worker_with_prepared(
                 match request.as_ref() {
                     Request::ThreadSetName { params, .. } => preloads.cancel(&params.thread_id),
                     Request::ThreadSectionMove { params, .. } => preloads.cancel(&params.thread_id),
-                    Request::ThreadArchive { params, .. } => preloads.cancel(&params.thread_id),
+                    Request::ThreadArchive { params, .. } if catalog.is_none() => {
+                        preloads.cancel(&params.thread_id)
+                    }
                     Request::ThreadUnsubscribe { params, .. } => preloads.cancel(&params.thread_id),
                     Request::ThreadResume { params, .. } => preloads.cancel(&params.thread_id),
                     _ => {}
@@ -1022,6 +1132,7 @@ async fn run_worker_with_prepared(
                 let result = tokio::select! {
                     biased;
                     _ = output.closed() => break,
+                    _ = stopping.wait_for(|stop| *stop), if is_read && interrupted.is_some() => continue,
                     _ = command.response.closed(), if is_read || is_thread_start => {
                         if let Some(root) = canceled {
                             replies.report_loss(&root, /*reason*/ None, output);

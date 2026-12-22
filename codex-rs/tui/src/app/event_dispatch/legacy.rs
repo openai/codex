@@ -285,6 +285,9 @@ impl App {
             AppEvent::ArchiveFinished { backend_id, thread_id, result, mut overview } => {
                 let key = backend_id.thread(thread_id);
                 if let Some(mut archive) = self.threads.overview.pending_archives.remove(&key) {
+                    if let Some(target) = archive.resume {
+                        self.app_event_tx.send(AppEvent::ResumeBackendSession(target));
+                    }
                     if result.is_ok() {
                         if let Some(removal) = &overview && removal.removes_subtree {
                             archive.targets.extend(self.known_thread_subtree(thread_id));
@@ -2008,7 +2011,9 @@ impl App {
                     .await;
             }
             AppEvent::RunAgentsOverviewAction { thread_id, action } => {
-                self.run_agents_overview_action(tui, app_server, thread_id, action).await?;
+                self.run_agents_overview_action_with_login(tui, app_server, thread_id, action, async |cloud| {
+                    cloud.preview_login_is_current().await
+                }).await?;
             }
             AppEvent::StopAgentsOverviewThread { thread_id } => {
                 self.stop_agents_overview_thread(app_server, thread_id)
