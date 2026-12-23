@@ -178,6 +178,7 @@ struct ConversationMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MessageRole {
     Assistant,
+    CompactSummary,
     User,
 }
 

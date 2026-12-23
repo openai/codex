@@ -1,12 +1,14 @@
 use std::path::Path;
 
 use super::export::EXTERNAL_SESSION_IMPORTED_MARKER;
+use super::export::token_count_item;
 use super::ledger::checkpoint_existing_session_import;
 use codex_core::ThreadManager;
 use codex_protocol::ThreadId;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::ThreadMemoryMode;
+use codex_rollout::CompactedItem;
 use codex_rollout::RolloutImageMode;
 use codex_rollout::RolloutItem;
 use codex_thread_store::AppendThreadItemsParams;
@@ -162,6 +164,7 @@ pub async fn append_existing_session(
 
 struct SourceModelItem<'a> {
     response_item: &'a ResponseItem,
+    checkpoint: Option<&'a CompactedItem>,
     append_start_index: usize,
 }
 
@@ -174,26 +177,22 @@ fn plan_append(
     history_items: &[RolloutItem],
 ) -> Option<Vec<RolloutItem>> {
     let source = source_model_items(source_items)?;
-    let history = history_model_items(history_items)?;
-    if history.len() >= source.len()
-        || history
-            .iter()
-            .zip(&source)
-            .any(|(history, source)| *history != source.response_item)
-    {
-        return None;
-    }
-
-    let append_start_index = source.get(history.len())?.append_start_index;
-    let suffix = source_items[append_start_index..]
+    let matched = matching_prefix_len(&source, history_items)?;
+    let append_start_index = source.get(matched)?.append_start_index;
+    let mut suffix = source_items[append_start_index..]
         .iter()
         .filter(|item| !is_import_marker(item))
         .cloned()
         .collect::<Vec<_>>();
-    suffix
+    // The saved prefix might predate import checkpoints. Its active window
+    // can be larger than the one in a fresh import of the same file.
+    if let Some(index) = suffix
         .iter()
-        .any(|item| matches!(item, RolloutItem::ResponseItem(_)))
-        .then_some(suffix)
+        .rposition(|item| matches!(item.event_msg(), Some(EventMsg::TokenCount(_))))
+    {
+        suffix[index] = token_count_item(history_items.iter().chain(&suffix[..index]));
+    }
+    Some(suffix)
 }
 
 /// Returns whether source and destination contain the same complete model-visible transcript.
@@ -204,18 +203,11 @@ fn model_transcripts_match(source_items: &[RolloutItem], history_items: &[Rollou
     let Some(source) = source_model_items(source_items) else {
         return false;
     };
-    let Some(history) = history_model_items(history_items) else {
-        return false;
-    };
-    history.len() == source.len()
-        && history
-            .iter()
-            .zip(&source)
-            .all(|(history, source)| *history == source.response_item)
+    matching_prefix_len(&source, history_items) == Some(source.len())
 }
 
 fn source_model_items(items: &[RolloutItem]) -> Option<Vec<SourceModelItem<'_>>> {
-    let mut model_items = Vec::new();
+    let mut model_items = Vec::<SourceModelItem<'_>>::new();
     let mut append_start_index = None;
     for (index, item) in items.iter().enumerate() {
         match item {
@@ -223,9 +215,16 @@ fn source_model_items(items: &[RolloutItem]) -> Option<Vec<SourceModelItem<'_>>>
             | RolloutItem::InterAgentCommunicationMetadata { .. }
             | RolloutItem::TokenUsageRecord(_)
             | RolloutItem::RealtimeItem(_) => {}
+            RolloutItem::Compacted(checkpoint) => {
+                let previous = model_items.last_mut()?;
+                if previous.checkpoint.replace(checkpoint).is_some() {
+                    return None;
+                }
+            }
             RolloutItem::ResponseItem(response_item) => {
                 model_items.push(SourceModelItem {
                     response_item: &response_item.item,
+                    checkpoint: None,
                     append_start_index: append_start_index.take().unwrap_or(index),
                 });
             }
@@ -252,7 +251,6 @@ fn source_model_items(items: &[RolloutItem]) -> Option<Vec<SourceModelItem<'_>>>
                 ..
             }
             | RolloutItem::InterAgentCommunication(_)
-            | RolloutItem::Compacted(_)
             | RolloutItem::TurnContext(_)
             | RolloutItem::RetainedContext(_)
             | RolloutItem::DynamicToolsUpdated { .. }
@@ -264,8 +262,11 @@ fn source_model_items(items: &[RolloutItem]) -> Option<Vec<SourceModelItem<'_>>>
     Some(model_items)
 }
 
-fn history_model_items(items: &[RolloutItem]) -> Option<Vec<&ResponseItem>> {
-    let mut model_items = Vec::new();
+/// Old imports saved the same summary message without a checkpoint. Allow
+/// that omission, but require any saved checkpoint to match at this exact position.
+fn matching_prefix_len(source: &[SourceModelItem<'_>], items: &[RolloutItem]) -> Option<usize> {
+    let mut matched = 0;
+    let mut expected_checkpoint = None;
     for item in items {
         match item {
             RolloutItem::SessionMeta(_)
@@ -275,19 +276,37 @@ fn history_model_items(items: &[RolloutItem]) -> Option<Vec<&ResponseItem>> {
             | RolloutItem::RetainedContext(_)
             | RolloutItem::DynamicToolsUpdated { .. }
             | RolloutItem::SecurityRiskScore(_) => {}
-            RolloutItem::ResponseItem(response_item) => model_items.push(&response_item.item),
+            RolloutItem::ResponseItem(saved) => {
+                let expected = source.get(matched)?;
+                if *expected.response_item != saved.item {
+                    // Older imports have no summary attribution. Compare the exact
+                    // plain message only where the source has a verified checkpoint.
+                    expected.checkpoint?;
+                    let mut legacy = expected.response_item.clone();
+                    legacy.clear_content_item_kinds();
+                    if legacy != saved.item {
+                        return None;
+                    }
+                }
+                expected_checkpoint = expected.checkpoint;
+                matched += 1;
+            }
+            RolloutItem::Compacted(saved) => {
+                if expected_checkpoint.take()? != saved.as_ref() {
+                    return None;
+                }
+            }
             RolloutItem::EventMsg {
                 event: EventMsg::ContextCompacted(_) | EventMsg::ThreadRolledBack(_),
                 ..
             }
             | RolloutItem::InterAgentCommunication(_)
-            | RolloutItem::Compacted(_)
             | RolloutItem::TurnContext(_)
             | RolloutItem::WorldState(_) => return None,
             RolloutItem::EventMsg { .. } => {}
         }
     }
-    Some(model_items)
+    Some(matched)
 }
 
 fn is_import_marker(item: &RolloutItem) -> bool {

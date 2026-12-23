@@ -116,6 +116,7 @@ pub(super) fn read_session_import(path: &Path) -> io::Result<ParsedSessionImport
     let mut custom_title = None;
     let mut ai_title = None;
     let mut messages = Vec::new();
+    let mut pending_boundary = None;
     let mut attributed_mcp_server_ids = BTreeSet::new();
     let mut line = String::new();
     let mut hasher = Sha256::new();
@@ -129,9 +130,18 @@ pub(super) fn read_session_import(path: &Path) -> io::Result<ParsedSessionImport
         if trimmed.is_empty() {
             continue;
         }
+        let boundary = pending_boundary.take();
         let Ok(mut record) = serde_json::from_str::<JsonValue>(trimmed) else {
             continue;
         };
+        // Partial compactions can also depend on earlier, preserved messages.
+        if record["type"] == "system"
+            && record["subtype"] == "compact_boundary"
+            && record["isSidechain"] != true
+            && record["compactMetadata"]["preservedSegment"].is_null()
+        {
+            pending_boundary = Some(record["uuid"].clone());
+        }
         if let Some(server_id) = record
             .get("attributionMcpServer")
             .and_then(JsonValue::as_str)
@@ -152,7 +162,21 @@ pub(super) fn read_session_import(path: &Path) -> io::Result<ParsedSessionImport
         if let Some(title) = ai_title_from_record(&record) {
             ai_title = Some(title.to_string());
         }
-        if let Some(message) = conversation_message_from_owned_record(&mut record) {
+        // Only a paired, textual summary can supersede earlier model input. A
+        // boundary by itself (e.g. a file read during compaction) changes nothing.
+        let is_summary = record["isCompactSummary"] == true
+            && boundary.is_some_and(|id| id == record["parentUuid"])
+            && match &record["message"]["content"] {
+                JsonValue::String(_) => true,
+                JsonValue::Array(blocks) => blocks
+                    .iter()
+                    .all(|block| block["type"] == "text" && block["text"].is_string()),
+                _ => false,
+            };
+        if let Some(mut message) = conversation_message_from_owned_record(&mut record) {
+            if is_summary && message.role == MessageRole::User {
+                message.role = MessageRole::CompactSummary;
+            }
             messages.push(message);
         }
     }

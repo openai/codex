@@ -8,7 +8,12 @@ use super::summarize_for_label;
 use super::title::IMPORTED_SESSION_FALLBACK_TITLE;
 use super::title::SessionTitleCandidates;
 use super::title::fallback_title_from_user_message;
+use codex_context_fragments::AnnotatedContent;
+use codex_context_fragments::COMPACTION_SUMMARY_KIND;
+use codex_context_fragments::message_from_parts;
 use codex_protocol::models::ContentItem;
+use codex_protocol::models::ContentItemKind;
+use codex_protocol::models::ContentItemMetadata;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::protocol::AgentMessageEvent;
 use codex_protocol::protocol::EventMsg;
@@ -18,6 +23,8 @@ use codex_protocol::protocol::TokenUsageInfo;
 use codex_protocol::protocol::TurnCompleteEvent;
 use codex_protocol::protocol::TurnStartedEvent;
 use codex_protocol::protocol::UserMessageEvent;
+use codex_rollout::CompactedItem;
+use codex_rollout::ResponseItemEnvelope;
 use codex_rollout::RolloutItem;
 use codex_utils_output_truncation::approx_tokens_from_byte_count_i64;
 use std::collections::BTreeSet;
@@ -50,15 +57,19 @@ pub(crate) fn load_session_for_import_with_content_sha256(
     };
     let attributed_mcp_server_ids = parsed.attributed_mcp_server_ids;
     let messages = parsed.messages;
-    let first_user_message_text = messages
+    let mut user_messages = messages
         .iter()
-        .find(|message| message.role == MessageRole::User)
+        .filter(|message| {
+            matches!(
+                message.role,
+                MessageRole::User | MessageRole::CompactSummary
+            )
+        })
         .map(|message| message.text.as_str());
+    let first_user_message_text = user_messages.clone().next();
     let first_user_message = first_user_message_text.map(summarize_for_label);
-    let fallback_title = messages
-        .iter()
-        .filter(|message| message.role == MessageRole::User)
-        .find_map(|message| fallback_title_from_user_message(&message.text))
+    let fallback_title = user_messages
+        .find_map(fallback_title_from_user_message)
         .or_else(|| first_user_message_text.map(|_| IMPORTED_SESSION_FALLBACK_TITLE.to_string()));
     let title = SessionTitleCandidates {
         custom_title: parsed.custom_title,
@@ -85,14 +96,13 @@ pub(crate) fn load_session_for_import_with_content_sha256(
 pub(super) fn rollout_items_from_messages(messages: Vec<ConversationMessage>) -> Vec<RolloutItem> {
     let mut items = Vec::new();
     let mut current_turn = None;
-    let mut response_item_bytes = 0i64;
-    let mut last_model_visible_tokens = 0i64;
+    let mut window_number = 0;
     let mut user_turn_count = 0usize;
     let completed_at = messages.last().and_then(|message| message.timestamp);
 
     for message in messages {
         match message.role {
-            MessageRole::User => {
+            MessageRole::User | MessageRole::CompactSummary => {
                 let started_at = message.timestamp;
                 if let Some((turn_id, previous_started_at)) = current_turn.take() {
                     items.push(turn_complete_item(
@@ -121,18 +131,35 @@ pub(super) fn rollout_items_from_messages(messages: Vec<ConversationMessage>) ->
                         ..Default::default()
                     },
                 )));
-                response_item_bytes =
-                    response_item_bytes.saturating_add(message_byte_count(&message));
-                items.push(RolloutItem::ResponseItem(response_item(message).into()));
+                if message.role == MessageRole::CompactSummary {
+                    // Retain the original user turn for rollback across this boundary.
+                    // Normal resume uses only the checkpoint and subsequent messages.
+                    let summary = response_item(message);
+                    items.push(RolloutItem::ResponseItem(summary.clone()));
+                    window_number += 1;
+                    items.push(RolloutItem::Compacted(Box::new(CompactedItem {
+                        message: String::new(),
+                        replacement_history: Some(vec![summary]),
+                        window_number: Some(window_number),
+                        first_window_id: None,
+                        previous_window_id: None,
+                        window_id: None,
+                        guardian_history: None,
+                        retained_context: None,
+                        mcp_resource_origins: None,
+                        compaction_response_id: None,
+                        latest_token_usage_record: None,
+                        resume_metadata: None,
+                    })));
+                } else {
+                    items.push(RolloutItem::ResponseItem(response_item(message)));
+                }
                 current_turn = Some((turn_id, started_at));
             }
             MessageRole::Assistant => {
                 if current_turn.is_none() {
                     continue;
                 }
-                response_item_bytes =
-                    response_item_bytes.saturating_add(message_byte_count(&message));
-                last_model_visible_tokens = approx_tokens_from_byte_count_i64(response_item_bytes);
                 items.push(RolloutItem::EventMsg(EventMsg::AgentMessage(
                     AgentMessageEvent {
                         file_environment: None,
@@ -144,14 +171,14 @@ pub(super) fn rollout_items_from_messages(messages: Vec<ConversationMessage>) ->
                         questions: None,
                     },
                 )));
-                items.push(RolloutItem::ResponseItem(response_item(message).into()));
+                items.push(RolloutItem::ResponseItem(response_item(message)));
             }
         }
     }
 
     if let Some((turn_id, started_at)) = current_turn {
         items.push(external_session_imported_marker_item());
-        items.push(token_count_item(last_model_visible_tokens));
+        items.push(token_count_item(items.iter()));
         items.push(turn_complete_item(turn_id, started_at, completed_at));
     }
 
@@ -170,36 +197,72 @@ fn external_session_imported_marker_item() -> RolloutItem {
     }))
 }
 
-fn response_item(message: ConversationMessage) -> ResponseItem {
-    let content = match message.role {
-        MessageRole::Assistant => ContentItem::OutputText {
-            annotations: None,
-            logprobs: None,
-            text: message.text,
-        },
-        MessageRole::User => ContentItem::InputText { text: message.text },
+fn response_item(message: ConversationMessage) -> ResponseItemEnvelope {
+    let (role, content) = match message.role {
+        MessageRole::CompactSummary => {
+            // Like native compaction, generated text uses the user wire role
+            // but cannot serve as evidence of user authorization.
+            let mut summary = ResponseItemEnvelope::new(message_from_parts(
+                "user",
+                vec![AnnotatedContent::text(
+                    message.text,
+                    ContentItemKind(COMPACTION_SUMMARY_KIND.to_string()),
+                    ContentItemMetadata::harness(),
+                )],
+            ));
+            summary.metadata.get_or_insert_default().compaction_output = true;
+            return summary;
+        }
+        MessageRole::Assistant => (
+            "assistant",
+            ContentItem::OutputText {
+                annotations: None,
+                logprobs: None,
+                text: message.text,
+            },
+        ),
+        MessageRole::User => ("user", ContentItem::InputText { text: message.text }),
     };
-    ResponseItem::Message {
+    ResponseItemEnvelope::new(ResponseItem::Message {
         status: None,
         encrypted_content: None,
         id: None,
-        role: match message.role {
-            MessageRole::Assistant => "assistant".to_string(),
-            MessageRole::User => "user".to_string(),
-        },
+        role: role.to_string(),
         content: vec![content],
         phase: None,
         internal_chat_message_metadata_passthrough: None,
+    })
+}
+
+/// Resume accounts for messages after the last assistant separately. With
+/// no assistant in this window, it treats the entire window as already counted.
+pub(super) fn token_count_item<'a>(
+    items: impl DoubleEndedIterator<Item = &'a RolloutItem>,
+) -> RolloutItem {
+    let mut visible_bytes = 0i64;
+    let mut seen_answer = false;
+    for item in items.rev() {
+        match item {
+            RolloutItem::Compacted(checkpoint) => {
+                if let Some([summary]) = checkpoint.replacement_history.as_deref() {
+                    visible_bytes = visible_bytes.saturating_add(message_byte_count(&summary.item));
+                }
+                break;
+            }
+            RolloutItem::ResponseItem(entry) => {
+                if !seen_answer
+                    && matches!(&entry.item, ResponseItem::Message { role, .. } if role == "assistant")
+                {
+                    visible_bytes = 0;
+                    seen_answer = true;
+                }
+                visible_bytes = visible_bytes.saturating_add(message_byte_count(&entry.item));
+            }
+            _ => {}
+        }
     }
-}
-
-fn message_byte_count(message: &ConversationMessage) -> i64 {
-    i64::try_from(message.text.len()).unwrap_or(i64::MAX)
-}
-
-fn token_count_item(last_model_visible_tokens: i64) -> RolloutItem {
     let usage = TokenUsage {
-        total_tokens: last_model_visible_tokens,
+        total_tokens: approx_tokens_from_byte_count_i64(visible_bytes),
         ..TokenUsage::default()
     };
     RolloutItem::EventMsg(EventMsg::TokenCount(TokenCountEvent {
@@ -211,6 +274,16 @@ fn token_count_item(last_model_visible_tokens: i64) -> RolloutItem {
         }),
         rate_limits: None,
     }))
+}
+
+fn message_byte_count(item: &ResponseItem) -> i64 {
+    if let ResponseItem::Message { content, .. } = item
+        && let [ContentItem::InputText { text } | ContentItem::OutputText { text, .. }] =
+            content.as_slice()
+    {
+        return i64::try_from(text.len()).unwrap_or(i64::MAX);
+    }
+    0
 }
 
 fn turn_complete_item(

@@ -16,6 +16,7 @@ workspace = true
 chrono = { workspace = true }
 codex-analytics = { workspace = true }
 codex-config = { workspace = true }
+codex-context-fragments = { workspace = true }
 codex-core = { workspace = true }
 codex-core-plugins = { workspace = true }
 codex-hooks = { workspace = true }
