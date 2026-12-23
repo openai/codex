@@ -216,8 +216,36 @@ impl App {
         .then(|| Rect::new(center.right(), center.y, GUTTER_WIDTH, center.height))
     }
 
-    pub(super) fn workspace_center_owns_input(&self) -> bool {
+    pub(super) fn main_screen(&self) -> Option<super::MainScreen> {
+        if let Some(screen) = self.chat_widget.main_screen() {
+            return Some(screen);
+        }
+        let workspace = &self.agents_overview.workspace;
+        workspace
+            .view
+            .as_ref()
+            .filter(|_| self.workspace_center_focused())?
+            .main_screen()
+    }
+
+    pub(super) fn finish_main_screen(&mut self) {
+        // The standalone center can complete a selection underneath a prompt.
+        if !self.agents_overview.workspace.is_open() && self.agents_overview_present() {
+            if let Ok(mut state) = self.agents_overview.view_state.lock() {
+                state.completion = Some(crate::bottom_pane::ViewCompletion::Accepted);
+            }
+            self.chat_widget.pre_draw_tick();
+        } else {
+            self.chat_widget.dismiss_main_screen();
+        }
+    }
+
+    fn workspace_center_focused(&self) -> bool {
         self.agents_overview.workspace.focus == Some(Pane::Center)
+    }
+
+    pub(super) fn workspace_center_owns_input(&self) -> bool {
+        self.workspace_center_focused()
             && self.overlay.is_none()
             && !self.chat_widget.has_active_view()
     }
@@ -355,6 +383,9 @@ impl App {
         let Some(key) = self.route_key_chord_event(tui, key) else {
             return WorkspaceAction::Handled;
         };
+        if self.request_view_navigation(tui, key) {
+            return WorkspaceAction::Handled;
+        }
         if self.voice_toggle_pressed(key) {
             return WorkspaceAction::ToggleVoice(key);
         }

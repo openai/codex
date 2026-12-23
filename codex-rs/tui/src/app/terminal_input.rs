@@ -140,6 +140,11 @@ impl App {
         {
             return Ok(AppRunControl::Continue);
         }
+        if let TuiEvent::Key(key) = &input.event
+            && self.request_view_navigation(tui, *key)
+        {
+            return Ok(AppRunControl::Continue);
+        }
         match self.passive_pane_press(tui, app_server, &input.event)? {
             PassivePress::Outside => {}
             PassivePress::Handled => return Ok(AppRunControl::Continue),

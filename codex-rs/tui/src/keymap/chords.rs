@@ -69,6 +69,7 @@ const COMPOSER_EDIT_ONLY: u64 = 1 << 31;
 const CLOUD_ENVIRONMENT_SELECTION: u64 = 1 << 32;
 const COMPOSER_SUBMIT: u64 = 1 << 33;
 const CHAT_SCROLL: u64 = 1 << 34;
+const VIEW_NAVIGATION: u64 = 1 << 35;
 
 const TRANSCRIPT_BROWSING: u64 = 1 << 14;
 
@@ -108,6 +109,14 @@ impl KeymapContextSet {
     /// Add only the detail-close action to an owned composer path.
     pub(crate) const fn with_transcript_close(self) -> Self {
         Self(self.0 | context_bit(KeymapContext::Pager) | TRANSCRIPT_CLOSE)
+    }
+
+    pub(crate) const fn with_view_navigation(self) -> Self {
+        Self(self.0 | VIEW_NAVIGATION)
+    }
+
+    pub(crate) const fn allows_view_navigation(self) -> bool {
+        self.0 & VIEW_NAVIGATION != 0
     }
 
     pub(crate) const fn with_chat_scroll(self) -> Self {
@@ -272,6 +281,9 @@ impl KeymapContextSet {
                 "choose_cloud_environment" => return self.0 & CLOUD_ENVIRONMENT_SELECTION != 0,
                 _ => {}
             }
+        }
+        if action.is_view_navigation() {
+            return self.allows_view_navigation();
         }
         if action.is_side_pane() {
             let required = match action.action {

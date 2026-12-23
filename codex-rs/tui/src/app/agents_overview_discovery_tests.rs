@@ -10,6 +10,7 @@ use crate::app::resume_preparation::BackendSettings;
 use crate::app::tests::test_thread_session;
 use crate::app::tests::test_turn;
 use crate::app::thread_events::ThreadEventStore;
+use crate::app::view_navigation::Direction;
 use crate::app_event::AgentsOverviewAction;
 use crate::app_server_session::AppServerSessionEvent;
 use crate::app_server_session::ThreadParamsMode;
@@ -943,6 +944,35 @@ async fn overview_return_to_current_chat_cancels_the_cloud_list_and_allows_reope
         assert!(held_list.response.is_closed());
         assert!(app.overview_selected_index().is_none());
     }
+
+    // Back can also replace the standalone center with another main screen.
+    open_bookmarks(&mut app, &cloud);
+    app.record_main_view();
+    app.open_agents_overview(&cloud);
+    let held_list = tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
+    app.record_main_view();
+    let mut backends = BackendSessions::new(cloud);
+    Box::pin(app.navigate_views(&mut tui, &mut backends, Direction::Back)).await?;
+    assert!(app.chat_widget.active_view_is("bookmarks"));
+    assert!(held_list.response.is_closed());
+
+    // Returning to the displayed chat leaves the dock visible but unfocused.
+    app.finish_main_screen();
+    crate::app::test_support::enable_side_retention(&mut app)?;
+    app.bind_task_root(thread_id);
+    app.record_main_view();
+    app.open_agents_overview(backends.session(owner).unwrap());
+    let held_list = tokio::time::timeout(timeout, next_cloud_overview_list(&mut commands)).await?;
+    assert!(app.workspace_center_owns_input());
+    app.record_main_view();
+    tokio::time::timeout(
+        timeout,
+        Box::pin(app.navigate_views(&mut tui, &mut backends, Direction::Back)),
+    )
+    .await??;
+    assert!(app.agents_overview.workspace.is_open());
+    assert!(!app.workspace_center_owns_input());
+    assert!(held_list.response.is_closed());
 
     Ok(())
 }

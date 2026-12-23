@@ -6093,6 +6093,7 @@
               "yank": null
             },
             "global": {
+              "back": null,
               "change_host": null,
               "choose_cloud_environment": null,
               "clear_terminal": null,
@@ -6106,6 +6107,7 @@
               "focus_pane_right": null,
               "focus_sidebar_content": null,
               "focus_sidebar_tabs": null,
+              "forward": null,
               "hide_all_sidebars": null,
               "hide_pane": null,
               "leader": null,
@@ -6987,6 +6989,14 @@
       "additionalProperties": false,
       "description": "Global keybindings. These are used when a context does not define an override.",
       "properties": {
+        "back": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Return to the previous main view."
+        },
         "change_host": {
           "allOf": [
             {
@@ -7090,6 +7100,14 @@
             }
           ],
           "description": "Open the sidebar tab chooser."
+        },
+        "forward": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Revisit the next main view after going back."
         },
         "hide_all_sidebars": {
           "allOf": [
@@ -7385,6 +7403,7 @@
             }
           ],
           "default": {
+            "back": null,
             "change_host": null,
             "choose_cloud_environment": null,
             "clear_terminal": null,
@@ -7398,6 +7417,7 @@
             "focus_pane_right": null,
             "focus_sidebar_content": null,
             "focus_sidebar_tabs": null,
+            "forward": null,
             "hide_all_sidebars": null,
             "hide_pane": null,
             "leader": null,

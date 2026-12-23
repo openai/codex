@@ -844,6 +844,25 @@ impl BottomPane {
         self.view_stack.last().map(std::convert::AsRef::as_ref)
     }
 
+    /// A temporary dialog can cover the current screen without leaving it.
+    pub(crate) fn main_screen(&self) -> Option<crate::app::MainScreen> {
+        self.view_stack
+            .iter()
+            .rev()
+            .find_map(|view| view.main_screen())
+    }
+
+    pub(crate) fn dismiss_main_screen(&mut self) {
+        if self
+            .active_view()
+            .and_then(BottomPaneView::main_screen)
+            .is_some()
+        {
+            self.pop_active_view_with_completion(/*completion*/ None);
+            self.request_redraw();
+        }
+    }
+
     pub(crate) fn current_patch_approval(&self) -> Option<&ApplyPatchApprovalRequest> {
         self.view_stack
             .iter()
@@ -861,6 +880,10 @@ impl BottomPane {
         if self.active_view_id() == Some(SESSION_CONFIRMATION_VIEW_ID) {
             self.view_stack.pop();
             self.prompt_needs_redraw = true;
+        }
+        // History already owns the return path between main screens.
+        if view.main_screen().is_some() {
+            self.dismiss_main_screen();
         }
         self.view_stack.push(view);
         self.schedule_active_view_frame();
@@ -1175,7 +1198,7 @@ impl BottomPane {
             return view.keymap_contexts();
         }
         if let Some(view) = self.view_stack.last() {
-            view.keymap_contexts()
+            view.active_keymap_contexts()
         } else if let Some(questions) = self.questions.as_ref().filter(|q| q.expanded) {
             questions.keymap_contexts()
         } else {

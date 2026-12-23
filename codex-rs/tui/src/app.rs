@@ -343,6 +343,7 @@ mod user_verification;
 mod user_verification_errors;
 mod user_verification_requests;
 mod view_history;
+mod view_navigation;
 mod view_routing;
 mod voice_owner;
 #[cfg(test)]
@@ -367,6 +368,7 @@ use self::thread_events::*;
 use self::thread_views::ParkedView;
 use self::thread_views::ThreadView;
 use self::thread_views::ThreadViews;
+pub(crate) use self::view_navigation::MainScreen;
 
 const EXTERNAL_EDITOR_HINT: &str = "Save and close external editor to continue.";
 const THREAD_EVENT_CHANNEL_CAPACITY: usize = 32768;
@@ -683,6 +685,7 @@ pub(crate) struct App {
     /// Track title generation across thread switches and deduplicate automatic requests.
     /// Each pending Cloud title or dynamic-tool reply holds a receiver until its write finishes.
     cloud_title_shutdown: tokio::sync::watch::Sender<()>,
+    navigation: view_navigation::Navigation,
     agents_overview: agents_overview::AgentsOverviewState,
     saved_openings: sidebar_loading::Openings,
     model_preview_load: Option<uuid::Uuid>,

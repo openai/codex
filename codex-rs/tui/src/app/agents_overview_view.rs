@@ -454,14 +454,6 @@ impl AgentsOverviewView {
         view
     }
 
-    pub(super) fn owns_nested_input(&self) -> bool {
-        let state = self.state();
-        state.editing_metadata()
-            || state.help_top.is_some()
-            || state.removal.is_some()
-            || state.creating_worktree
-    }
-
     /// Follow a newly displayed task once its row arrives. Ordinary refreshes keep the browse position.
     pub(super) fn follow_changed_conversation(&mut self, previous: &Self) {
         let Some((index, current)) = self.rows.iter().enumerate().find(|(_, row)| row.is_current)
@@ -847,8 +839,19 @@ impl BottomPaneView for AgentsOverviewView {
             .cancel_vim_count();
     }
 
-    fn view_id(&self) -> Option<&'static str> {
-        Some(AGENTS_OVERVIEW_VIEW_ID)
+    fn main_screen(&self) -> Option<super::MainScreen> {
+        Some(super::MainScreen {
+            id: AGENTS_OVERVIEW_VIEW_ID,
+            open: super::App::open_agents_overview,
+        })
+    }
+
+    fn owns_nested_input(&self) -> bool {
+        let state = self.state();
+        state.editing_metadata()
+            || state.help_top.is_some()
+            || state.removal.is_some()
+            || state.creating_worktree
     }
 
     fn selected_index(&self) -> Option<usize> {

@@ -171,10 +171,7 @@ impl App {
                     && !self.threads.overview.blocks_open(&thread_id)
                     && self.overview_selected_index().is_some()
                 {
-                    if let Ok(mut state) = self.agents_overview.view_state.lock() {
-                        state.completion = Some(crate::bottom_pane::ViewCompletion::Accepted);
-                    }
-                    self.chat_widget.pre_draw_tick();
+                    self.finish_main_screen();
                 }
             }
             SessionSelection::Exit

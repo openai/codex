@@ -136,6 +136,8 @@ define_keymap_actions! {
         move_divider_right [Workspace] => "Move the divider right when the side pane has focus.",
         toggle_pane_zoom [Workspace] => "Zoom or restore the focused pane.",
         open_agents => "Open and focus Command Center. A matching Agents binding takes priority there.",
+        back => "Return to the previous main view.",
+        forward => "Revisit the next main view after going back.",
         open_transcript => "Open the transcript overlay.",
         find_transcript => "Find text in the full transcript.",
         // Keep the new warnings action out of shared-config writes until older strict readers

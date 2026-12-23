@@ -5,6 +5,7 @@
 use super::*;
 use crate::app::backend_sessions::BackendSessions;
 use crate::app::backend_sessions::BackendUpdate;
+use crate::app::view_navigation::Direction;
 use codex_app_server_client::AppServerClient;
 use codex_app_server_client::CloudClient;
 use pretty_assertions::assert_eq;
@@ -84,6 +85,7 @@ async fn local_daemon_reconnects_while_cloud_keeps_its_draft() -> Result<()> {
     app.chat_widget.statusline_feature_enabled = true;
     let cloud_catalog = Arc::clone(&app.model_catalog);
     app.chat_widget.insert_str("Cloud draft");
+    app.record_main_view();
 
     assert!(local.thread_loaded_list(Default::default()).await.is_err());
     let mut backends = BackendSessions::from_initial(cloud, vec![local]);
@@ -94,6 +96,8 @@ async fn local_daemon_reconnects_while_cloud_keeps_its_draft() -> Result<()> {
         assert_eq!(owner, local_owner);
     }
     app.backend_disconnected(&mut backends, local_owner);
+    Box::pin(app.navigate_views(&mut tui, &mut backends, Direction::Back)).await?;
+    assert_eq!(app.thread_views.current_key(), Some(selected));
     app.chat_widget.insert_str(" while reconnecting");
     let update = backends.next_update(cloud_owner, paused_backend).await;
     let BackendUpdate::Reconnected(owner, result) = update else {
@@ -111,15 +115,7 @@ async fn local_daemon_reconnects_while_cloud_keeps_its_draft() -> Result<()> {
     let draft = app.chat_widget.composer_text_with_pending();
     assert_eq!(draft, "Cloud draft while reconnecting");
 
-    let target = crate::resume_picker::SessionTarget {
-        backend_id: local_owner,
-        thread_id,
-        path: None,
-        cwd: None,
-        history_mode: None,
-    };
-    app.resume_backend_session(&mut tui, &mut backends, target)
-        .await?;
+    Box::pin(app.navigate_views(&mut tui, &mut backends, Direction::Back)).await?;
     assert_eq!(app.thread_views.current_key(), Some(key));
     assert!(app.chat_widget.statusline_blocked_by_policy);
     let channel = &app.threads.thread_event_channels[&thread_id];

@@ -53,6 +53,7 @@ pub(super) async fn park_root(
     let session = test_thread_session(key.thread_id, app.config.cwd.to_path_buf());
     app.enqueue_primary_thread_session(session, Vec::new())
         .await?;
+    app.record_main_view();
     // A running child can keep its idle parent subscribed before it has a channel.
     let child = ThreadId::new();
     app.agents_mut().upsert(

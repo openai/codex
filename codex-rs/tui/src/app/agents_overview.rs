@@ -400,6 +400,7 @@ impl App {
         let view = self.agents_overview_view(threads, selected_thread_id);
         self.agents_overview.visible_thread_ids = view.thread_ids();
         if dock {
+            self.chat_widget.dismiss_main_screen();
             self.agents_overview.workspace.replace_view(view);
             self.agents_overview.workspace.focus_center();
             self.chat_widget.request_redraw();
@@ -1239,12 +1240,7 @@ impl App {
             self.cancel_cloud_inventory_refresh(app_server).await;
             self.finish_selected_search(root_thread_id);
             // Keep the displayed read-only snapshot frozen; R explicitly retries attachment.
-            if !self.agents_overview.workspace.is_open()
-                && let Ok(mut state) = self.agents_overview.view_state.lock()
-            {
-                state.completion = Some(crate::bottom_pane::ViewCompletion::Accepted);
-            }
-            self.chat_widget.pre_draw_tick();
+            self.finish_main_screen();
             return Ok(AppRunControl::Continue);
         }
         if self.reject_pending_permission_root_switch() {

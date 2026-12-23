@@ -1342,7 +1342,7 @@ mod tests {
 
     #[test]
     fn picker_custom_render_snapshot() {
-        let keymap = keymap_with_replacement(&TuiKeymap::default(), "chat", "scroll_up", "f12")
+        let keymap = keymap_with_replacement(&TuiKeymap::default(), "global", "open_agents", "f12")
             .expect("replace binding");
         let runtime = RuntimeKeymap::from_config(&keymap).expect("runtime keymap");
         let params = build_keymap_picker_params(&runtime, &keymap);

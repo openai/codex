@@ -589,6 +589,14 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn main_screen(&self) -> Option<crate::app::MainScreen> {
+        self.bottom_pane.main_screen()
+    }
+
+    pub(crate) fn dismiss_main_screen(&mut self) {
+        self.bottom_pane.dismiss_main_screen();
+    }
+
     pub(crate) fn take_active_view(&mut self, view_id: &str) -> Option<Box<dyn BottomPaneView>> {
         self.bottom_pane.take_active_view(view_id)
     }

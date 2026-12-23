@@ -1,4 +1,4 @@
-//! Resolve linked children into their owning session before selecting the requested transcript.
+//! Follow links to their top-level task, or stop at the task recorded by navigation history.
 //! Parent metadata is read without loading threads; only the resolved root is attached as a task.
 
 use super::*;
@@ -10,6 +10,16 @@ pub(super) async fn open_thread_link(
     tui: &mut tui::Tui,
     app_server: &mut AppServerSession,
     thread_id: ThreadId,
+) -> Result<AppRunControl> {
+    open_thread(app, tui, app_server, thread_id, /*recorded_root*/ None).await
+}
+
+pub(super) async fn open_thread(
+    app: &mut App,
+    tui: &mut tui::Tui,
+    app_server: &mut AppServerSession,
+    thread_id: ThreadId,
+    recorded_root: Option<ThreadId>,
 ) -> Result<AppRunControl> {
     if app.current_displayed_thread_id() == Some(thread_id)
         || app.windows_sandbox_blocks_thread_switch()
@@ -51,7 +61,11 @@ pub(super) async fn open_thread_link(
             }) => Some(parent_thread_id.to_string()),
             _ => None,
         });
-        let Some(parent) = parent else {
+        let Some(parent) = parent.filter(|_| recorded_root != Some(root)) else {
+            if recorded_root.is_some_and(|expected| expected != root) {
+                app.add_agents_overview_error("Invalid linked thread ancestry.".to_string());
+                return Ok(AppRunControl::Continue);
+            }
             break SessionTarget {
                 backend_id: app_server.backend_id(),
                 path: thread.path,

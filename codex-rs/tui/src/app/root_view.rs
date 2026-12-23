@@ -124,14 +124,9 @@ impl App {
                 requests.entry(child).or_default();
             }
         }
-        // The full-screen picker is mounted on its outgoing widget. Finish its
-        // selection before checking for task-specific modals such as approvals.
-        if !self.agents_overview.workspace.is_open() && self.agents_overview_present() {
-            if let Ok(mut picker) = self.agents_overview.view_state.lock() {
-                picker.completion = Some(crate::bottom_pane::ViewCompletion::Accepted);
-            }
-            self.chat_widget.pre_draw_tick();
-        }
+        // Leave the outgoing screen before checking for task-specific modals
+        // such as approvals. Screens have their own place in navigation history.
+        self.finish_main_screen();
         self.capture_agents_for_navigation(key);
         let view = self.thread_views.get(key);
         let retainable = self.pending_thread_switch_resets == 0

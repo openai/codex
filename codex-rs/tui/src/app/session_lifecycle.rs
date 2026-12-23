@@ -2168,6 +2168,16 @@ impl App {
             tui.frame_requester().schedule_frame();
             return Ok(AppRunControl::Continue);
         }
+        self.attach_task_root(tui, app_server, target_session).await
+    }
+
+    /// Attach a target from this server even if it is already displayed as a child.
+    pub(super) async fn attach_task_root(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        target_session: SessionTarget,
+    ) -> Result<AppRunControl> {
         if self.windows_sandbox_blocks_thread_switch() {
             self.chat_widget.add_info_message(
                 "Finish Windows sandbox setup before switching threads.".to_string(),

@@ -841,7 +841,74 @@ fn thread_links_navigate_and_missing_threads_preserve_the_draft() -> Result<()> 
             Box::pin(app.handle_active_thread_event(&mut tui, &mut app_server, closed)).await?;
             assert_eq!(app.thread_views.current_key(), Some(app_server.backend_id().thread(root)));
         }
-        app_server.shutdown().await?;
+        if matches!(scenario, "child" | "cloud child" | "grandchild v1") {
+            use crate::app::view_navigation::Direction;
+            let root = if scenario == "grandchild v1" {
+                // Visit the same child under its parent as a standalone task.
+                let parent = intermediate.expect("grandchild has an intermediate parent");
+                let resume = AppEvent::ResumeSessionByIdOrName(parent.to_string());
+                Box::pin(app.handle_event(&mut tui, &mut app_server, resume)).await?;
+                Box::pin(app.select_agent_thread(&mut tui, &mut app_server, target)).await?;
+                assert_eq!(
+                    (app.root_thread_id(), app.active_thread_id()),
+                    (Some(parent), Some(target))
+                );
+                parent
+            } else {
+                root
+            };
+            let other = crate::tests::write_session_rollout(
+                app.config.codex_home.as_path(),
+                "2025-01-05T12-00-02",
+                "2025-01-05T12:00:02Z",
+                "Other task",
+                &app.config.model_provider_id,
+                app.config.cwd.as_path(),
+            )?;
+            // Archiving the intervening task makes the linked and directly resumed
+            // visits to this child adjacent. Only their task roots differ.
+            app.record_main_view();
+            tui.pause_events();
+            for event in [
+                AppEvent::ResumeSessionByIdOrName(other.to_string()),
+                AppEvent::ResumeSessionByIdOrName(target.to_string()),
+                AppEvent::OpenAgentsOverview,
+                AppEvent::RunAgentsOverviewAction {
+                    thread_id: other,
+                    action: crate::app_event::AgentsOverviewAction::Archive,
+                },
+            ] {
+                Box::pin(app.handle_event(&mut tui, &mut app_server, event)).await?;
+                app.record_main_view();
+            }
+            app.drain_archives(&mut tui, &mut app_server).await?;
+            let mut backends = crate::app::backend_sessions::BackendSessions::new(app_server);
+            for (direction, expected_root) in [
+                (Direction::Back, target),
+                (Direction::Back, root),
+                (Direction::Forward, target),
+            ] {
+                if expected_root == root {
+                    // Stay on the standalone visit while the child is being archived.
+                    let child = root_key.backend_id.thread(target);
+                    let _outcome = app.threads.overview.start_archive(child, [target].into());
+                    Box::pin(app.navigate_views(&mut tui, &mut backends, direction)).await?;
+                    assert_eq!(app.root_thread_id(), Some(target));
+                    app.threads.overview.pending_archives.remove(&child);
+                }
+                Box::pin(app.navigate_views(&mut tui, &mut backends, direction)).await?;
+                app.record_main_view();
+                assert!(!app.agents_overview_has_focus());
+                assert_eq!(
+                    (app.root_thread_id(), app.active_thread_id()),
+                    (Some(expected_root), Some(target))
+                );
+                assert_eq!(app.chat_widget.composer_text_with_pending(), "keep my draft");
+            }
+            backends.shutdown().await?;
+        } else {
+            app_server.shutdown().await?;
+        }
         if let Some(proxy) = proxy {
             proxy.await??;
         }

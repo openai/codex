@@ -1448,6 +1448,7 @@ See the Codex keymap documentation for supported actions and examples."
                     .map(AppServerSession::backend_id)
                     .collect(),
             ),
+            navigation: Default::default(),
             agents_overview,
             saved_openings,
             model_preview_load: None,
@@ -1767,6 +1768,21 @@ See the Codex keymap documentation for supported actions and examples."
                     app.repaint_agents_overview();
                 }
                 app.release_abandoned_startup(&mut backends).await;
+                app.record_main_view();
+                if let Some(direction) = app.navigation.pending.take() {
+                    match Box::pin(app.navigate_views(tui, &mut backends, direction)).await {
+                        Ok(AppRunControl::Continue) => {}
+                        Ok(AppRunControl::Exit(reason)) => break Ok(reason),
+                        Err(err) if app.recover_transport_error(&err) => {}
+                        Err(err) => break Err(err),
+                    }
+                    if app.chat_widget.has_active_modal()
+                        && let Err(err) = app.render_startup_frame(tui, &app_event_rx)
+                    {
+                        break Err(err);
+                    }
+                    continue;
+                }
                 let displayed_owner = app.selected_backend_id();
                 let displayed_session = backends.registered_slot(displayed_owner);
                 app.refresh_model_policy(backends.session_at(displayed_session));

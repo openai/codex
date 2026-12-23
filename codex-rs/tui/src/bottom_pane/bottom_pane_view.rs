@@ -28,6 +28,27 @@ pub(crate) enum ViewPresentation {
 
 /// Trait implemented by every view that can be shown in the bottom pane.
 pub(crate) trait BottomPaneView: Renderable {
+    /// Main screens declare their normal opener here. Both hosts then record
+    /// visits and route Back/Forward. Transient prompts and pickers stay local.
+    fn main_screen(&self) -> Option<crate::app::MainScreen> {
+        None
+    }
+
+    /// A nested interaction (such as a rename editor) keeps its screen in
+    /// history but owns its keys until the interaction ends.
+    fn owns_nested_input(&self) -> bool {
+        false
+    }
+
+    fn active_keymap_contexts(&self) -> KeymapContextSet {
+        let contexts = self.keymap_contexts();
+        if self.main_screen().is_some() && !self.owns_nested_input() {
+            contexts.with_view_navigation()
+        } else {
+            contexts
+        }
+    }
+
     /// Centered views preserve the preceding view as their backdrop.
     fn presentation(&self) -> ViewPresentation {
         ViewPresentation::Inline
@@ -102,7 +123,7 @@ pub(crate) trait BottomPaneView: Renderable {
 
     /// Stable identifier for views that need external refreshes while open.
     fn view_id(&self) -> Option<&'static str> {
-        None
+        self.main_screen().map(|screen| screen.id)
     }
 
     /// Actual item index for list-based views that want to preserve selection

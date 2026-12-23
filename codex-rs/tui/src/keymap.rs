@@ -155,6 +155,8 @@ pub(crate) struct AppKeymap {
     pub(crate) move_divider_left: Vec<KeyBinding>,
     pub(crate) move_divider_right: Vec<KeyBinding>,
     pub(crate) toggle_pane_zoom: Vec<KeyBinding>,
+    pub(crate) back: Vec<KeyBinding>,
+    pub(crate) forward: Vec<KeyBinding>,
     /// Open the agent command center.
     pub(crate) open_agents: Vec<KeyBinding>,
     /// Open transcript overlay.
@@ -986,6 +988,16 @@ impl RuntimeKeymap {
                 keymap.global.toggle_pane_zoom.as_ref(),
                 &[],
                 "tui.keymap.global.toggle_pane_zoom",
+            )?,
+            back: resolve_bindings(
+                keymap.global.back.as_ref(),
+                &defaults.app.back,
+                "tui.keymap.global.back",
+            )?,
+            forward: resolve_bindings(
+                keymap.global.forward.as_ref(),
+                &defaults.app.forward,
+                "tui.keymap.global.forward",
             )?,
             open_agents: resolve_bindings(
                 keymap.global.open_agents.as_ref(),
@@ -2026,7 +2038,7 @@ impl RuntimeKeymap {
                 });
             }
         }
-        resolved.configure_transcript_and_vim_defaults(keymap)?;
+        resolved.configure_fallback_bindings(keymap, &pane_chords)?;
         if !pane_chords.is_empty() {
             Arc::make_mut(&mut resolved.chords)
                 .bindings
@@ -2105,6 +2117,20 @@ impl RuntimeKeymapData {
                 move_divider_left: Vec::new(),
                 move_divider_right: Vec::new(),
                 toggle_pane_zoom: Vec::new(),
+                back: default_bindings![
+                    raw(KeyBinding::new(
+                        KeyCode::Left,
+                        KeyModifiers::ALT | KeyModifiers::SHIFT
+                    )),
+                    alt(KeyCode::Char('h'))
+                ],
+                forward: default_bindings![
+                    raw(KeyBinding::new(
+                        KeyCode::Right,
+                        KeyModifiers::ALT | KeyModifiers::SHIFT
+                    )),
+                    alt(KeyCode::Char('l'))
+                ],
                 open_agents: default_bindings![],
                 open_transcript: default_bindings![ctrl(KeyCode::Char('t'))],
                 find_transcript: default_bindings![plain(KeyCode::F(3))],
@@ -2517,7 +2543,9 @@ on another keyboard layout. Choose an ASCII key for consent actions."
                 ));
             }
         }
-        for action in runtime_action_bindings(self).filter(|action| action.id.is_chat_scroll()) {
+        for action in runtime_action_bindings(self)
+            .filter(|action| action.id.is_chat_scroll() || action.id.is_view_navigation())
+        {
             if self.action_strokes(action).any(|binding| {
                 let (code, modifiers) = binding.parts();
                 START_TRANSCRIPT_SELECTION.is_press(KeyEvent::new(code, modifiers))
@@ -2530,6 +2558,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             }
         }
         for (action, bindings) in [
+            ("global.back", &self.app.back),
+            ("global.forward", &self.app.forward),
             ("global.change_host", &self.app.change_host),
             ("chat.scroll_up", &self.chat.scroll_up),
             ("chat.scroll_down", &self.chat.scroll_down),
@@ -2565,6 +2595,8 @@ on another keyboard layout. Choose an ASCII key for consent actions."
         let resize = &self.app.resize_panes;
         #[cfg(unix)]
         for (action, bindings) in [
+            ("global.back", &self.app.back),
+            ("global.forward", &self.app.forward),
             ("global.change_host", &self.app.change_host),
             (
                 "global.choose_cloud_environment",
@@ -2720,11 +2752,30 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             ("composer.undo", self.composer.undo.as_slice()),
             ("composer.redo", self.composer.redo.as_slice()),
         ];
-        validate_unique("app", main_bindings)?;
+        let navigation = [
+            ("global.back", self.app.back.as_slice()),
+            ("global.forward", self.app.forward.as_slice()),
+        ];
+        // An idle transcript gives chords a chance before jumping, but always
+        // owns a direct jump key before Back or Forward can use it.
+        for (action, bindings) in navigation {
+            for binding in bindings {
+                let (code, modifiers) = binding.parts();
+                if crate::transcript_view::JumpTarget::from_key(KeyEvent::new(code, modifiers))
+                    .is_some()
+                {
+                    let key = binding.display_label();
+                    return Err(format!(
+                        "tui.keymap.{action}: {key} is reserved for transcript jumps"
+                    ));
+                }
+            }
+        }
+        validate_unique("app", main_bindings.into_iter().chain(navigation))?;
 
         validate_no_reserved(
             "main",
-            main_bindings,
+            main_bindings.into_iter().chain(navigation),
             MAIN_RESERVED_BINDINGS,
             [(
                 "chat.interrupt_turn",
@@ -2971,7 +3022,9 @@ on another keyboard layout. Choose an ASCII key for consent actions."
         ] {
             validate_unique(
                 context.config_name(),
-                context_bindings(context).chain([scroll_up, scroll_down]),
+                context_bindings(context)
+                    .chain([scroll_up, scroll_down])
+                    .chain(navigation),
             )?;
         }
 
@@ -3046,7 +3099,10 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             [],
         )?;
 
-        validate_unique("list", context_bindings(KeymapContext::List))?;
+        validate_unique(
+            "list",
+            context_bindings(KeymapContext::List).chain(navigation),
+        )?;
         validate_unique(
             "activity",
             context_bindings(KeymapContext::List).chain([
@@ -3099,7 +3155,10 @@ on another keyboard layout. Choose an ASCII key for consent actions."
             ]),
         )?;
 
-        validate_unique("agents", context_bindings(KeymapContext::Agents))?;
+        validate_unique(
+            "agents",
+            context_bindings(KeymapContext::Agents).chain(navigation),
+        )?;
         validate_no_reserved(
             "agents",
             context_bindings(KeymapContext::Agents),

@@ -921,6 +921,7 @@ async fn legacy_terminal_recovers_vim_escape_before_normal_commands() -> Result<
             "ab",
         ),
         (KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT), "abc"),
+        (KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT), "abc"),
     ] {
         let (mut app, mut tui, mut app_server) = chord_app().await?;
         app.chat_widget.toggle_vim_mode_and_notify();
