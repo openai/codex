@@ -165,7 +165,7 @@ impl App {
             ),
             RecapTrigger::Manual => self
                 .chat_widget
-                .add_error_message(MANUAL_RECAP_FAILURE_MESSAGE.to_string()),
+                .add_command_feedback(Err(MANUAL_RECAP_FAILURE_MESSAGE.to_string())),
         }
     }
 
@@ -178,7 +178,7 @@ impl App {
         if app_server.thread_params_mode().settings_owner() == ThreadSettingsOwner::Server {
             if matches!(trigger, RecapTrigger::Manual) {
                 self.chat_widget
-                    .add_error_message(CLOUD_RECAP_UNAVAILABLE_MESSAGE.to_string());
+                    .add_command_feedback(Err(CLOUD_RECAP_UNAVAILABLE_MESSAGE.to_string()));
             }
             return;
         }
@@ -188,21 +188,32 @@ impl App {
         if self.recap.has_in_flight_request() {
             if matches!(trigger, RecapTrigger::Manual) {
                 self.chat_widget
-                    .add_error_message(MANUAL_RECAP_IN_PROGRESS_MESSAGE.to_string());
+                    .add_command_feedback(Err(MANUAL_RECAP_IN_PROGRESS_MESSAGE.to_string()));
             }
             return;
         }
 
-        let history = recap_history(&self.transcript_cells);
+        let running = self.chat_widget.is_user_turn_pending_or_running();
+        let history = recap_history(if running {
+            history::completed_history(&self.transcript_cells)
+        } else {
+            &self.transcript_cells
+        });
         if history.is_empty() {
             if matches!(trigger, RecapTrigger::Manual) {
+                let message = if running {
+                    "There are no completed turns to recap yet."
+                } else {
+                    MANUAL_RECAP_EMPTY_HISTORY_MESSAGE
+                };
                 self.chat_widget
-                    .add_error_message(MANUAL_RECAP_EMPTY_HISTORY_MESSAGE.to_string());
+                    .add_command_feedback(Err(message.to_string()));
             }
             return;
         }
 
-        if matches!(trigger, RecapTrigger::Manual) {
+        // A live tool or answer already owns the active cell.
+        if !running && matches!(trigger, RecapTrigger::Manual) {
             self.chat_widget.show_recap_loading();
         }
 
@@ -300,13 +311,8 @@ impl App {
             RecapTrigger::Manual => true,
         };
 
-        let request_is_fresh = is_current_request
-            && self.current_displayed_thread_id() == Some(thread_id)
-            && !self.chat_widget.is_user_turn_pending_or_running()
-            && self.recap.completed_turns == completed_turn_count
-            && self.recap.turn_revision == turn_revision
-            && self.recap_trigger_enabled(trigger)
-            && trigger_is_eligible;
+        let request_is_fresh =
+            is_current_request && self.recap_is_current(request) && trigger_is_eligible;
         let Ok(temporary_thread_id) = ThreadId::from_string(&temporary_thread_id_text) else {
             if is_current_request {
                 self.clear_recap_request(trigger);
@@ -375,6 +381,17 @@ impl App {
         self.recap.in_flight_request = Some(task);
     }
 
+    // Explicit recaps describe the requested snapshot. Only automatic recaps need
+    // an idle conversation that hasn't advanced since generation began.
+    fn recap_is_current(&self, request: RecapRequest) -> bool {
+        self.current_displayed_thread_id() == Some(request.thread_id)
+            && self.recap_trigger_enabled(request.trigger)
+            && (request.trigger == RecapTrigger::Manual
+                || (!self.chat_widget.is_user_turn_pending_or_running()
+                    && self.recap.completed_turns == request.completed_turn_count
+                    && self.recap.turn_revision == request.turn_revision))
+    }
+
     pub(super) fn handle_generated_recap(
         &mut self,
         request: RecapRequest,
@@ -386,7 +403,7 @@ impl App {
             request_id,
             trigger,
             completed_turn_count,
-            turn_revision,
+            ..
         } = request;
         if self.recap.in_flight_request_id != Some(request_id)
             || self.recap.in_flight_trigger != Some(trigger)
@@ -397,12 +414,7 @@ impl App {
 
         self.clear_recap_request(trigger);
 
-        if !self.recap_trigger_enabled(trigger)
-            || self.current_displayed_thread_id() != Some(thread_id)
-            || self.chat_widget.is_user_turn_pending_or_running()
-            || self.recap.completed_turns != completed_turn_count
-            || self.recap.turn_revision != turn_revision
-        {
+        if !self.recap_is_current(request) {
             return None;
         }
 

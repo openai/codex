@@ -9,6 +9,8 @@ use crate::bottom_pane::CommandPrefixHandling;
 use crate::bottom_pane::ComposerDraftSnapshot;
 use crate::bottom_pane::KillBufferSnapshot;
 use crate::bottom_pane::PickerUsage;
+use crate::bottom_pane::prompt_args::parse_slash_name;
+use crate::bottom_pane::slash_commands::builtin_command_name;
 
 use super::user_messages::remap_colliding_paste_placeholders;
 use super::*;
@@ -857,6 +859,7 @@ impl ChatWidget {
     ) -> Option<ThreadComposerState> {
         let messages = std::mem::take(&mut self.input_queue.queued_user_messages);
         let mut records = std::mem::take(&mut self.input_queue.queued_user_message_history_records);
+        let combining = messages.len() > 1 || !to_merge.is_empty() || !self.composer_is_empty();
         let mut literal = false;
         let mut pending_pastes = Vec::new();
         let mut used_paste_placeholders = HashSet::new();
@@ -864,7 +867,18 @@ impl ChatWidget {
             let record = records
                 .pop_front()
                 .unwrap_or(UserMessageHistoryRecord::UserMessageText);
-            if !restore(&message) {
+            // Merging a command with a separate draft can consume the draft as arguments.
+            let restoring = restore(&message);
+            let hold_command = restoring
+                && combining
+                && message.action == QueuedInputAction::ParseSlash
+                && parse_slash_name(&message.text).is_some_and(|(name, args, _)| {
+                    builtin_command_name(name).is_some_and(|cmd| {
+                        cmd.queues_during_task() && (args.is_empty() || cmd.supports_inline_args())
+                    })
+                });
+            self.input_queue.recovered_queue |= hold_command;
+            if !restoring || hold_command {
                 self.input_queue.queued_user_messages.push_back(message);
                 self.input_queue
                     .queued_user_message_history_records

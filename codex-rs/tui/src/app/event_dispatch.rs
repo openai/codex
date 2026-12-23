@@ -632,10 +632,10 @@ impl App {
                 let result = tui.copy_transcript_selection(&text, crate::clipboard_copy::CopyFormat::PlainText);
                 self.chat_widget.show_selection_copy_result(result);
             }
-            AppEvent::OpenTranscriptExportFilePrompt { alternative_to } => {
+            AppEvent::OpenTranscriptExportFilePrompt { alternative_to, loaded_only } => {
                 match alternative_to {
-                    Some(path) => self.chat_widget.show_transcript_checkpoint_prompt(&path),
-                    None => self.chat_widget.show_transcript_export_file_prompt(),
+                    Some(path) => self.chat_widget.show_transcript_checkpoint_prompt(&path, loaded_only),
+                    None => self.chat_widget.show_transcript_export_file_prompt(loaded_only),
                 }
             }
             AppEvent::ResumeQueuedInput(hold) => {
@@ -2298,13 +2298,7 @@ impl App {
             }
             AppEvent::GenerateRecap { thread_id } => {
                 if self.current_displayed_thread_id() == Some(thread_id) {
-                    if self.chat_widget.is_user_turn_pending_or_running() {
-                        self.chat_widget.add_error_message(
-                            "Wait for the current task to finish before running /recap.".to_string(),
-                        );
-                    } else {
-                        self.request_recap(app_server, thread_id, RecapTrigger::Manual);
-                    }
+                    self.request_recap(app_server, thread_id, RecapTrigger::Manual);
                 }
             }
             AppEvent::CheckRecap { thread_id } => {

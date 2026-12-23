@@ -17,6 +17,41 @@ use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 
+#[tokio::test]
+async fn live_export_captures_streamed_markdown_once_without_ending_the_stream() {
+    use crate::app_event::AppEvent;
+    use crate::chatwidget::tests::helpers::handle_agent_message_delta;
+    use crate::chatwidget::tests::helpers::make_chatwidget_manual_with_sender;
+    use crate::history_cell::AgentMessageCell;
+    use crate::history_cell::new_user_prompt;
+
+    let (mut chat, _tx, mut rx, _ops) = make_chatwidget_manual_with_sender().await;
+    handle_agent_message_delta(&mut chat, "First **line**\nsecond");
+    chat.on_commit_tick();
+    let mut cells: Vec<Arc<dyn HistoryCell>> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|event| match event {
+            AppEvent::InsertHistoryCell(cell) => Some(Arc::from(cell)),
+            _ => None,
+        })
+        .collect();
+    assert!(cells[0].as_any().is::<AgentMessageCell>());
+    cells.push(Arc::new(PlainHistoryCell::new(vec!["notice".into()])));
+    let steer = new_user_prompt("steer".into(), vec![], vec![], vec![]);
+    cells.push(Arc::new(steer));
+    let snapshot = chat.live_export_snapshot(&cells);
+    handle_agent_message_delta(&mut chat, " line");
+    let expected = "# Codex conversation\n\n## Assistant\n\nFirst **line**\nsecond";
+    let tail = "\n\n## Activity\n\n    notice\n\n## User\n\nsteer\n";
+    assert_eq!(
+        render_markdown_transcript(&snapshot).unwrap(),
+        format!("{expected}{tail}")
+    );
+    assert_eq!(
+        render_markdown_transcript(&chat.live_export_snapshot(&cells)).unwrap(),
+        format!("{expected} line{tail}")
+    );
+}
+
 #[test]
 fn markdown_transcript_preserves_messages_and_formats_activity() {
     assert!(render_markdown_transcript(&[]).is_err());

@@ -72,11 +72,15 @@ async fn slash_new_and_fork_offer_checkout_choices_inside_local_git_repository()
         .set_composer_text("/fork named".into(), Vec::new(), Vec::new());
     chat.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert_matches!(rx.try_recv(), Ok(AppEvent::FollowTranscript));
+    chat.queue_user_message("after fork".into());
     chat.handle_key_event(KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
     assert_matches!(rx.try_recv(), Ok(AppEvent::StartManagedWorktree {
         mode: crate::app_event::ManagedWorktreeMode::Fork,
         name: Some(name),
     }) if name == "named");
+    assert!(chat.pop_next_queued_user_message().is_some());
+    chat.refresh_pending_input_preview();
+    assert_matches!(rx.try_recv(), Ok(AppEvent::ResumeQueuedInput(_)));
     chat.has_alternate_backend = false;
     chat.set_local_worktree_operations(/*enabled*/ false);
     chat.dispatch_command(SlashCommand::New);

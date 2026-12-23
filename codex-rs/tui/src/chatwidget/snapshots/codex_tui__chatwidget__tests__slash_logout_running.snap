@@ -1,0 +1,12 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: popup
+---
+• Wo  Log out of Codex?
+      This will exit Codex and may stop the current turn.
+
+› As
+    › 1. No, stay signed in  Return to the current session
+  GP  2. Yes, log out        Sign out and exit Codex
+
+      enter select · esc back

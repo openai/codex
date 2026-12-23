@@ -7,12 +7,23 @@ use codex_context_fragments::RecapPrompt;
 
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::AgentMessageCell;
+use crate::history_cell::FinalMessageSeparator;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::UserHistoryCell;
 
 pub(super) const RECAP_HISTORY_MAX_TURNS: usize = 8;
 const OMITTED_HISTORY: &str = "[Earlier exchanges omitted]\n\n";
 const EXCERPT_MARKER: &str = "\n[... excerpted ...]\n";
+
+/// A running turn can already include several steers and assistant messages.
+pub(super) fn completed_history(cells: &[Arc<dyn HistoryCell>]) -> &[Arc<dyn HistoryCell>] {
+    let end = cells.iter().rposition(|cell| {
+        cell.as_any()
+            .downcast_ref::<FinalMessageSeparator>()
+            .is_some_and(|separator| separator.turn_id.is_some())
+    });
+    &cells[..end.unwrap_or_default()]
+}
 
 pub(super) fn recap_history(cells: &[Arc<dyn HistoryCell>]) -> String {
     let exchanges = recent_exchanges(cells);

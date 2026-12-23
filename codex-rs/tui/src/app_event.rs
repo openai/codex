@@ -693,6 +693,7 @@ pub(crate) enum AppEvent {
     /// Open the filename prompt for an on-demand Markdown transcript export.
     OpenTranscriptExportFilePrompt {
         alternative_to: Option<PathBuf>,
+        loaded_only: bool,
     },
     /// Open retained warnings without changing the draft or transcript position.
     OpenWarnings,
@@ -710,9 +711,10 @@ pub(crate) enum AppEvent {
         kept: Vec<crate::history_cell::WarningEntry>,
     },
 
-    /// Export all current-thread history to the selected destination.
+    /// Never widen a live export to older pages if the turn ends in a prompt.
     ExportTranscript {
         destination: TranscriptExportDestination,
+        loaded_only: bool,
     },
 
     /// Select a response or block directly in the owned transcript.

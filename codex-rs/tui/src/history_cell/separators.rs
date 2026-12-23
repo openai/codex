@@ -35,7 +35,7 @@ pub struct FinalMessageSeparator {
     clock_format: ClockFormat,
 }
 impl FinalMessageSeparator {
-    /// Full-screen transcripts also use untimed separators to identify completed turns.
+    /// Untimed separators mark completed turns for recaps and full-screen transcripts.
     pub(crate) fn from_turn_once(
         turn: &Turn,
         rendered_completion_turn_ids: &mut HashMap<String, CompletionBoundary>,
@@ -105,10 +105,6 @@ impl FinalMessageSeparator {
     ) -> Self {
         self.runtime_metrics = runtime_metrics;
         self
-    }
-
-    pub(crate) fn has_timing(&self) -> bool {
-        self.completed_at.is_some() || self.elapsed_seconds.is_some()
     }
 
     pub(crate) fn display_label(&self) -> Option<String> {

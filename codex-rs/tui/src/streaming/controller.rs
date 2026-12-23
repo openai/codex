@@ -778,6 +778,10 @@ pub(crate) struct PlanStreamController {
 }
 
 impl PlanStreamController {
+    pub(crate) fn emitted_cells(&self) -> usize {
+        self.emitted_cells
+    }
+
     /// Select spacing before the first delta; no list-specific holdback is needed.
     pub(crate) fn with_list_spacing(mut self, list_spacing: ListSpacing) -> Self {
         self.core.render.list_spacing = list_spacing;

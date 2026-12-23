@@ -56,17 +56,18 @@ impl ChatWidget {
     }
 
     pub(super) fn block_recovered_recall(&mut self) -> bool {
-        if self.thread_params_mode == crate::ThreadParamsMode::Cloud
+        let cloud_recovery = self.thread_params_mode == crate::ThreadParamsMode::Cloud
             && (self.read_only_history
-                || self.input_queue.recovered_queue
                 || self.input_queue.recovered_answers
+                || self.input_queue.has_unconfirmed_messages());
+        if !self.composer_is_empty()
+            && (self.input_queue.recovered_queue
+                || cloud_recovery
                 || self
                     .input_queue
                     .queued_user_messages
                     .iter()
-                    .any(|message| message.protect_draft_on_recall)
-                || self.input_queue.has_unconfirmed_messages())
-            && !self.composer_is_empty()
+                    .any(|message| message.protect_draft_on_recall))
         {
             self.add_warning_message(
                 "Save or clear your draft before editing a recovered message.".to_string(),

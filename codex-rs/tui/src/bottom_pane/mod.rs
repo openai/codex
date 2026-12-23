@@ -58,7 +58,7 @@ use crate::render::renderable::RenderableItem;
 use crate::terminal_palette::effective_stdout_color_level;
 use crate::terminal_program_status::ProgramStatusKind;
 use crate::tui::FrameRequester;
-pub(crate) const ARCHIVE_CONFIRMATION_VIEW_ID: &str = "archive-confirmation";
+pub(crate) const SESSION_CONFIRMATION_VIEW_ID: &str = "session-confirmation";
 pub(crate) const STATUS_VIEW_ID: &str = "status";
 pub(crate) use bottom_pane_view::BottomPaneView;
 pub(crate) use bottom_pane_view::ViewCompletion;
@@ -856,9 +856,9 @@ impl BottomPane {
             self.cancel_vim_count();
         }
         self.key_chord_reset_requested = true;
-        // A prompt replacing an archive decision must not consume its keys or
-        // reveal an armed archive choice when the new prompt closes.
-        if self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID) {
+        // A prompt replacing a session decision must not consume its keys or
+        // reveal an armed destructive choice when the new prompt closes.
+        if self.active_view_id() == Some(SESSION_CONFIRMATION_VIEW_ID) {
             self.view_stack.pop();
             self.prompt_needs_redraw = true;
         }
@@ -871,7 +871,7 @@ impl BottomPane {
         if let Some(view) = self.view_stack.pop() {
             // Input can still target the last frame even if another prompt arrives
             // and resolves before the next draw.
-            self.prompt_needs_redraw |= view.view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
+            self.prompt_needs_redraw |= view.view_id() == Some(SESSION_CONFIRMATION_VIEW_ID);
             match completion {
                 Some(ViewCompletion::Accepted) => {
                     while self
@@ -993,7 +993,7 @@ impl BottomPane {
             self.handle_draft_handoff_key(key, /*allow_submit*/ false);
             return InputResult::None;
         }
-        self.prompt_needs_redraw |= self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
+        self.prompt_needs_redraw |= self.active_view_id() == Some(SESSION_CONFIRMATION_VIEW_ID);
         self.view_stack.clear();
         self.warnings_view = None;
         self.clear_delayed_prompts();
@@ -1099,10 +1099,10 @@ impl BottomPane {
                 )
             };
 
-            let archive_complete =
-                view_complete && self.active_view_id() == Some(ARCHIVE_CONFIRMATION_VIEW_ID);
-            if archive_complete || self.queued_prompt_needs_draw() {
-                let suppression = if archive_complete {
+            let confirmation_complete =
+                view_complete && self.active_view_id() == Some(SESSION_CONFIRMATION_VIEW_ID);
+            if confirmation_complete || self.queued_prompt_needs_draw() {
+                let suppression = if confirmation_complete {
                     ActivationKeySuppression::PressOnlyFallback
                 } else {
                     ActivationKeySuppression::ViewTransition
@@ -2242,7 +2242,7 @@ impl BottomPane {
 
     pub(crate) fn prepare_composer_mouse(&mut self, event: crossterm::event::MouseEvent) -> bool {
         if event.kind != crossterm::event::MouseEventKind::Moved
-            && self.active_view_id() != Some(ARCHIVE_CONFIRMATION_VIEW_ID)
+            && self.active_view_id() != Some(SESSION_CONFIRMATION_VIEW_ID)
         {
             self.view_transition_key_guard = None;
         }

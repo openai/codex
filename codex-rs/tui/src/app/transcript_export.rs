@@ -40,6 +40,7 @@ impl App {
         tui: &mut crate::tui::Tui,
         app_server: &mut AppServerSession,
         destination: TranscriptExportDestination,
+        loaded_only: bool,
     ) -> Result<(), String> {
         let thread_id = self
             .chat_widget
@@ -50,14 +51,25 @@ impl App {
         } else {
             RawReasoningVisibility::Hidden
         };
-        let cells = load_export_transcript(
-            app_server,
-            thread_id,
-            visibility,
-            Some(&self.config),
-            self.transcript_cells.clone(),
-        )
-        .await?;
+        let running = self.chat_widget.is_user_turn_pending_or_running();
+        if running && !loaded_only {
+            return Err(
+                "A turn started. Wait for it to finish to export the full conversation.".into(),
+            );
+        }
+        let cells = if loaded_only {
+            self.chat_widget
+                .live_export_snapshot(&self.transcript_cells)
+        } else {
+            load_export_transcript(
+                app_server,
+                thread_id,
+                visibility,
+                Some(&self.config),
+                self.transcript_cells.clone(),
+            )
+            .await?
+        };
         let markdown = render_markdown_transcript(&cells)?;
         let path = match destination {
             TranscriptExportDestination::Clipboard => {
@@ -65,7 +77,11 @@ impl App {
                     &markdown,
                     crate::clipboard_copy::CopyFormat::PlainText,
                 );
-                self.chat_widget.show_copy_result("conversation", result);
+                if running {
+                    self.chat_widget.show_selection_copy_result(result);
+                } else {
+                    self.chat_widget.show_copy_result("conversation", result);
+                }
                 return Ok(());
             }
             TranscriptExportDestination::File(path) => {
@@ -77,7 +93,8 @@ impl App {
                 match write_transcript(cwd, &path, &markdown)? {
                     SaveOutcome::Saved(path) => path,
                     SaveOutcome::AlreadyExists(conflict) => {
-                        self.chat_widget.show_transcript_export_conflict(conflict);
+                        self.chat_widget
+                            .show_transcript_export_conflict(conflict, loaded_only);
                         return Ok(());
                     }
                 }
@@ -89,10 +106,13 @@ impl App {
                 conflict.path
             }
         };
-        self.chat_widget.add_info_message(
-            format!("Saved conversation to {}", path.display()),
-            /*hint*/ None,
-        );
+        let what = if loaded_only {
+            "loaded conversation"
+        } else {
+            "conversation"
+        };
+        self.chat_widget
+            .add_command_feedback(Ok(format!("Saved {what} to {}", path.display())));
         Ok(())
     }
 }
@@ -283,6 +303,7 @@ fn render_markdown_transcript(cells: &[Arc<dyn HistoryCell>]) -> Result<String, 
                     let text = line.to_string();
                     [
                         "• Saved conversation to ",
+                        "• Saved loaded conversation to ",
                         "• Copied conversation to clipboard",
                         "■ Export failed: ",
                         "■ Copy failed: ",

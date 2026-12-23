@@ -343,7 +343,7 @@ impl ChatWidget {
                 kind: KeyEventKind::Press,
                 ..
             } if modifiers.contains(KeyModifiers::CONTROL) && c.eq_ignore_ascii_case(&'c') => {
-                if self.active_view_is(crate::bottom_pane::ARCHIVE_CONFIRMATION_VIEW_ID) {
+                if self.active_view_is(crate::bottom_pane::SESSION_CONFIRMATION_VIEW_ID) {
                     self.set_view_transition_key_guard(
                         crate::activation_key_guard::ActivationKeyGuard::for_task_action(
                             KeyBinding::from_event(key_event),
@@ -655,8 +655,6 @@ impl ChatWidget {
     }
 
     pub(crate) fn can_run_ctrl_l_clear_now(&mut self) -> bool {
-        // Ctrl+L is not a slash command, but it follows /clear's current rule:
-        // block while a task is running.
         if !self.bottom_pane.is_task_running() {
             return true;
         }

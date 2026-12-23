@@ -106,11 +106,12 @@ async fn copy_export_picker_custom_keys_preserve_payloads_and_composer_draft() {
         std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(
             event,
             AppEvent::OpenTranscriptExportFilePrompt {
-                alternative_to: None
+                alternative_to: None,
+                loaded_only: false,
             }
         ))
     );
-    chat.show_transcript_export_file_prompt();
+    chat.show_transcript_export_file_prompt(/*loaded_only*/ false);
     chat.handle_key_event(KeyEvent::from(KeyCode::Esc));
     assert!(chat.no_modal_or_popup_active());
     assert_eq!(chat.bottom_pane.composer_text(), "Keep this draft");
@@ -125,11 +126,14 @@ async fn copy_export_picker_custom_keys_preserve_payloads_and_composer_draft() {
     std::fs::write(&path, "original").unwrap();
     std::fs::write(dir.path().join("notes-2.md"), "checkpoint").unwrap();
     let target = crate::app::ExportConflict::new(&path).unwrap();
-    chat.show_transcript_export_conflict(target.clone());
+    chat.show_transcript_export_conflict(target.clone(), /*loaded_only*/ true);
     chat.handle_key_event(KeyEvent::from(KeyCode::Down));
     chat.handle_key_event(KeyEvent::from(KeyCode::F(/*n*/ 3)));
     let destination = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
-        AppEvent::ExportTranscript { destination } => Some(destination),
+        AppEvent::ExportTranscript {
+            destination,
+            loaded_only: true,
+        } => Some(destination),
         _ => None,
     });
     assert_eq!(
@@ -137,7 +141,7 @@ async fn copy_export_picker_custom_keys_preserve_payloads_and_composer_draft() {
         Some(TranscriptExportDestination::ReplaceFile(target.clone()))
     );
 
-    chat.show_transcript_export_conflict(target.clone());
+    chat.show_transcript_export_conflict(target.clone(), /*loaded_only*/ false);
     chat.handle_key_event(KeyEvent::from(KeyCode::Down));
     chat.handle_key_event(KeyEvent::from(KeyCode::Down));
     chat.handle_key_event(KeyEvent::from(KeyCode::F(/*n*/ 3)));
@@ -149,15 +153,18 @@ async fn copy_export_picker_custom_keys_preserve_payloads_and_composer_draft() {
         ))
     );
 
-    chat.show_transcript_export_conflict(target);
+    chat.show_transcript_export_conflict(target, /*loaded_only*/ true);
     let conflict = render_bottom_popup(&chat, /*width*/ 300);
     chat.handle_key_event(KeyEvent::from(KeyCode::F(/*n*/ 3)));
     let alternative = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
-        AppEvent::OpenTranscriptExportFilePrompt { alternative_to } => alternative_to,
+        AppEvent::OpenTranscriptExportFilePrompt {
+            alternative_to,
+            loaded_only: true,
+        } => alternative_to,
         _ => None,
     });
     assert_eq!(alternative.as_ref(), Some(&path));
-    chat.show_transcript_checkpoint_prompt(&alternative.unwrap());
+    chat.show_transcript_checkpoint_prompt(&alternative.unwrap(), /*loaded_only*/ true);
     let popup = render_bottom_popup(&chat, /*width*/ 300);
     let prompts = format!("{conflict}\n\n{popup}").replace(
         &format!("{}{}", parent.display(), std::path::MAIN_SEPARATOR),
@@ -172,6 +179,7 @@ async fn copy_export_picker_custom_keys_preserve_payloads_and_composer_draft() {
     let exported = std::iter::from_fn(|| rx.try_recv().ok()).find_map(|event| match event {
         AppEvent::ExportTranscript {
             destination: TranscriptExportDestination::File(path),
+            loaded_only: true,
         } => Some(path),
         _ => None,
     });

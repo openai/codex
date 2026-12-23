@@ -9594,8 +9594,7 @@ mod tests {
         let (result, _needs_redraw) =
             composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        // When a slash command is dispatched, the composer should return a
-        // Command result (not submit literal text) and clear its textarea.
+        // Dispatch checks whether the turn allows queueing before consuming the draft.
         match result {
             InputResult::Command(cmd) => {
                 assert_eq!(cmd.command(), "init");
@@ -9617,10 +9616,7 @@ mod tests {
             }
             InputResult::None => panic!("expected Command result for '/init'"),
         }
-        assert!(
-            composer.draft.textarea.is_empty(),
-            "composer should be cleared"
-        );
+        assert_eq!(composer.draft.textarea.text(), "/init");
     }
 
     #[test]
@@ -9730,16 +9726,13 @@ mod tests {
             /*disable_paste_burst*/ false,
         );
         composer.set_task_running(/*running*/ true);
-        composer
-            .draft
-            .textarea
-            .set_text_clearing_elements("/compact");
+        composer.draft.textarea.set_text_clearing_elements("/cd");
 
         let (result, _needs_redraw) =
             composer.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
         assert_eq!(InputResult::None, result);
-        assert_eq!("/compact", composer.draft.textarea.text());
+        assert_eq!("/cd", composer.draft.textarea.text());
 
         let mut found_error = false;
         while let Ok(event) = rx.try_recv() {

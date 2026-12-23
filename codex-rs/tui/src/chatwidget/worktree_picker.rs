@@ -95,7 +95,7 @@ impl ChatWidget {
             ],
             ..SelectionViewParams::picker()
         });
-        self.input_queue.wait_for_picker = self.is_agent_turn_running();
+        self.input_queue.wait_for_picker = true;
         self.request_redraw();
     }
 

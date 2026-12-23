@@ -241,14 +241,17 @@ impl ChatWidget {
         }
         if self.input_queue.suppress_queue_autosend {
             self.app_event_tx.send(AppEvent::SettingsSelectionClosed);
-        } else if self.input_queue.wait_for_picker {
-            // Let the selection switch chats or open another picker before input resumes.
-            let hold = Arc::new(());
-            self.input_queue.picker_handoff = Arc::downgrade(&hold);
-            self.app_event_tx.send(AppEvent::ResumeQueuedInput(hold));
+        } else if self.input_queue.wait_for_picker && self.has_queued_follow_up_messages() {
+            self.resume_queue_after_dispatch();
         } else {
             self.maybe_send_next_queued_input();
         }
+    }
+
+    /// Let the app switch chats or open another picker before taking the next input.
+    pub(super) fn resume_queue_after_dispatch(&mut self) {
+        let hold = self.pause_input_for_resume_handoff();
+        self.app_event_tx.send(AppEvent::ResumeQueuedInput(hold));
     }
 
     pub(super) fn queue_user_message(&mut self, user_message: UserMessage) -> bool {
@@ -376,7 +379,7 @@ impl ChatWidget {
     /// If idle and there are queued inputs, submit exactly one to start the next turn.
     pub(crate) fn maybe_send_next_queued_input(&mut self) -> bool {
         self.input_queue.wait_for_picker &=
-            self.has_active_modal() || self.input_queue.picker_handoff.strong_count() > 0;
+            self.has_active_modal() || self.input_queue.resume_handoff.strong_count() > 0;
         if self.cloud_connection_pending() || !self.app_event_tx.view_focused() {
             return false;
         }

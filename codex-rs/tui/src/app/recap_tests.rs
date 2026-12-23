@@ -90,6 +90,32 @@ fn recap_history_preserves_chronological_user_and_assistant_messages() {
 }
 
 #[test]
+fn mid_turn_recap_stops_before_live_replies_and_steers() {
+    let mut cells = vec![
+        user_history_cell("previous"),
+        assistant_history_cell("done"),
+    ];
+    assert!(super::history::completed_history(&cells).is_empty());
+    let boundary = crate::history_cell::FinalMessageSeparator::from_turn_once(
+        &turn(TurnStatus::Completed),
+        &mut Default::default(),
+        /*fallback_elapsed*/ None,
+        /*fallback_completed_at*/ None,
+    )
+    .expect("untimed completed turn");
+    cells.push(Arc::new(boundary));
+    cells.extend([
+        user_history_cell("current"),
+        assistant_history_cell("working"),
+        user_history_cell("steer"),
+    ]);
+    assert_eq!(
+        recap_history(super::history::completed_history(&cells)),
+        "User: previous\n\nAssistant: done"
+    );
+}
+
+#[test]
 fn recap_history_keeps_only_the_most_recent_eight_user_turns() {
     let total_turns = RECAP_HISTORY_MAX_TURNS + 2;
     let mut cells = Vec::new();
@@ -1022,6 +1048,26 @@ async fn obsolete_recap_result_does_not_clear_the_current_request() {
     assert!(cell.is_none());
     assert_eq!(app.recap.in_flight_request_id, Some(request.request_id));
     assert_eq!(app.recap.in_flight_thread_id, Some(temporary_thread_id));
+}
+
+#[tokio::test]
+async fn manual_recap_snapshot_can_arrive_after_the_turn_finishes() {
+    let thread_id = ThreadId::new();
+    let mut app = app_with_visible_thread(thread_id).await;
+    let (mut request, temporary_thread_id) = track_in_flight_recap(&mut app, thread_id);
+    request.trigger = RecapTrigger::Manual;
+    app.recap.in_flight_trigger = Some(request.trigger);
+    app.recap
+        .note_turn_finished(&TurnStatus::Completed, Instant::now());
+    let summary = serde_json::json!({"summary": "Previous work", "next_action": null});
+    assert!(
+        app.handle_generated_recap(request, temporary_thread_id, Ok(summary.to_string()))
+            .is_some()
+    );
+    assert_eq!(
+        app.recap.last_recapped_turn_count,
+        Some(request.completed_turn_count)
+    );
 }
 
 #[tokio::test]

@@ -214,7 +214,9 @@ fn unavailable_thread_dispatches_recovery_and_local_commands() {
             InputResult::Command(command),
         );
         let draft = match command {
-            SlashCommand::New | SlashCommand::Resume => format!("/{}", command.command()),
+            SlashCommand::New | SlashCommand::Clear | SlashCommand::Resume => {
+                format!("/{}", command.command())
+            }
             _ => String::new(),
         };
         assert_eq!(composer.current_text(), draft);

@@ -263,18 +263,7 @@ impl ChatWidget {
         {
             return (false, None);
         }
-        let restore_prompt = |message| {
-            let mut message = user_message_for_restore(message, &history_record);
-            if source == UserMessageSource::InlinePlan {
-                message.prepend_prefix("/plan ");
-            } else if crate::bottom_pane::prompt_args::parse_slash_name(&message.text)
-                .is_some_and(|(name, _, _)| !name.contains('/'))
-            {
-                // The composer trims an escaped slash before sending a literal prompt.
-                message.prepend_prefix(" ");
-            }
-            message
-        };
+        let restore_prompt = |message: UserMessage| message.for_retry(&history_record, source);
         if self.thread_params_mode != crate::ThreadParamsMode::Cloud
             && user_message
                 .mention_bindings

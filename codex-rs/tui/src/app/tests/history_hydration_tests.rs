@@ -418,13 +418,16 @@ async fn incomplete_history_blocks_transcript_copy_save_and_replacement() -> Res
         (create.clone(), mixed.clone(), older, &thread),
         (create, mixed.clone(), older, &partial),
         (replace.clone(), mixed.clone(), older, &thread),
-        (replace, mixed.clone(), older, &partial),
+        (replace.clone(), mixed.clone(), older, &partial),
         (Export::Clipboard, mixed.clone(), older, &thread),
         (Export::Clipboard, mixed.clone(), older, &partial),
         (Export::File(recovered.clone()), mixed, older, &full),
     ] {
         while events.try_recv().is_ok() {}
-        let event = AppEvent::ExportTranscript { destination };
+        let event = AppEvent::ExportTranscript {
+            destination,
+            loaded_only: false,
+        };
         let mut export = app.handle_event(&mut tui, &mut server, event);
         let mut pages = pages.into_iter();
         let mut requested_full_history = false;
@@ -470,8 +473,20 @@ async fn incomplete_history_blocks_transcript_copy_save_and_replacement() -> Res
             }
         }
     }
+    // Replace was offered for a full export before the next turn started.
+    app.chat_widget.handle_server_notification(
+        turn_started_notification(id, "next"),
+        /*replay_kind*/ None,
+    );
+    while events.try_recv().is_ok() {}
+    let confirm = AppEvent::ExportTranscript {
+        destination: replace,
+        loaded_only: false,
+    };
+    app.handle_event(&mut tui, &mut server, confirm).await?;
     assert!(!path.try_exists()?);
     assert_eq!(std::fs::read_to_string(backup)?, "Previous export");
+    insta::assert_snapshot!(next_history_message(&mut events), @"■ Export failed: A turn started. Wait for it to finish to export the full conversation.");
     let expected =
         "# Codex conversation\n\n## Assistant\n\nEarlier answer\n\n## Assistant\n\nNewest answer\n";
     assert_eq!(tui.clipboard.copied_text(PasteSource::Clipboard), expected);

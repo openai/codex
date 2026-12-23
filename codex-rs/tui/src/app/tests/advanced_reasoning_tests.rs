@@ -21,6 +21,8 @@ async fn fork_current_session_preserves_conversation_ultra() -> Result<()> {
         )
         .expect("create source rollout"),
     )?;
+    let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    app.bind_test_backend(app_server.backend_id());
     app.configure_test_session(ThreadSessionState {
         daybreak_enabled: false,
         windows_sandbox_host: crate::app::WindowsSandboxHost::Local,
@@ -30,8 +32,14 @@ async fn fork_current_session_preserves_conversation_ultra() -> Result<()> {
         ..test_thread_session(source_thread_id, test_path_buf("/tmp/project"))
     });
     app.ensure_thread_channel(source_thread_id);
+    app.chat_widget.handle_server_notification(
+        turn_started_notification(source_thread_id, "active"),
+        /*replay_kind*/ None,
+    );
+    app.chat_widget.insert_str("later");
+    app.chat_widget.handle_key_event(KeyCode::Tab.into());
     let mut tui = crate::tui::test_support::make_test_tui()?;
-    let mut app_server = crate::start_embedded_app_server_for_picker(&app.config).await?;
+    assert_eq!(app.chat_widget.queued_user_message_texts(), ["later"]);
 
     let control = Box::pin(app.handle_event(
         &mut tui,
@@ -42,6 +50,8 @@ async fn fork_current_session_preserves_conversation_ultra() -> Result<()> {
 
     assert!(matches!(control, AppRunControl::Continue));
     assert_ne!(app.chat_widget.thread_id(), Some(source_thread_id));
+    assert!(app.chat_widget.queued_user_message_texts().is_empty());
+    assert!(app.threads.input_states[&app.thread_view_key(source_thread_id)].has_unsent_input());
     assert!(
         app.threads
             .overview

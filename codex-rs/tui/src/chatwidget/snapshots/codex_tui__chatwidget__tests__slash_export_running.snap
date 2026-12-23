@@ -1,0 +1,12 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: popup
+---
+  Export conversation
+  Save loaded messages only. Older pages may be missing.
+
+
+› 1. Copy to clipboard  Copy the loaded Markdown transcript
+  2. Save to file       Choose a Markdown filename
+
+  enter select · esc back

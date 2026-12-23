@@ -1526,6 +1526,95 @@ async fn plan_slash_command_switches_to_plan_mode() {
 }
 
 #[tokio::test]
+async fn queued_plan_applies_to_the_next_prompt_without_steering_the_current_turn() {
+    for command in ["/plan", "/plan check releases"] {
+        let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        handle_turn_started(&mut chat, "turn-1");
+        chat.insert_str(command);
+        chat.handle_key_event(KeyCode::Enter.into());
+        if command == "/plan" {
+            chat.queue_user_message("check releases".into());
+        }
+        assert_eq!(chat.active_collaboration_mode_kind(), ModeKind::Default);
+        assert_no_submit_op(&mut op_rx);
+        handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+        assert_literal_plan_prompt(
+            &chat,
+            Ok(next_submit_op(&mut op_rx)),
+            "check releases".into(),
+        );
+        assert_no_submit_op(&mut op_rx);
+    }
+}
+
+#[tokio::test]
+async fn rejected_queued_plan_does_not_submit_the_following_prompt() {
+    for command in ["/plan", "/plan inspect this"] {
+        let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        handle_turn_started(&mut chat, "turn-1");
+        chat.insert_str(command);
+        if command == "/plan" {
+            Arc::make_mut(&mut chat.model_catalog)
+                .collaboration_modes
+                .clear();
+        } else {
+            for model in Arc::make_mut(&mut chat.model_catalog).models_mut() {
+                model.input_modalities = vec![InputModality::Text];
+            }
+            chat.set_remote_image_urls(vec![Arc::from("https://example.com/image.png")]);
+        }
+        chat.handle_key_event(KeyCode::Enter.into());
+        chat.queue_user_message("later".into());
+        chat.insert_str("keep this note");
+        handle_turn_completed(&mut chat, "turn-1", /*duration_ms*/ None);
+        let draft = chat.composer_draft_snapshot();
+        assert!(draft.text.contains("keep this note"));
+        chat.handle_key_event(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT));
+        assert_eq!(chat.composer_draft_snapshot(), draft);
+        assert!(!chat.maybe_send_next_queued_input());
+        assert_no_submit_op(&mut op_rx);
+        assert_eq!(chat.queued_user_message_texts(), vec!["later"]);
+    }
+}
+
+#[tokio::test]
+async fn queued_plan_retries_literal_prompt_after_image_failure_or_cancel() {
+    for cancel in [false, true] {
+        let (mut chat, mut rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+        chat.thread_id = Some(ThreadId::new());
+        chat.snapshot_local_images = true;
+        handle_turn_started(&mut chat, "turn");
+        chat.insert_str("/plan !echo example ");
+        let dir = tempfile::tempdir().unwrap();
+        chat.bottom_pane
+            .attach_images([dir.path().join("missing.png")]);
+        chat.handle_key_event(KeyCode::Enter.into());
+        handle_turn_completed(&mut chat, "turn", /*duration_ms*/ None);
+        assert!(chat.pending_image_submission.is_some());
+        if cancel {
+            chat.handle_key_event(KeyCode::Esc.into());
+        } else {
+            loop {
+                if let AppEvent::ImagesPrepared(id) = rx.recv().await.unwrap() {
+                    chat.on_images_prepared(id);
+                    break;
+                }
+            }
+        }
+        assert_no_submit_op(&mut ops);
+        chat.handle_key_event(KeyCode::Backspace.into());
+        assert_eq!(
+            chat.bottom_pane.composer_text().trim_end(),
+            "/plan !echo example"
+        );
+        chat.handle_key_event(KeyCode::Enter.into());
+        assert_literal_plan_prompt(&chat, Ok(next_submit_op(&mut ops)), "!echo example".into());
+    }
+}
+
+#[tokio::test]
 async fn plan_slash_command_with_args_submits_prompt_in_plan_mode() {
     let (mut chat, _rx, mut op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.set_feature_enabled(Feature::CollaborationModes, /*enabled*/ true);

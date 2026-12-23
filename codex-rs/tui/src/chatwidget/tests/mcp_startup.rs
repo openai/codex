@@ -408,10 +408,13 @@ async fn pending_mcp_startup_does_not_drain_follow_up_before_review_starts() {
     notify_mcp_status(&mut chat, "slow", McpServerStartupState::Starting);
     chat.thread_id = Some(ThreadId::new());
     handle_turn_started(&mut chat, "turn-1");
-    for message in ["/review", "queued follow-up"] {
+    for (message, key) in [
+        ("/review", KeyCode::Enter),
+        ("queued follow-up", KeyCode::Tab),
+    ] {
         chat.bottom_pane
             .set_composer_text(message.to_string(), Vec::new(), Vec::new());
-        chat.handle_key_event(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        chat.handle_key_event(key.into());
     }
     chat.bottom_pane
         .set_composer_text("new draft".to_string(), Vec::new(), Vec::new());

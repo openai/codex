@@ -1749,6 +1749,21 @@ impl ChatWidget {
         }
     }
 
+    /// A command run alongside a turn must not commit the live tool or answer.
+    pub(crate) fn add_command_feedback(&mut self, result: Result<String, String>) {
+        let cell = match result {
+            Ok(message) => history_cell::new_info_event(message, /*hint*/ None),
+            Err(message) => history_cell::new_error_event(message),
+        };
+        if self.is_user_turn_pending_or_running() {
+            self.app_event_tx
+                .send(AppEvent::InsertHistoryCell(Box::new(cell)));
+        } else {
+            self.add_to_history(cell);
+        }
+        self.request_redraw();
+    }
+
     pub(crate) fn add_info_message(&mut self, message: String, hint: Option<String>) {
         self.add_to_history(history_cell::new_info_event(message, hint));
         self.request_redraw();
