@@ -1,7 +1,9 @@
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { toUSVString } from "node:util";
 
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
+import type { SandboxPolicy } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/SandboxPolicy";
 import type { ThreadResumeParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadResumeParams";
 import type { ThreadStartParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadStartParams";
 import type { TurnStartParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TurnStartParams";
@@ -22,12 +24,7 @@ type TurnParams = Omit<TurnStartParams, "threadId"> & {
   runtimeWorkspaceRoots?: string[];
 };
 
-export async function appServerOptions(
-  input: Input,
-  thread: ThreadOptions,
-  turn: TurnOptions,
-  resume: boolean,
-) {
+export async function appServerOptions(input: Input, thread: ThreadOptions, turn: TurnOptions) {
   const { outputSchema, cyberAccessProgram } = turn;
   if (
     outputSchema !== undefined &&
@@ -40,8 +37,9 @@ export async function appServerOptions(
   if (!thread.skipGitRepoCheck) await checkGitRepo(cwd);
 
   const config: CodexConfigObject = {};
-  if (thread.networkAccessEnabled !== undefined) {
-    config.sandbox_workspace_write = { network_access: thread.networkAccessEnabled };
+  const { networkAccessEnabled } = thread;
+  if (networkAccessEnabled !== undefined) {
+    config.sandbox_workspace_write = { network_access: networkAccessEnabled };
   }
   if (thread.webSearchMode) {
     config.web_search = thread.webSearchMode;
@@ -51,17 +49,15 @@ export async function appServerOptions(
   if (thread.approvalPolicy) config.approval_policy = thread.approvalPolicy;
 
   // Pass cwd to spawn. Setting thread/start.cwd can grant implicit trust to the project.
-  const threadParams: ThreadStartParams & Omit<ThreadResumeParams, "threadId"> = {};
-  if (thread.model) threadParams.model = thread.model;
-  if (thread.sandboxMode) threadParams.sandbox = thread.sandboxMode;
-  if (resume) {
-    if (thread.workingDirectory) threadParams.cwd = cwd;
-    if (thread.approvalPolicy) {
-      threadParams.approvalPolicy =
-        thread.approvalPolicy === "on-failure" ? "on-request" : thread.approvalPolicy;
-    }
-  } else {
-    threadParams.threadSource = thread.threadSource ?? "user";
+  const common: Pick<ThreadStartParams, "model" | "sandbox"> = {};
+  if (thread.model) common.model = thread.model;
+  if (thread.sandboxMode) common.sandbox = thread.sandboxMode;
+  const startParams: ThreadStartParams = { ...common, threadSource: thread.threadSource ?? "user" };
+  const resumeParams: Omit<ThreadResumeParams, "threadId"> = { ...common };
+  if (thread.workingDirectory) resumeParams.cwd = cwd;
+  if (thread.approvalPolicy) {
+    resumeParams.approvalPolicy =
+      thread.approvalPolicy === "on-failure" ? "on-request" : thread.approvalPolicy;
   }
 
   // As in exec, images precede one message containing all text segments.
@@ -75,14 +71,29 @@ export async function appServerOptions(
       else items.push({ type: "localImage", path: path.resolve(item.path) });
     }
   }
-  const text = parts.join("\n\n");
+  // Match Node's UTF-8 encoding of prompt text on exec's stdin.
+  const text = toUSVString(parts.join("\n\n"));
   if (!text.trim()) throw new Error("No prompt provided via stdin.");
   items.push({ type: "text", text, text_elements: [] });
 
   const directories = thread.additionalDirectories?.map((dir) => path.resolve(cwd, dir));
   // turn/start replaces the saved roots. Build its parameters only after start or resume
   // has reported which roots to preserve.
-  function turnParams(roots: string[] = [cwd]): TurnParams {
+  function turnParams(roots: string[] = [cwd], sandbox?: SandboxPolicy): TurnParams {
+    // A saved full-access policy can override the workspace network setting.
+    // Check the effective policy before sending the prompt or running tools.
+    if (networkAccessEnabled === false) {
+      const restricted =
+        sandbox?.type === "externalSandbox"
+          ? sandbox.networkAccess === "restricted"
+          : (sandbox?.type === "readOnly" || sandbox?.type === "workspaceWrite") &&
+            sandbox.networkAccess === false;
+      if (!restricted) {
+        throw new Error(
+          'Cannot disable network access in the selected sandbox. Set sandboxMode to "read-only" or "workspace-write".',
+        );
+      }
+    }
     return {
       input: items,
       effort: thread.modelReasoningEffort,
@@ -93,7 +104,7 @@ export async function appServerOptions(
         : undefined,
     };
   }
-  return { cwd, config, threadParams, turnParams };
+  return { cwd, config, startParams, resumeParams, turnParams };
 }
 
 // Mirror codex_git_utils::get_git_repo_root, including worktrees with a .git file.
@@ -120,9 +131,9 @@ async function checkGitRepo(cwd: string) {
 
 // thread/resume restores saved settings ahead of CLI config. Promote only explicit launch
 // overrides, using the server's TOML parsing and precedence for raw and structured values.
-export function resumeOverrides(
+export async function resumeOverrides(
   { config, layers }: ConfigReadResponse,
-  cwd: string,
+  resumeDirectory: () => Promise<string>,
   sandboxMode?: ThreadOptions["sandboxMode"],
 ) {
   const params: Omit<ThreadResumeParams, "threadId"> & { runtimeWorkspaceRoots?: string[] } = {};
@@ -142,24 +153,27 @@ export function resumeOverrides(
   ] as const) {
     if (key in flags) (params.config ??= {})[key] = config[key];
   }
-  // Supplying workspace settings to thread/resume selects a new permission profile.
-  // Only do this for an explicit mode. The user's default can allow writes
-  // even when the saved thread is read-only.
   const workspace = flags.sandbox_workspace_write;
   if (
-    (sandboxMode ?? params.sandbox) === "workspace-write" &&
     workspace &&
     typeof workspace === "object" &&
     !Array.isArray(workspace) &&
     config.sandbox_workspace_write
   ) {
-    for (const [key, value] of Object.entries(config.sandbox_workspace_write)) {
-      if (key in workspace) (params.config ??= {})[`sandbox_workspace_write.${key}`] = value;
-    }
-    // An explicit list, including [], replaces previously writable roots.
+    // Roots replace the complete list, including the thread's working directory.
+    // Read the saved directory only when replacing roots without a new directory.
     if ("writable_roots" in workspace) {
-      params.cwd = cwd;
-      params.runtimeWorkspaceRoots = [cwd, ...config.sandbox_workspace_write.writable_roots];
+      params.runtimeWorkspaceRoots = [
+        await resumeDirectory(),
+        ...config.sandbox_workspace_write.writable_roots,
+      ];
+    }
+    // Passing workspace settings in resume.config can replace a saved read-only
+    // policy with the user's writable default. Require an explicit mode for that.
+    if ((sandboxMode ?? params.sandbox) === "workspace-write") {
+      for (const [key, value] of Object.entries(config.sandbox_workspace_write)) {
+        if (key in workspace) (params.config ??= {})[`sandbox_workspace_write.${key}`] = value;
+      }
     }
   }
   return params;

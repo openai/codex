@@ -9,7 +9,7 @@ import {
   SseResponseBody,
   startResponsesTestProxy,
 } from "./responsesProxy";
-import { createMockClient } from "./testCodex";
+import { createMockClient, isBubblewrapWarning } from "./testCodex";
 
 function* infiniteShellCall(): Generator<SseResponseBody> {
   while (true) {
@@ -148,7 +148,11 @@ describe("AbortSignal support", () => {
     const { client, cleanup } = createMockClient(url);
 
     try {
-      const thread = client.startThread();
+      // Keep project-local configuration warnings out of the expected event stream.
+      const thread = client.startThread({
+        workingDirectory: process.env.CODEX_HOME!,
+        skipGitRepoCheck: true,
+      });
 
       const controller = new AbortController();
 
@@ -156,7 +160,7 @@ describe("AbortSignal support", () => {
       const result = await thread.run("Hello, world!", { signal: controller.signal });
 
       expect(result.finalResponse).toBe("Hi!");
-      expect(result.items).toHaveLength(1);
+      expect(result.items.filter((item) => !isBubblewrapWarning(item))).toHaveLength(1);
     } finally {
       cleanup();
       await close();

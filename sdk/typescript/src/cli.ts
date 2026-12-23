@@ -7,8 +7,8 @@ import { appServerAuthArgs } from "./appServerAuth";
 import type { CodexConfigObject, CodexConfigValue, CodexOptions } from "./codexOptions";
 import { envKey } from "./env";
 
-export const INTERNAL_ORIGINATOR_ENV = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE";
-export const TYPESCRIPT_SDK_ORIGINATOR = "codex_sdk_ts";
+const INTERNAL_ORIGINATOR_ENV = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE";
+const TYPESCRIPT_SDK_ORIGINATOR = "codex_sdk_ts";
 const CODEX_NPM_NAME = "@openai/codex";
 
 const PLATFORM_PACKAGE_BY_TARGET: Record<string, string> = {
@@ -64,24 +64,31 @@ export class CodexCli {
     }
     env[envKey(env, INTERNAL_ORIGINATOR_ENV)] ||= TYPESCRIPT_SDK_ORIGINATOR;
     if (apiKey) env[envKey(env, "CODEX_API_KEY")] = apiKey;
+    let executable = this.executablePath;
     // Starting in a project must not redirect credentials or executable lookup into it.
     if (cwd !== process.cwd()) {
       for (const name of ["CODEX_HOME", "HOME", "USERPROFILE"]) {
         const key = envKey(env, name);
         const value = env[key];
-        if (value && !path.isAbsolute(value)) env[key] = path.resolve(value);
+        if (value) env[key] = resolveCallerPath(value);
       }
       const key = envKey(env, "PATH");
-      if (env[key] !== undefined) {
-        env[key] = env[key]
-          .split(path.delimiter)
-          .map((dir) => (path.isAbsolute(dir) ? dir : path.resolve(dir)))
+      const dirs = env[key] === undefined ? undefined : resolveSearchPath(env[key]);
+      if (dirs) {
+        env[key] = dirs
+          .map((dir) => (dir.includes(path.delimiter) ? `"${dir}"` : dir))
           .join(path.delimiter);
+      }
+      // On Windows libuv searches the child's cwd before PATH, even for absolute PATH entries.
+      if (process.platform === "win32" && !path.isAbsolute(executable)) {
+        // Node uses the host PATH for lookup if a custom environment omits it.
+        const search = dirs ?? resolveSearchPath(process.env[envKey(process.env, "PATH")] ?? "");
+        executable = resolveWindowsOverride(executable, search);
       }
     }
     if (this.pathDirs.length) prependPathDirs(env, this.pathDirs);
     return spawn(
-      this.executablePath,
+      executable,
       [
         "app-server",
         "--listen",
@@ -94,6 +101,49 @@ export class CodexCli {
   }
 }
 
+function resolveCallerPath(dir: string): string {
+  // Windows considers \home absolute, but its drive changes with the working directory.
+  return process.platform === "win32" || !path.isAbsolute(dir) ? path.resolve(dir) : dir;
+}
+
+function resolveSearchPath(searchPath: string): string[] {
+  if (process.platform !== "win32") return searchPath.split(path.delimiter).map(resolveCallerPath);
+
+  // Like libuv, skip separators inside quoted Windows paths. Strip the quotes
+  // before resolving a relative entry against the caller's directory.
+  const dirs: string[] = [];
+  let start = 0;
+  while (start < searchPath.length) {
+    const quote = searchPath[start];
+    const quoted = quote === '"' || quote === "'";
+    let end = start;
+    if (quoted) {
+      end = searchPath.indexOf(quote, start + 1);
+      if (end < 0) throw new Error("Unterminated quote in Windows PATH");
+    }
+    end = searchPath.indexOf(path.delimiter, end);
+    if (end < 0) end = searchPath.length;
+    const entry = searchPath.slice(start, end);
+    const dir = quoted && entry.endsWith(quote) ? entry.slice(1, -1) : entry;
+    if (dir) dirs.push(resolveCallerPath(dir));
+    start = end + 1;
+  }
+  return dirs;
+}
+
+function resolveWindowsOverride(name: string, dirs: string[]): string {
+  const names = [`${name}.com`, `${name}.exe`];
+  if (path.extname(name)) names.unshift(name);
+  for (const dir of dirs) {
+    for (const file of names) {
+      const candidate = path.resolve(dir, file);
+      if (isFile(candidate)) return candidate;
+    }
+  }
+  // Never let spawn repeat the search inside the project.
+  throw new Error(`Unable to locate ${name} on PATH. Set codexPathOverride to an absolute path.`);
+}
+
 // Match the error emitted by spawn when a turn is cancelled after launch.
 export function abortError(signal: AbortSignal): Error {
   return Object.assign(new Error("The operation was aborted", { cause: signal.reason }), {
@@ -102,7 +152,7 @@ export function abortError(signal: AbortSignal): Error {
   });
 }
 
-export function serializeConfigOverrides(configOverrides: CodexConfigObject): string[] {
+function serializeConfigOverrides(configOverrides: CodexConfigObject): string[] {
   const overrides: string[] = [];
   flattenConfigOverrides(configOverrides, "", overrides);
   return overrides;
@@ -148,7 +198,7 @@ function flattenConfigOverrides(
   }
 }
 
-export function toTomlValue(value: CodexConfigValue, path: string): string {
+function toTomlValue(value: CodexConfigValue, path: string): string {
   if (typeof value === "string") {
     return JSON.stringify(value);
   } else if (typeof value === "number") {
@@ -190,7 +240,7 @@ function isPlainObject(value: unknown): value is CodexConfigObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function findCodexPath(): CodexPathResolution {
+function findCodexPath(): CodexPathResolution {
   const { platform, arch } = process;
 
   let targetTriple = null;

@@ -1,5 +1,5 @@
 import { CodexOptions } from "./codexOptions";
-import { CodexExec } from "./exec";
+import { CodexCli } from "./cli";
 import { Thread } from "./thread";
 import { ThreadOptions } from "./threadOptions";
 
@@ -9,13 +9,10 @@ import { ThreadOptions } from "./threadOptions";
  * Use the `startThread()` method to start a new thread or `resumeThread()` to resume a previously started thread.
  */
 export class Codex {
-  private exec: CodexExec;
-  private options: CodexOptions;
+  private readonly cli: CodexCli;
 
   constructor(options: CodexOptions = {}) {
-    const { codexPathOverride, env, config, configOverrides } = options;
-    this.exec = new CodexExec(codexPathOverride, env, config, configOverrides);
-    this.options = options;
+    this.cli = new CodexCli(options);
   }
 
   /**
@@ -23,7 +20,7 @@ export class Codex {
    * @returns A new thread instance.
    */
   startThread(options: ThreadOptions = {}): Thread {
-    return new Thread(this.exec, this.options, options);
+    return new Thread(this.cli, options);
   }
 
   /**
@@ -34,6 +31,6 @@ export class Codex {
    * @returns A new thread instance.
    */
   resumeThread(id: string, options: ThreadOptions = {}): Thread {
-    return new Thread(this.exec, this.options, options, id);
+    return new Thread(this.cli, options, id);
   }
 }

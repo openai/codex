@@ -1,5 +1,4 @@
 import * as child_process from "node:child_process";
-import { once } from "node:events";
 
 jest.mock("node:child_process", () => {
   const actual = jest.requireActual<typeof import("node:child_process")>("node:child_process");
@@ -10,38 +9,44 @@ const actualChildProcess =
   jest.requireActual<typeof import("node:child_process")>("node:child_process");
 const spawnMock = child_process.spawn as jest.MockedFunction<typeof actualChildProcess.spawn>;
 
-export function codexExecSpy(): {
-  args: string[][];
-  envs: (Record<string, string> | undefined)[];
-  waitForExit: () => Promise<void>;
-  restore: () => void;
-} {
+/** Observe the real CLI process and its JSONL requests without simulating its responses. */
+export function appServerSpy() {
   const previousImplementation = spawnMock.getMockImplementation() ?? actualChildProcess.spawn;
   const children: child_process.ChildProcess[] = [];
   const args: string[][] = [];
-  const envs: (Record<string, string> | undefined)[] = [];
+  const cwd: (string | URL | undefined)[] = [];
+  const inputs: { read: () => string; restore: () => void }[] = [];
 
   spawnMock.mockImplementation(((...spawnArgs: Parameters<typeof child_process.spawn>) => {
     const commandArgs = spawnArgs[1];
     args.push(Array.isArray(commandArgs) ? [...commandArgs] : []);
     const options = spawnArgs[2] as child_process.SpawnOptions | undefined;
-    envs.push(options?.env as Record<string, string> | undefined);
+    cwd.push(options?.cwd);
     const child = previousImplementation(...spawnArgs);
     children.push(child);
+    if (child.stdin) {
+      const writes = jest.spyOn(child.stdin, "write");
+      inputs.push({
+        read: () => writes.mock.calls.map(([chunk]) => chunk).join(""),
+        restore: () => writes.mockRestore(),
+      });
+    }
     return child;
   }) as typeof actualChildProcess.spawn);
 
   return {
     args,
-    envs,
-    waitForExit: async () => {
-      for (const child of children) {
-        if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
-          await once(child, "exit");
-        }
-      }
+    cwd,
+    children,
+    params(method: "thread/start" | "thread/resume" | "turn/start") {
+      const requests = inputs.flatMap((input) => input.read().trim().split("\n"));
+      return requests
+        .map((line) => JSON.parse(line) as { method?: string; params: Record<string, unknown> })
+        .filter((request) => request.method === method)
+        .map((request) => request.params);
     },
-    restore: () => {
+    restore() {
+      for (const input of inputs) input.restore();
       spawnMock.mockClear();
       spawnMock.mockImplementation(previousImplementation);
     },

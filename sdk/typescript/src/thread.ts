@@ -1,10 +1,9 @@
-import { CodexOptions } from "./codexOptions";
-import { ThreadEvent, ThreadError, Usage } from "./events";
-import { CodexExec } from "./exec";
+import { runAppServerTurn } from "./appServer";
+import { ThreadEvent, Usage } from "./events";
+import type { CodexCli } from "./cli";
 import { ThreadItem } from "./items";
 import { ThreadOptions } from "./threadOptions";
 import { TurnOptions } from "./turnOptions";
-import { createOutputSchemaFile } from "./outputSchemaFile";
 
 /** Completed turn. */
 export type Turn = {
@@ -39,8 +38,7 @@ export type Input = string | UserInput[];
 
 /** Represent a thread of conversation with the agent. One thread can have multiple consecutive turns. */
 export class Thread {
-  private _exec: CodexExec;
-  private _options: CodexOptions;
+  private readonly _cli: CodexCli;
   private _id: string | null;
   private _threadOptions: ThreadOptions;
 
@@ -50,14 +48,8 @@ export class Thread {
   }
 
   /* @internal */
-  constructor(
-    exec: CodexExec,
-    options: CodexOptions,
-    threadOptions: ThreadOptions,
-    id: string | null = null,
-  ) {
-    this._exec = exec;
-    this._options = options;
+  constructor(cli: CodexCli, threadOptions: ThreadOptions, id: string | null = null) {
+    this._cli = cli;
     this._id = id;
     this._threadOptions = threadOptions;
   }
@@ -71,47 +63,10 @@ export class Thread {
     input: Input,
     turnOptions: TurnOptions = {},
   ): AsyncGenerator<ThreadEvent> {
-    const { schemaPath, cleanup } = await createOutputSchemaFile(turnOptions.outputSchema);
-    const options = this._threadOptions;
-    const { prompt, images } = normalizeInput(input);
-    const generator = this._exec.run({
-      input: prompt,
-      baseUrl: this._options.baseUrl,
-      apiKey: this._options.apiKey,
-      threadId: this._id,
-      images,
-      model: options?.model,
-      threadSource: options?.threadSource,
-      sandboxMode: options?.sandboxMode,
-      workingDirectory: options?.workingDirectory,
-      skipGitRepoCheck: options?.skipGitRepoCheck,
-      outputSchemaFile: schemaPath,
-      cyberAccessProgram: turnOptions.cyberAccessProgram,
-      modelReasoningEffort: options?.modelReasoningEffort,
-      signal: turnOptions.signal,
-      networkAccessEnabled: options?.networkAccessEnabled,
-      webSearchMode: options?.webSearchMode,
-      webSearchEnabled: options?.webSearchEnabled,
-      approvalPolicy: options?.approvalPolicy,
-      additionalDirectories: options?.additionalDirectories,
-    });
-    try {
-      for await (const item of generator) {
-        let parsed: ThreadEvent;
-        try {
-          parsed = JSON.parse(item) as ThreadEvent;
-        } catch (error) {
-          throw new Error(`Failed to parse item: ${item}`, { cause: error });
-        }
-        if (parsed.type === "thread.started") {
-          this._id = parsed.thread_id;
-        } else if (parsed.type === "turn.completed") {
-          parsed.usage.cache_write_input_tokens ??= 0;
-        }
-        yield parsed;
-      }
-    } finally {
-      await cleanup();
+    const events = runAppServerTurn(this._cli, this._id, this._threadOptions, input, turnOptions);
+    for await (const event of events) {
+      if (event.type === "thread.started") this._id = event.thread_id;
+      yield event;
     }
   }
 
@@ -121,7 +76,6 @@ export class Thread {
     const items: ThreadItem[] = [];
     let finalResponse: string = "";
     let usage: Usage | null = null;
-    let turnFailure: ThreadError | null = null;
     for await (const event of generator) {
       if (event.type === "turn.started") {
         finalResponse = "";
@@ -140,30 +94,8 @@ export class Thread {
           usage.output_tokens += event.usage.output_tokens;
           usage.reasoning_output_tokens += event.usage.reasoning_output_tokens;
         }
-      } else if (event.type === "turn.failed") {
-        turnFailure = event.error;
-        break;
       }
-    }
-    if (turnFailure) {
-      throw new Error(turnFailure.message);
     }
     return { items, finalResponse, usage };
   }
-}
-
-function normalizeInput(input: Input): { prompt: string; images: string[] } {
-  if (typeof input === "string") {
-    return { prompt: input, images: [] };
-  }
-  const promptParts: string[] = [];
-  const images: string[] = [];
-  for (const item of input) {
-    if (item.type === "text") {
-      promptParts.push(item.text);
-    } else if (item.type === "local_image") {
-      images.push(item.path);
-    }
-  }
-  return { prompt: promptParts.join("\n\n"), images };
 }

@@ -120,7 +120,7 @@ describe("CodexCli", () => {
     ]);
     expect(options).toMatchObject({ cwd: "/work" });
     expect(options?.env).toEqual({
-      CODEX_HOME: "/tmp/codex-home",
+      CODEX_HOME: path.resolve("/tmp/codex-home"),
       CUSTOM_ENV: "custom",
       CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "codex_sdk_ts",
       CODEX_API_KEY: "test-key",
@@ -130,12 +130,89 @@ describe("CodexCli", () => {
   it("keeps relative credentials and executable paths anchored to the caller", () => {
     spawnMock.mockClear();
     const env = { CODEX_HOME: "./.runtime", PATH: `./bin${path.delimiter}.` };
-    new CodexCli({ codexPathOverride: "codex", env }).startAppServer(path.resolve("project"), {});
+    new CodexCli({ codexPathOverride: "./bin/codex", env }).startAppServer(
+      path.resolve("project"),
+      {},
+    );
     expect(spawnMock.mock.calls[0]?.[2]?.env).toMatchObject({
       CODEX_HOME: path.resolve(".runtime"),
       PATH: [path.resolve("bin"), process.cwd()].join(path.delimiter),
     });
     expect(env.CODEX_HOME).toBe("./.runtime");
+  });
+
+  it("keeps rooted Windows paths on the caller's drive when the project is on another", () => {
+    spawnMock.mockClear();
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const { resolve, isAbsolute } = path.win32;
+    const absolute = jest.spyOn(path, "isAbsolute").mockImplementation(isAbsolute);
+    const caller = jest
+      .spyOn(path, "resolve")
+      .mockImplementation((...parts) => resolve("C:\\caller", ...parts));
+    const delimiter = jest.replaceProperty(path, "delimiter", ";");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const env = { CODEX_HOME: "/account", HOME: "/home", USERPROFILE: "\\user", Path: "/bin" };
+      new CodexCli({ codexPathOverride: "./codex.exe", env }).startAppServer("D:\\project", {});
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      delimiter.restore();
+      caller.mockRestore();
+      absolute.mockRestore();
+    }
+    expect(spawnMock.mock.calls[0]?.[2]?.env).toMatchObject({
+      CODEX_HOME: "C:\\account",
+      HOME: "C:\\home",
+      USERPROFILE: "C:\\user",
+      Path: "C:\\bin",
+    });
+  });
+
+  it.each([
+    ['"', "Program Files"],
+    ["'", "Program Files"],
+    ['"', "Tools" + path.delimiter + "SDK"],
+    ["", "Team's tools'"],
+  ])("selects the first Windows PATH entry with quotes %s and name %s", (quote, name) => {
+    spawnMock.mockClear();
+    const home = process.env.CODEX_HOME!;
+    const project = path.join(home, "project");
+    const trusted = path.join(home, name);
+    const later = path.join(home, "later");
+    mkdirSync(project);
+    mkdirSync(trusted, { recursive: true });
+    mkdirSync(later);
+    writeFileSync(path.join(project, "codex.exe"), "decoy");
+    writeFileSync(path.join(trusted, "codex.exe"), "trusted");
+    writeFileSync(path.join(later, "codex.exe"), "later");
+    const searchPath = quote + trusted + quote + path.delimiter + later;
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const host = jest.replaceProperty(process, "env", { Path: searchPath, HOST_ONLY: "private" });
+    Object.defineProperty(process, "platform", { value: "win32" });
+    try {
+      const cli = new CodexCli({ codexPathOverride: "codex", env: { Path: searchPath } });
+      cli.startAppServer(project, {});
+      expect(spawnMock.mock.calls[0]?.[0]).toBe(path.join(trusted, "codex.exe"));
+      expect(spawnMock.mock.calls[0]?.[2]?.cwd).toBe(project);
+
+      const isolated = new CodexCli({ codexPathOverride: "codex", env: { CODEX_HOME: home } });
+      isolated.startAppServer(project, {});
+      expect(spawnMock.mock.calls[1]?.[0]).toBe(path.join(trusted, "codex.exe"));
+      expect(spawnMock.mock.calls[1]?.[2]?.env).toEqual({
+        CODEX_HOME: home,
+        CODEX_INTERNAL_ORIGINATOR_OVERRIDE: "codex_sdk_ts",
+      });
+
+      const missing = new CodexCli({
+        codexPathOverride: "codex",
+        env: { PATH: path.join(home, "missing") },
+      });
+      expect(() => missing.startAppServer(project, {})).toThrow(/codex/);
+      expect(spawnMock).toHaveBeenCalledTimes(2);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      host.restore();
+    }
   });
 
   it.each(["linux", "win32"])("resolves environment names as Node does on %s", (platform) => {

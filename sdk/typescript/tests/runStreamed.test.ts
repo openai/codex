@@ -9,7 +9,7 @@ import {
   sse,
   startResponsesTestProxy,
 } from "./responsesProxy";
-import { createMockClient } from "./testCodex";
+import { createMockClient, isBubblewrapWarning } from "./testCodex";
 
 describe("Codex", () => {
   it("returns thread events", async () => {
@@ -20,7 +20,11 @@ describe("Codex", () => {
     const { client, cleanup } = createMockClient(url);
 
     try {
-      const thread = client.startThread();
+      // Keep project-local configuration warnings out of the expected event stream.
+      const thread = client.startThread({
+        workingDirectory: process.env.CODEX_HOME!,
+        skipGitRepoCheck: true,
+      });
       const result = await thread.runStreamed("Hello, world!");
 
       const events: ThreadEvent[] = [];
@@ -28,18 +32,22 @@ describe("Codex", () => {
         events.push(event);
       }
 
+      const startup = events[1];
+      const warning = startup?.type === "item.completed" && isBubblewrapWarning(startup.item);
+      if (warning) expect(startup.item.id).toBe("item_0");
       expect(events).toEqual([
         {
           type: "thread.started",
           thread_id: expect.any(String),
         },
+        ...(warning ? [startup] : []),
         {
           type: "turn.started",
         },
         {
           type: "item.completed",
           item: {
-            id: "item_0",
+            id: warning ? "item_1" : "item_0",
             type: "agent_message",
             text: "Hi!",
           },

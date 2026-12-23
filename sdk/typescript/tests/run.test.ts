@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { codexExecSpy } from "./codexExecSpy";
+import { appServerSpy } from "./appServerSpy";
 import { describe, expect, it } from "@jest/globals";
 
 import {
@@ -14,9 +14,30 @@ import {
   startResponsesTestProxy,
   SseResponseBody,
 } from "./responsesProxy";
-import { createMockClient, createTestClient } from "./testCodex";
+import { createMockClient, createTestClient, isBubblewrapWarning } from "./testCodex";
 
 describe("Codex", () => {
+  it("refuses to start a turn when custom command rules failed to load", async () => {
+    const rules = path.join(process.env.CODEX_HOME!, "rules");
+    fs.mkdirSync(rules);
+    fs.writeFileSync(path.join(rules, "broken.rules"), "prefix_rule(\n");
+    const { url, close, requests } = await startResponsesTestProxy({
+      statusCode: 200,
+      responseBodies: [sse(responseStarted(), assistantMessage("Hi!"), responseCompleted())],
+    });
+    const { client, cleanup } = createMockClient(url);
+    const spy = appServerSpy();
+    try {
+      await expect(client.startThread().run("Hello")).rejects.toThrow("Error loading rules");
+      expect(spy.params("turn/start")).toHaveLength(0);
+      expect(requests).toHaveLength(0);
+    } finally {
+      spy.restore();
+      cleanup();
+      await close();
+    }
+  });
+
   it("returns thread events", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
@@ -25,7 +46,11 @@ describe("Codex", () => {
     const { client, cleanup } = createMockClient(url);
 
     try {
-      const thread = client.startThread();
+      // Keep project-local configuration warnings out of the expected event stream.
+      const thread = client.startThread({
+        workingDirectory: process.env.CODEX_HOME!,
+        skipGitRepoCheck: true,
+      });
       const result = await thread.run("Hello, world!");
 
       const expectedItems = [
@@ -35,7 +60,7 @@ describe("Codex", () => {
           text: "Hi!",
         },
       ];
-      expect(result.items).toEqual(expectedItems);
+      expect(result.items.filter((item) => !isBubblewrapWarning(item))).toEqual(expectedItems);
       expect(result.usage).toEqual({
         cache_write_input_tokens: 0,
         cached_input_tokens: 12,
@@ -62,16 +87,37 @@ describe("Codex", () => {
         sse(
           responseStarted("response_2"),
           assistantMessage("Second response", "item_2"),
-          responseCompleted("response_2"),
+          responseCompleted("response_2", {
+            input_tokens: 57,
+            input_tokens_details: { cached_tokens: 15 },
+            output_tokens: 11,
+            output_tokens_details: { reasoning_tokens: 3 },
+            total_tokens: 68,
+          }),
         ),
       ],
     });
     const { client, cleanup } = createMockClient(url);
 
     try {
-      const thread = client.startThread();
+      // Keep project-local configuration warnings out of the expected event stream.
+      const thread = client.startThread({
+        workingDirectory: process.env.CODEX_HOME!,
+        skipGitRepoCheck: true,
+      });
       await thread.run("first input");
-      await thread.run("second input");
+      const second = await thread.run("second input");
+      // Like codex exec, resume reports cumulative usage but only returns new items.
+      expect(second.usage).toEqual({
+        cache_write_input_tokens: 0,
+        cached_input_tokens: 27,
+        input_tokens: 99,
+        output_tokens: 16,
+        reasoning_output_tokens: 3,
+      });
+      expect(second.items.filter((item) => !isBubblewrapWarning(item))).toEqual([
+        { type: "agent_message", id: expect.any(String), text: "Second response" },
+      ]);
 
       // Check second request continues the same thread
       expect(requests.length).toBeGreaterThanOrEqual(2);
@@ -112,7 +158,7 @@ describe("Codex", () => {
     const { client, cleanup } = createMockClient(url);
 
     try {
-      const thread = client.startThread();
+      const thread = client.startThread({ modelReasoningEffort: "high" });
       await thread.run("first input");
       await thread.run("second input");
 
@@ -122,6 +168,7 @@ describe("Codex", () => {
       expect(secondRequest).toBeDefined();
       const payload = secondRequest!.json;
 
+      expect(payload).toMatchObject({ reasoning: { effort: "high" } });
       expect(payload.input.at(-1)!.content![0]!.text).toBe("second input");
       const assistantEntry = payload.input.find(
         (entry: { role: string }) => entry.role === "assistant",
@@ -132,6 +179,59 @@ describe("Codex", () => {
       )?.text;
       expect(assistantText).toBe("First response");
     } finally {
+      cleanup();
+      await close();
+    }
+  });
+
+  it("resumes the exact thread title in the same directory and starts fresh on a miss", async () => {
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: ["first", "partial", "exact", "elsewhere"].map((id) =>
+        sse(responseStarted(id), assistantMessage(id), responseCompleted(id)),
+      ),
+    });
+    const { client, cleanup } = createMockClient(url);
+    try {
+      const title = "--last sample";
+      const original = client.startThread();
+      await original.run(title);
+      const partial = client.resumeThread("--last");
+      await partial.run("another prompt");
+      expect(partial.id).not.toBe(original.id);
+      const resumed = client.resumeThread(title);
+      await resumed.run("continue");
+      expect(resumed.id).toBe(original.id);
+      expect(requests[2]!.json.input).toContainEqual(
+        expect.objectContaining({
+          role: "assistant",
+          content: [expect.objectContaining({ text: "first" })],
+        }),
+      );
+      const elsewhere = client.resumeThread(title, {
+        workingDirectory: process.env.CODEX_HOME!,
+        skipGitRepoCheck: true,
+      });
+      await elsewhere.run("new conversation");
+      expect(elsewhere.id).not.toBe(original.id);
+    } finally {
+      cleanup();
+      await close();
+    }
+  }, 20000);
+
+  it("never substitutes a new conversation for a missing thread ID", async () => {
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: [sse(responseStarted(), assistantMessage("unexpected"), responseCompleted())],
+    });
+    const { client, cleanup } = createMockClient(url);
+    const spy = appServerSpy();
+    try {
+      const missing = client.resumeThread("01000000-0000-7000-8000-000000000000");
+      await expect(missing.run("continue")).rejects.toThrow("thread/resume");
+      expect(spy.params("thread/start")).toHaveLength(0);
+      expect(requests).toHaveLength(0);
+    } finally {
+      spy.restore();
       cleanup();
       await close();
     }
@@ -184,7 +284,7 @@ describe("Codex", () => {
     }
   });
 
-  it("passes turn options to exec", async () => {
+  it("passes turn options to App Server", async () => {
     const { url, close, requests } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -196,7 +296,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args, params, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
 
     try {
@@ -212,12 +312,11 @@ describe("Codex", () => {
       const json = payload!.json as { model?: string } | undefined;
 
       expect(json?.model).toBe("gpt-test-1");
-      expect(spawnArgs.length).toBeGreaterThan(0);
-      const commandArgs = spawnArgs[0];
-
-      expectPair(commandArgs, ["--sandbox", "workspace-write"]);
-      expectPair(commandArgs, ["--model", "gpt-test-1"]);
-      expectPair(commandArgs, ["--thread-source", "automated_review"]);
+      expect(args).toHaveLength(1);
+      expect(args[0]?.slice(0, 3)).toEqual(["app-server", "--listen", "stdio://"]);
+      expect(params("thread/start")).toMatchObject([
+        { sandbox: "workspace-write", model: json?.model, threadSource: "automated_review" },
+      ]);
       const metadata = JSON.parse(payload!.headers["x-codex-turn-metadata"] as string) as {
         thread_source?: string;
       };
@@ -238,7 +337,7 @@ describe("Codex", () => {
         sse(responseCompleted("response_4")),
       ],
     });
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { params, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
 
     try {
@@ -256,14 +355,17 @@ describe("Codex", () => {
       await thread.run("select standard", { cyberAccessProgram: "standard" });
       await thread.run("use automatic selection");
 
-      expect(spawnArgs).toHaveLength(4);
-      expectPair(spawnArgs[0], ["--cyber-access-program", "daybreak_blue"]);
-      expectPair(spawnArgs[1], ["--cyber-access-program", "daybreak_red"]);
-      expectPair(spawnArgs[2], ["--cyber-access-program", "standard"]);
-      expect(spawnArgs[3]).not.toContain("--cyber-access-program");
-      for (const args of spawnArgs.slice(1)) {
-        expect(args.slice(-3)).toEqual(["resume", "--", threadId]);
-      }
+      const turns = params("turn/start");
+      expect(turns.map((turn) => turn.cyberAccessProgram)).toEqual([
+        "daybreakBlue",
+        "daybreakRed",
+        "standard",
+        undefined,
+      ]);
+      expect(turns.map((turn) => turn.threadId)).toEqual(Array(4).fill(threadId));
+      expect(params("thread/resume").map((resume) => resume.threadId)).toEqual(
+        Array(3).fill(threadId),
+      );
     } finally {
       cleanup();
       restore();
@@ -298,7 +400,7 @@ describe("Codex", () => {
     }
   });
 
-  it("passes networkAccessEnabled to exec", async () => {
+  it("passes networkAccessEnabled to App Server", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -310,7 +412,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args: spawnArgs, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
 
     try {
@@ -329,7 +431,7 @@ describe("Codex", () => {
     }
   });
 
-  it("passes webSearchEnabled to exec", async () => {
+  it("passes webSearchEnabled to App Server", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -341,7 +443,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args: spawnArgs, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
 
     try {
@@ -360,7 +462,7 @@ describe("Codex", () => {
     }
   });
 
-  it.each(["cached", "indexed"] as const)("passes %s webSearchMode to exec", async (mode) => {
+  it.each(["cached", "indexed"] as const)("passes %s webSearchMode to App Server", async (mode) => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -372,7 +474,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args: spawnArgs, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
 
     try {
@@ -391,7 +493,7 @@ describe("Codex", () => {
     }
   });
 
-  it("passes webSearchEnabled false to exec", async () => {
+  it("passes webSearchEnabled false to App Server", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -403,7 +505,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args: spawnArgs, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
 
     try {
@@ -422,7 +524,7 @@ describe("Codex", () => {
     }
   });
 
-  it("passes approvalPolicy to exec", async () => {
+  it("passes approvalPolicy to App Server", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -434,7 +536,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args: spawnArgs, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
 
     try {
@@ -465,7 +567,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args: spawnArgs, restore } = appServerSpy();
     const { client, cleanup } = createTestClient({
       baseUrl: url,
       apiKey: "test",
@@ -506,7 +608,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args: spawnArgs, restore } = appServerSpy();
     const { client, cleanup } = createTestClient({
       baseUrl: url,
       apiKey: "test",
@@ -546,7 +648,7 @@ describe("Codex", () => {
     // TODO(anp): Add the sandbox helper to the SDK workflow so this can use a deny-read override.
     const writablePath = path.join(os.tmpdir(), "codex-sdk-config.env");
     const permissionOverride = `permissions.sdk_test.filesystem={":root"="read",${JSON.stringify(writablePath)}="write"}`;
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { args: spawnArgs, restore } = appServerSpy();
     const { client, cleanup } = createTestClient({
       baseUrl: url,
       apiKey: "test",
@@ -573,7 +675,7 @@ describe("Codex", () => {
     }
   });
 
-  it("passes additionalDirectories as repeated flags", async () => {
+  it("adds additionalDirectories to the thread workspace roots", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -585,7 +687,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { params, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
 
     try {
@@ -594,20 +696,15 @@ describe("Codex", () => {
       });
       await thread.run("test additional dirs");
 
-      const commandArgs = spawnArgs[0];
-      expect(commandArgs).toBeDefined();
-      if (!commandArgs) {
-        throw new Error("Command args missing");
-      }
-
-      // Find the --add-dir flags
-      const addDirArgs: string[] = [];
-      for (let i = 0; i < commandArgs.length; i += 1) {
-        if (commandArgs[i] === "--add-dir") {
-          addDirArgs.push(commandArgs[i + 1] ?? "");
-        }
-      }
-      expect(addDirArgs).toEqual(["../backend", "/tmp/shared"]);
+      expect(params("turn/start")).toMatchObject([
+        {
+          runtimeWorkspaceRoots: [
+            process.cwd(),
+            path.resolve("../backend"),
+            path.resolve("/tmp/shared"),
+          ],
+        },
+      ]);
     } finally {
       cleanup();
       restore();
@@ -615,7 +712,7 @@ describe("Codex", () => {
     }
   });
 
-  it("writes output schema to a temporary file and forwards it", async () => {
+  it("sends the output schema directly with the turn", async () => {
     const { url, close, requests } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -627,7 +724,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { params, restore } = appServerSpy();
 
     const schema = {
       type: "object",
@@ -656,22 +753,38 @@ describe("Codex", () => {
         schema,
       });
 
-      const commandArgs = spawnArgs[0];
-      expect(commandArgs).toBeDefined();
-      const schemaFlagIndex = commandArgs!.indexOf("--output-schema");
-      expect(schemaFlagIndex).toBeGreaterThan(-1);
-      const schemaPath = commandArgs![schemaFlagIndex + 1];
-      expect(typeof schemaPath).toBe("string");
-      if (typeof schemaPath !== "string") {
-        throw new Error("--output-schema flag missing path argument");
-      }
-      expect(fs.existsSync(schemaPath)).toBe(false);
+      expect(params("turn/start")[0]?.outputSchema).toEqual(schema);
     } finally {
       cleanup();
       restore();
       await close();
     }
   });
+  it.each([
+    { kind: "string", input: "😀 and " + "😀".slice(0, 1), expected: "😀 and \uFFFD" },
+    {
+      kind: "structured",
+      input: [
+        { type: "text" as const, text: "😀".slice(1) },
+        { type: "text" as const, text: "😀" },
+      ],
+      expected: "\uFFFD\n\n😀",
+    },
+  ])("replaces only unpaired surrogates in a $kind prompt", async ({ input, expected }) => {
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: [sse(responseStarted(), assistantMessage("ok"), responseCompleted())],
+    });
+    const { client, cleanup } = createMockClient(url);
+    try {
+      const result = await client.startThread().run(input);
+      expect(result.finalResponse).toBe("ok");
+      expect(requests[0]?.json.input.at(-1)?.content?.[0]?.text).toBe(expected);
+    } finally {
+      cleanup();
+      await close();
+    }
+  });
+
   it("combines structured text input segments", async () => {
     const { url, close, requests } = await startResponsesTestProxy({
       statusCode: 200,
@@ -701,7 +814,7 @@ describe("Codex", () => {
       await close();
     }
   });
-  it("forwards images to exec", async () => {
+  it("forwards images to App Server", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -713,7 +826,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { params, restore } = appServerSpy();
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-images-"));
     const imagesDirectoryEntries: [string, string] = [
       path.join(tempDir, "first.png"),
@@ -732,15 +845,11 @@ describe("Codex", () => {
         { type: "local_image", path: imagesDirectoryEntries[1] },
       ]);
 
-      const commandArgs = spawnArgs[0];
-      expect(commandArgs).toBeDefined();
-      const forwardedImages: string[] = [];
-      for (let i = 0; i < commandArgs!.length; i += 1) {
-        if (commandArgs![i] === "--image") {
-          forwardedImages.push(commandArgs![i + 1] ?? "");
-        }
-      }
-      expect(forwardedImages).toEqual(imagesDirectoryEntries);
+      expect(params("turn/start")[0]?.input).toMatchObject([
+        { type: "localImage", path: imagesDirectoryEntries[0] },
+        { type: "localImage", path: imagesDirectoryEntries[1] },
+        { type: "text", text: "describe the images" },
+      ]);
     } finally {
       cleanup();
       fs.rmSync(tempDir, { recursive: true, force: true });
@@ -760,7 +869,7 @@ describe("Codex", () => {
       ],
     });
 
-    const { args: spawnArgs, restore } = codexExecSpy();
+    const { cwd, restore } = appServerSpy();
     const workingDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "codex-working-dir-"));
     const { client, cleanup } = createTestClient({
       baseUrl: url,
@@ -774,8 +883,7 @@ describe("Codex", () => {
       });
       await thread.run("use custom working directory");
 
-      const commandArgs = spawnArgs[0];
-      expectPair(commandArgs, ["--cd", workingDirectory]);
+      expect(cwd).toEqual([fs.realpathSync(workingDirectory)]);
     } finally {
       cleanup();
       fs.rmSync(workingDirectory, { recursive: true, force: true });
@@ -838,7 +946,7 @@ describe("Codex", () => {
       await close();
     }
   });
-  it("throws ThreadRunError on turn failures", async () => {
+  it("waits for App Server to exit before reporting a failed turn", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: (function* (): Generator<SseResponseBody> {
@@ -849,18 +957,17 @@ describe("Codex", () => {
       })(),
     });
     const { client, cleanup } = createMockClient(url);
-    const { restore, waitForExit } = codexExecSpy();
+    const { children, restore } = appServerSpy();
 
     try {
       const thread = client.startThread();
       await expect(thread.run("fail")).rejects.toThrow("stream disconnected before completion:");
+      expect(children).toHaveLength(1);
+      expect(children[0]!.exitCode ?? children[0]!.signalCode).not.toBeNull();
     } finally {
       restore();
       cleanup();
       await close();
-      // run() stops reading at turn.failed. Let the CLI release its writer lock
-      // before afterEach removes the temporary CODEX_HOME.
-      await waitForExit();
     }
   }, 10000); // TODO(pakrym): remove timeout
 });
