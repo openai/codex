@@ -226,9 +226,26 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// Retire all account state before updating editors. Late replies can no longer match.
+    pub(super) fn cloud_connection_lost(&mut self, owner: BackendId) {
+        self.retire_cloud_state(owner, |backend| backend == owner);
+    }
+
     pub(super) fn cloud_account_access_lost(&mut self, owner: BackendId) {
         // Local and Cloud sessions share the saved login. Either can report a change.
+        self.retire_cloud_state(owner, |_| true);
+    }
+
+    /// Retire affected previews before updating editors so late reads no longer match.
+    fn retire_cloud_state(&mut self, owner: BackendId, retire_files: impl Fn(BackendId) -> bool) {
+        for pane in self.threads.sidebars.values_mut() {
+            for doc in pane
+                .documents
+                .values_mut()
+                .filter(|doc| doc.is_cloud_file() && retire_files(doc.backend))
+            {
+                doc.connection_replaced();
+            }
+        }
         if self.backend_registry.connected_cloud_owner().is_some() {
             self.backend_registry.cloud_task_epoch = Default::default();
             for (_, view) in self

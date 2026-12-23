@@ -26,6 +26,7 @@ use crate::external_agent_config_migration::flow::ExternalAgentConfigMigrationFl
 use crate::pager_overlay::TranscriptHistoryState;
 use crate::session_resume::cwds_differ;
 use codex_app_server_client::AppServerEvent;
+use codex_app_server_client::CloudRecoverySignInChanged;
 use codex_app_server_protocol::ThreadGoalStatus;
 use codex_app_server_protocol::ThreadStatus;
 #[cfg(target_os = "windows")]
@@ -2082,8 +2083,15 @@ impl App {
                 {
                     let snapshot = model_load && doc.model_loading() && app_server.backend_id() == backend_id;
                     if snapshot || doc.watch.as_ref().is_some_and(|watch| watch.request == request) {
-                        doc.path_actions.set_local_file(local_file.map(|file| file.for_preview(&result)));
-                        doc.loaded(result);
+                        if doc.is_cloud_file()
+                            && let Err(error) = &result
+                            && error.is::<CloudRecoverySignInChanged>()
+                        {
+                            self.cloud_account_access_lost(backend_id);
+                        } else {
+                            doc.path_actions.set_local_file(local_file.map(|file| file.for_preview(&result)));
+                            doc.loaded(result);
+                        }
                         tui.frame_requester().schedule_frame();
                     }
                 }

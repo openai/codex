@@ -2271,8 +2271,10 @@ async fn run_ratatui_app(
     let local_settings = local_settings.for_tui(&tui);
     crate::markdown_render::preferences::init(local_settings.tui.rendering);
     crate::markdown_render::preferences::set_document_links(
-        local_settings.workspace_enabled(&config)
-            && app_server_target.thread_params_mode() != ThreadParamsMode::Cloud,
+        crate::markdown_render::preferences::DocumentLinks::for_session(
+            app_server_target.thread_params_mode(),
+            local_settings.workspace_enabled(&config),
+        ),
     );
     // Configure syntax highlighting theme from the final config — onboarding
     // and resume/fork can both reload config with a different tui_theme, so

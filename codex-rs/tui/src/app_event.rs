@@ -596,7 +596,7 @@ pub(crate) enum AppEvent {
         focused_thread: ThreadId,
         request: uuid::Uuid,
         original_path: codex_app_server_client::AppServerPath,
-        path: std::result::Result<codex_utils_path_uri::PathUri, String>,
+        path: std::result::Result<crate::app_server_session::fs::ResolvedDocument, String>,
         target: crate::markdown_render::PreviewTarget,
     },
     SidebarDocumentLoaded {
@@ -1629,6 +1629,7 @@ pub(crate) enum AppEvent {
         phase: Option<codex_protocol::models::MessagePhase>,
         interrupted_item: Option<(String, String)>,
         completed_item_id: Option<String>,
+        file_environment: Option<crate::terminal_hyperlinks::FileEnvironment>,
         source: String,
         copy_source: Option<String>,
         cwd: PathBuf,

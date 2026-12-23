@@ -2,6 +2,7 @@ use super::*;
 use crate::clipboard_copy::CopyFormat;
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::HistoryCell;
+use crate::markdown_render::preferences;
 use pretty_assertions::assert_eq;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -892,7 +893,7 @@ fn selected_list_and_code_containers_keep_their_structure() {
 
 #[test]
 fn file_ranges_keep_hidden_destinations_when_copying_markdown() {
-    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    preferences::set_document_links(preferences::DocumentLinks::Local);
     for dest in ["./src/search.ts#L42-L44", "./src/search.ts:42:5-44:10"] {
         let link = format!("[src/search.ts:42-44](<{dest}>)");
         for source in [&link, &format!("| Location |\n|---|\n| {link} |")] {

@@ -12,6 +12,8 @@ use codex_cloud_client::HistoryOrder;
 use codex_cloud_client::HistoryQuery;
 use codex_cloud_client::ListItemsRequest;
 use codex_cloud_client::ListTurnsRequest;
+use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 use color_eyre::eyre::Result;
 use color_eyre::eyre::ensure;
 
@@ -32,9 +34,35 @@ fn chronological_items(entries: Vec<HistoryItem>) -> Vec<ThreadItem> {
 async fn check_login(handle: &CloudRequestHandle) -> Result<()> {
     ensure!(
         handle.preview_login_is_current().await,
-        "The Cloud account changed while reading history."
+        super::CloudRecoverySignInChanged
     );
     Ok(())
+}
+
+pub(crate) async fn read_file(
+    client: &Client,
+    handle: &CloudRequestHandle,
+    root: &RegisteredPath,
+    path: &PathUri,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    // Links inside a preview are relative to that document and must stay in its root.
+    path.check_file_link_target()?;
+    ensure!(
+        root.path.parent().is_some() && path != &root.path && path.starts_with(&root.path),
+        "File is outside this Cloud workspace."
+    );
+    check_login(handle).await?;
+    let result = client
+        .read_environment_file(
+            root.environment_id.as_str(),
+            root.path.to_url().as_str(),
+            path.to_url().as_str(),
+            max_bytes,
+        )
+        .await;
+    check_login(handle).await?;
+    result.map_err(Into::into)
 }
 
 pub(crate) async fn read_reference_turns(

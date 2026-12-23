@@ -53,6 +53,7 @@ fn sidebar_keeps_line_and_column_for_extensionless_source_links() {
         Some(FileLink {
             path: "./logs/14:54:42-debug".into(),
             location: Some(SourceLocation::single(/*line*/ 12, Some(3))),
+            environment: None,
         }),
     );
     for path in ["Makefile", "build/Makefile"] {
@@ -61,6 +62,7 @@ fn sidebar_keeps_line_and_column_for_extensionless_source_links() {
             Some(FileLink {
                 path: path.into(),
                 location: None,
+                environment: None,
             }),
         );
     }

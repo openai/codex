@@ -344,6 +344,7 @@ pub(crate) fn new_image_generation_call(
         link: preview.as_ref().and_then(reader_path).map(|path| FileLink {
             path,
             location: None,
+            environment: None,
         }),
         saved_path: preview.and_then(|uri| uri.to_abs_path().ok()),
     }

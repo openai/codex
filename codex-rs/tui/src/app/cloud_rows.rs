@@ -203,20 +203,22 @@ impl App {
     }
 
     pub(super) fn observe_cloud_row(&mut self, owner: BackendId, event: &AppServerEvent) {
-        // Invalidate the account even when no Command Center rows are being tracked.
+        // A transport interruption only affects its own previews. A login change is shared.
         let reset = match event {
-            AppServerEvent::Disconnected { .. } | AppServerEvent::Lagged { .. } => true,
+            AppServerEvent::Disconnected { .. } | AppServerEvent::Lagged { .. } => {
+                self.cloud_connection_lost(owner);
+                true
+            }
             AppServerEvent::ServerNotification(n)
-            | AppServerEvent::CloudInventoryChanged(Some(n)) => {
-                // Routing discovery finishes for the current owner. It doesn't revoke reads.
-                matches!(n.as_ref(), ServerNotification::AccountUpdated(update)
-                    if update.reason != Some(AccountUpdateReason::WorkspaceRoutingReady))
+            | AppServerEvent::CloudInventoryChanged(Some(n))
+                if matches!(n.as_ref(), ServerNotification::AccountUpdated(update)
+                    if update.reason != Some(AccountUpdateReason::WorkspaceRoutingReady)) =>
+            {
+                self.cloud_account_access_lost(owner);
+                true
             }
             _ => false,
         };
-        if reset {
-            self.cloud_account_access_lost(owner);
-        }
         let rows = &mut self.agents_overview.cloud_rows;
         if rows.owner != Some(owner) || rows.login_revoked.is_cancelled() {
             return;

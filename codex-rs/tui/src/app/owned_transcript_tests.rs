@@ -7,6 +7,7 @@ use crate::app_event::ConsolidationScrollbackReflow;
 use crate::chatwidget::tests::helpers::normalize_snapshot_paths;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::UserHistoryCell;
+use crate::markdown_render::preferences;
 use crate::session_state::ThreadSessionState;
 use crate::test_support::test_path_buf;
 use codex_app_server_protocol::AskForApproval;
@@ -2917,7 +2918,7 @@ async fn link_preview_tracks_repaint_without_mouse_motion() -> Result<()> {
     let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
     tui.set_owned_screen(/*owned*/ true)?;
     app.transcript_view.document_links = true;
-    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    preferences::set_document_links(preferences::DocumentLinks::Local);
     app.chat_widget.apply_external_edit("draft".into());
     app.chat_widget.set_status_line(Some("Ready".into()));
     let mut previews = Vec::new();

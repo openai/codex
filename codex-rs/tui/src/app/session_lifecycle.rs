@@ -833,7 +833,7 @@ impl App {
         self.finish_thread_selection(tui, previous_thread_id, thread_id, mode)
             .await;
         if previous_thread_id != Some(thread_id) {
-            self.refresh_visible_folder(app_server);
+            self.refresh_visible_snapshot(app_server);
         }
         Ok(())
     }

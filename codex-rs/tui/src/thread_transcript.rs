@@ -308,6 +308,7 @@ fn item_to_cells(
             text,
             questions,
             phase,
+            file_environment,
             ..
         } => {
             let parsed = parse_assistant_markdown(&text, cwd);
@@ -321,7 +322,7 @@ fn item_to_cells(
                         cwd,
                         inline_visualization_context,
                     )
-                    .with_completed_item(Some(id))
+                    .with_completed_item(Some(id), file_environment.map(|env| Arc::new(env.into())))
                     .with_phase(phase)
                     .with_questions(questions),
                 ));

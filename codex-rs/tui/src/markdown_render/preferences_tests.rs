@@ -1,10 +1,63 @@
+use super::DocumentLinks;
 use super::init;
+use super::with_document_links;
+use crate::markdown::render_markdown_agent_with_links_and_cwd as render_reply;
 use crate::markdown::render_streaming_markdown_agent_with_links_and_cwd;
+use crate::markdown_render::local_links::local_image_path;
 use crate::markdown_render::render_markdown_text;
+use crate::markdown_render::sidebar_file_link;
 use crate::terminal_hyperlinks::visible_lines;
 use codex_config::types::TuiRendering;
 use pretty_assertions::assert_eq;
 use ratatui::text::Text;
+
+#[test]
+fn sandbox_links_are_documents_only_in_the_cloud_reader() {
+    let source = "[Full review guide](sandbox:/workspace/stack/shortcut-review.md) · [Unsent review request](sandbox:/workspace/stack/review-request.txt)";
+    let render = || render_reply(source, /*width*/ None, /*cwd*/ None);
+    for mode in [DocumentLinks::Disabled, DocumentLinks::Local] {
+        let lines = with_document_links(mode, render);
+        assert!(lines.iter().all(|line| line.hyperlinks.is_empty()));
+        let text = Text::from(visible_lines(lines)).to_string();
+        assert!(text.contains("sandbox:/workspace/"));
+    }
+    with_document_links(DocumentLinks::Cloud, || {
+        let lines = render();
+        let streamed = render_streaming_markdown_agent_with_links_and_cwd(
+            source,
+            /*width*/ None,
+            /*cwd*/ None,
+            crate::markdown_render::ListSpacing::AfterMultiline,
+        );
+        assert_eq!(streamed.lines, lines);
+        let documents = lines
+            .iter()
+            .flat_map(|line| &line.hyperlinks)
+            .filter(|link| link.is_document())
+            .map(|link| link.destination.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            documents,
+            [
+                "/workspace/stack/shortcut-review.md",
+                "/workspace/stack/review-request.txt"
+            ]
+        );
+        insta::assert_snapshot!(Text::from(visible_lines(lines)).to_string(), @"Full review guide · Unsent review request");
+        for invalid in [
+            "sandbox:relative",
+            "sandbox://host/file",
+            "sandbox:/%2Fhost/file",
+            "sandbox:/workspace/a%5Cb.md",
+            "sandbox:/file?query",
+            "sandbox:/x%00",
+        ] {
+            assert_eq!(sidebar_file_link(invalid), None, "{invalid}");
+        }
+        let image = local_image_path("sandbox:/workspace/photo.png", /*cwd*/ None);
+        assert_eq!(image, None);
+    });
+}
 
 #[test]
 fn disabled_renderers_preserve_source_independently() {

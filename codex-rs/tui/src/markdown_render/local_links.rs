@@ -80,10 +80,12 @@ impl SourceLocation {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FileLink {
     pub(crate) path: String,
     pub(crate) location: Option<SourceLocation>,
+    /// Provided by the source message, never extracted from Markdown.
+    pub(crate) environment: Option<crate::terminal_hyperlinks::FileEnvironment>,
 }
 
 /// Keep the link's intent even when path resolution removes trailing separators.
@@ -169,7 +171,11 @@ pub(crate) fn sidebar_file_link(destination: &str) -> Option<FileLink> {
         && !path.starts_with("//")
         && !path.chars().any(char::is_control)
         && (is_absolute_local_link_path(&path) || Url::parse(&path).is_err()))
-    .then_some(FileLink { path, location })
+    .then_some(FileLink {
+        path,
+        location,
+        environment: None,
+    })
 }
 
 /// Recognize complete, path-shaped range tokens in prose. Explicit Markdown links also

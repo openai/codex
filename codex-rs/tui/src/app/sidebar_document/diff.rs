@@ -114,7 +114,7 @@ impl App {
                     cwd,
                     backend,
                     super::PreviewTarget::Unknown,
-                    State::Loading(Instant::now()),
+                    State::Loading(Instant::now(), /*position*/ None),
                     DocumentAccess::User,
                 ),
             );

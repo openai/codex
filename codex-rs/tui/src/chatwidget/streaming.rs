@@ -111,7 +111,9 @@ impl ChatWidget {
             let mut interrupted_source = None;
             if let Some((turn, item)) = &interrupted_item {
                 self.transcript.last_flushed_agent_message = interrupted_item.clone();
-                if let Some(seen) = &mut self.transcript.replayed_cloud_text {
+                if self.uses_cloud_stream_keys() {
+                    // A fresh Cloud thread can interleave replies before its first history page.
+                    let seen = self.transcript.replayed_cloud_text.get_or_insert_default();
                     let source = interrupted_source.insert(controller.source_snapshot());
                     self.transcript.response_order += 1;
                     let (partial, _) = seen
@@ -176,6 +178,7 @@ impl ChatWidget {
                     phase,
                     interrupted_item,
                     completed_item_id,
+                    file_environment: controller.file_environment,
                     source,
                     copy_source,
                     cwd: self.config.cwd.to_path_buf(),
@@ -581,6 +584,11 @@ impl ChatWidget {
             return;
         }
         let key = (turn_id.to_owned(), item.id.clone());
+        let file_environment = (self.thread_params_mode == crate::ThreadParamsMode::Cloud)
+            .then(|| self.transcript.file_environment(key.clone()));
+        if let (Some(binding), Some(environment)) = (&file_environment, item.file_environment) {
+            binding.get_or_init(|| environment);
+        }
         let mut message = String::new();
         for content in &item.content {
             match content {
@@ -626,16 +634,14 @@ impl ChatWidget {
             return;
         }
         let owns_stream = self.transcript.active_streamed_agent_message.as_ref() == Some(&key);
-        let unrelated_stream = cloud
+        let unrelated_stream = self.uses_cloud_stream_keys()
             && self.stream_controller.is_some()
             && self.transcript.active_streamed_agent_message.is_some()
             && !owns_stream;
+        let current_turn = self.last_turn_id().is_none_or(|active| active == turn_id);
         let unrelated_activity = unrelated_stream
             || (cloud && order < 0 && !owns_stream)
-            || (cloud
-                && correcting
-                && self.is_agent_turn_running()
-                && self.last_turn_id().is_some_and(|active| active != turn_id));
+            || (cloud && correcting && self.is_agent_turn_running() && !current_turn);
         let latest_copy_order = self
             .transcript
             .last_agent_copy_item
@@ -648,7 +654,9 @@ impl ChatWidget {
                     .map(|(position, _)| *position)
             })
             .or(self.transcript.historical_copy_order);
+        // A later item may contain only a hidden directive. Use the latest visible reply's order.
         let current_copy = (!correcting
+            || (cloud && !from_replay && current_turn)
             || (cloud
                 && order < 0
                 && (self.transcript.last_agent_copy_item.is_some()
@@ -701,6 +709,7 @@ impl ChatWidget {
                 questions,
             )
             .with_phase(item.phase.clone());
+            cell.file_environment = file_environment;
             if parsed.visible_markdown.is_empty() {
                 cell = cell.with_copy_source(/*source*/ None);
             }
@@ -725,10 +734,13 @@ impl ChatWidget {
             }
             self.request_redraw();
         } else if !unrelated_activity {
-            if cloud {
+            if self.uses_cloud_stream_keys() {
                 self.transcript.active_streamed_agent_message = Some(key.clone());
             }
             self.finalize_completed_assistant_message(&message, item.phase.clone());
+        }
+        if completing {
+            self.transcript.file_environments.remove(&key);
         }
         if self.transcript.last_flushed_agent_message.as_ref() == Some(&key) {
             self.transcript.last_flushed_agent_message = None;
@@ -739,15 +751,12 @@ impl ChatWidget {
                 .record_agent_markdown(parsed.visible_markdown.clone(), message);
             self.transcript.last_agent_copy_item = Some(key);
         }
-        let newer = committed_response
-            .as_ref()
-            .is_none_or(|(previous, _)| order >= *previous);
         self.transcript.committed_turn_response = if completing
             && !parsed.visible_markdown.is_empty()
-            && newer
-            && self
-                .last_turn_id()
-                .is_none_or(|active_turn| active_turn == turn_id)
+            && current_turn
+            && committed_response
+                .as_ref()
+                .is_none_or(|(previous, _)| order >= *previous)
         {
             Some((
                 order,
@@ -891,7 +900,7 @@ impl ChatWidget {
             let inline_visualization_context = self
                 .thread_id
                 .and_then(|id| InlineVisualizationContext::from_config(&self.config, id));
-            self.stream_controller = Some(
+            let controller = self.stream_controller.insert(
                 StreamController::new_with_inline_visualizations(
                     self.current_stream_width(/*reserved_cols*/ 2),
                     &self.config.cwd,
@@ -906,6 +915,11 @@ impl ChatWidget {
                     },
                 ),
             );
+            if self.thread_params_mode == crate::ThreadParamsMode::Cloud
+                && let Some(key) = self.transcript.active_streamed_agent_message.clone()
+            {
+                controller.file_environment = Some(self.transcript.file_environment(key));
+            }
         }
         let changed = self
             .stream_controller

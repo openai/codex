@@ -537,6 +537,10 @@ impl ChatWidget {
     }
 
     pub(crate) fn has_preview_workspace(&self) -> bool {
+        // A Cloud reply can identify its own computer even after the chat moved.
+        if self.thread_params_mode == crate::ThreadParamsMode::Cloud {
+            return true;
+        }
         self.server_local_workspace().is_some_and(|path| {
             path.infer_path_convention().is_some_and(|style| {
                 style == codex_utils_path_uri::PathConvention::Posix

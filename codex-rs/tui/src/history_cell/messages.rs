@@ -604,6 +604,7 @@ pub(crate) struct AgentMarkdownCell {
     /// Reply identity used for completion replacement and corrected copy ordering.
     pub(crate) interrupted_item: Option<(String, String)>,
     pub(crate) completed_item_id: Option<String>,
+    pub(crate) file_environment: Option<crate::terminal_hyperlinks::FileEnvironment>,
     pub(crate) phase: Option<codex_protocol::models::MessagePhase>,
     markdown_source: String,
     copy_source: Option<String>,
@@ -659,6 +660,7 @@ impl AgentMarkdownCell {
         Self {
             interrupted_item: None,
             completed_item_id: None,
+            file_environment: None,
             markdown_source,
             copy_source: None,
             phase: None,
@@ -670,8 +672,13 @@ impl AgentMarkdownCell {
         }
     }
 
-    pub(crate) fn with_completed_item(mut self, id: Option<String>) -> Self {
+    pub(crate) fn with_completed_item(
+        mut self,
+        id: Option<String>,
+        environment: Option<crate::terminal_hyperlinks::FileEnvironment>,
+    ) -> Self {
         self.completed_item_id = id;
+        self.file_environment = environment;
         self
     }
 
@@ -766,6 +773,7 @@ impl AgentMarkdownCell {
                 )
             };
             let mut lines = normalize_whitespace_only_hyperlink_lines(lines);
+            crate::terminal_hyperlinks::bind_file_environment(&mut lines, &self.file_environment);
             crate::terminal_hyperlinks::bidi::prepare_message(&mut lines);
             retained_reply(lines)
         };

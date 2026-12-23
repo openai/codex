@@ -84,11 +84,11 @@ impl App {
             }
             for (tab, doc) in &mut pane.documents {
                 if let Some(parent) = parent
-                    && doc.backend == session.backend_id()
+                    && doc.backend == reconnecting
                     && !doc.model_loading()
                 {
                     doc.subscribe(*tab, *parent, &session, self.app_event_tx.clone());
-                } else {
+                } else if doc.backend == reconnecting || !doc.is_cloud_file() {
                     doc.connection_replaced();
                 }
             }

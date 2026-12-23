@@ -12,8 +12,15 @@ impl ChatWidget {
         }
     }
 
+    // A fresh Cloud thread has no replay history, but each reply can still
+    // refer to a different computer. Never reuse another item's controller.
+    pub(super) fn uses_cloud_stream_keys(&self) -> bool {
+        self.thread_params_mode == crate::ThreadParamsMode::Cloud
+            || self.transcript.replayed_cloud_text.is_some()
+    }
+
     fn on_keyed_agent_message_delta(&mut self, key: (String, String), delta: String) {
-        if self.transcript.replayed_cloud_text.is_some()
+        if self.uses_cloud_stream_keys()
             && self.stream_controller.is_some()
             && self
                 .transcript
@@ -29,7 +36,14 @@ impl ChatWidget {
 
     /// Returns whether the retained transcript needs an authoritative snapshot.
     pub(crate) fn apply_parked_notification(&mut self, notification: ServerNotification) -> bool {
-        self.handle_server_notification(notification, /*replay_kind*/ None);
+        // A parked stream retains rendered rows while another backend owns the screen.
+        let links = crate::markdown_render::preferences::DocumentLinks::for_session(
+            self.thread_params_mode,
+            self.local_settings.workspace_enabled(&self.config),
+        );
+        crate::markdown_render::preferences::with_document_links(links, || {
+            self.handle_server_notification(notification, /*replay_kind*/ None);
+        });
         std::mem::take(&mut self.transcript.missing_command_result)
     }
 
@@ -170,7 +184,7 @@ impl ChatWidget {
             ServerNotification::TurnStarted(notification) => {
                 // Recovery can intercept the previous completion while this start is buffered.
                 // Finish that reply before the turn reset clears its item key.
-                if self.transcript.replayed_cloud_text.is_some()
+                if self.uses_cloud_stream_keys()
                     && self
                         .transcript
                         .active_streamed_agent_message
@@ -759,6 +773,7 @@ impl ChatWidget {
                 id,
                 text,
                 questions,
+                file_environment,
                 ..
             } => {
                 let delegated = replay_kind.is_none()
@@ -771,11 +786,20 @@ impl ChatWidget {
                         .transcript
                         .has_replayed_cloud_text(&notification.turn_id, &id)
                     || questions.is_some()
-                    || text.is_empty()
                 {
                     return;
                 }
                 let key = (notification.turn_id, id);
+                if self.thread_params_mode == crate::ThreadParamsMode::Cloud
+                    && let Some(environment) = file_environment
+                {
+                    self.transcript
+                        .file_environment(key.clone())
+                        .get_or_init(|| environment);
+                }
+                if text.is_empty() {
+                    return;
+                }
                 // A tool can interrupt this item and cause a second start before completion.
                 if self.transcript.active_streamed_agent_message.as_ref() != Some(&key)
                     && self.transcript.last_flushed_agent_message.as_ref() != Some(&key)

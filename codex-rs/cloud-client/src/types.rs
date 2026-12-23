@@ -115,6 +115,10 @@ pub enum Error {
     RealtimeDisconnected,
     #[error("Cloud environment catalog is unavailable")]
     EnvironmentCatalogUnavailable,
+    #[error("Check that the Cloud computer is connected and you have access to this file.")]
+    FilePreviewUnavailable,
+    #[error("This Cloud file is too large to preview.")]
+    FilePreviewTooLarge,
     #[error("invalid gRPC event envelope")]
     InvalidResponse,
     #[error("cloud response contains an unsupported {0}")]

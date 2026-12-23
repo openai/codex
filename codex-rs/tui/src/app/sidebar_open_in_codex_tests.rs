@@ -204,6 +204,7 @@ async fn open_in_codex_scenario() -> Result<()> {
         crate::markdown_render::FileLink {
             path: "old.md".into(),
             location: None,
+            environment: None,
         },
     );
     boxed_future!(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Resize(size))).await?;

@@ -582,7 +582,10 @@ impl App {
                             view.cell_size,
                         ) = preferences;
                         crate::markdown_render::preferences::with_document_links(
-                            view.document_links,
+                            crate::markdown_render::preferences::DocumentLinks::for_session(
+                                self.app_server_target.thread_params_mode(),
+                                view.document_links,
+                            ),
                             || {
                                 panes.paint_companion(
                                     peer,

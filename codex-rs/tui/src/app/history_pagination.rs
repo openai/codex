@@ -301,7 +301,7 @@ impl App {
         relocate_split_images: bool,
         preloaded: bool,
     ) -> (TranscriptCells, TranscriptCells) {
-        let mut unfinished = HashSet::new();
+        let mut unfinished = std::collections::HashMap::new();
         if matches!(self.app_server_target, AppServerTarget::Cloud)
             && let Some(thread) = self.view_for_thread_mut(thread_id)
             && thread.chat_widget.thread_id() == Some(thread_id)
@@ -317,12 +317,12 @@ impl App {
             }) {
                 if let Some(turn) = turns.iter().find(|turn| turn.id == *turn_id)
                     && let Some(entry) = turn.items.iter().find(|entry| entry.id() == item.id())
-                    && let Some(key) =
+                    && let Some((key, environment)) =
                         thread
                             .chat_widget
                             .remember_older_cloud_reply(turn_id, entry, &turn.status)
                 {
-                    unfinished.insert(key);
+                    unfinished.insert(key, environment);
                 }
             }
         }
@@ -347,15 +347,15 @@ impl App {
                 .split(|(turn_id, item)| hidden_item_ids.contains(&(turn_id.as_str(), item.id())))
             {
                 for chunk in visible.split_inclusive(|(turn, item)| {
-                    unfinished.contains(&(turn.clone(), item.id().to_owned()))
+                    unfinished.contains_key(&(turn.clone(), item.id().to_owned()))
                 }) {
                     let anchor = chunk.last().and_then(|(turn, item)| {
                         let key = (turn.clone(), item.id().to_owned());
-                        unfinished.get(&key).cloned()
+                        unfinished.get(&key).map(|env| (key, Arc::clone(env)))
                     });
                     let split = chunk.len() - usize::from(anchor.is_some());
                     cells.extend(project(&chunk[..split], &self.config));
-                    if let Some(key) = anchor {
+                    if let Some((key, environment)) = anchor {
                         let mut cell = project(&chunk[split..], &self.config)
                             .into_iter()
                             .next()
@@ -367,6 +367,7 @@ impl App {
                                 .downcast_mut::<history_cell::AgentMarkdownCell>()
                         }) {
                             markdown.interrupted_item = Some(key);
+                            markdown.file_environment = Some(environment);
                             markdown.completed_item_id = None;
                         }
                         cells.push(cell);

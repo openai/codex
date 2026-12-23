@@ -9,12 +9,17 @@ mod open_error;
 mod path_actions;
 mod watch;
 
+#[cfg(test)]
+#[path = "sidebar_document/cloud_tests.rs"]
+mod cloud_tests;
+
 pub(super) use self::path_actions::FileAction;
 use self::path_actions::PathActions;
 use super::sidebar::PaneFocus;
 use super::sidebar::SidebarContent;
 use super::*;
 use crate::app_server_session::fs::ManualOpen;
+use crate::app_server_session::fs::ResolvedDocument;
 use crate::app_server_session::fs::same_document_path;
 use crate::custom_terminal::Frame;
 use crate::footer_hint::Hint;
@@ -38,6 +43,7 @@ use crate::transcript_view::TranscriptView;
 use crate::transcript_view::ViewAction;
 use codex_app_server_client::AppServerPath;
 use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 use color_eyre::eyre::eyre;
 use ratatui::layout::Position;
 use ratatui::widgets::Widget;
@@ -67,6 +73,7 @@ async fn decode_document(
     if !(FileLink {
         path: path.inferred_native_path_string(),
         location,
+        environment: None,
     })
     .is_image()
     {
@@ -156,6 +163,7 @@ enum DocumentSource {
     File {
         thread: ThreadId,
         original_path: AppServerPath,
+        cloud_root: Option<RegisteredPath>,
     },
     Diff(diff::DiffSource),
 }
@@ -178,7 +186,7 @@ pub(super) struct Document {
 }
 
 enum State {
-    Loading(Instant),
+    Loading(Instant, Option<DocumentPosition>),
     Failed {
         error: color_eyre::Report,
         position: Option<DocumentPosition>,
@@ -228,7 +236,7 @@ impl Document {
                     scroll: dir.scroll,
                 });
                 self.row_parent = Some(Arc::new(dir.identity));
-                self.state = State::Loading(Instant::now());
+                self.state = State::Loading(Instant::now(), /*position*/ None);
                 target
             }
             (FileAction::Back, _) => {
@@ -276,6 +284,26 @@ impl Document {
 
     pub(super) fn is_diff(&self) -> bool {
         matches!(self.source, DocumentSource::Diff(_))
+    }
+
+    pub(super) fn is_cloud_file(&self) -> bool {
+        matches!(&self.source, DocumentSource::File { cloud_root, .. } if cloud_root.is_some())
+    }
+
+    fn same_file(&self, path: &PathUri, root: Option<&RegisteredPath>) -> bool {
+        let DocumentSource::File { cloud_root, .. } = &self.source else {
+            return false;
+        };
+        match (cloud_root, root) {
+            (None, None) => same_document_path(&self.path, path),
+            // Windows directories can be case-sensitive even when the TUI runs on Linux.
+            (Some(a), Some(b)) => {
+                a.environment_id == b.environment_id
+                    && a.path.to_url() == b.path.to_url()
+                    && self.path.to_url() == path.to_url()
+            }
+            _ => false,
+        }
     }
 
     fn can_go_back(&self) -> bool {
@@ -371,7 +399,7 @@ impl Document {
                 self.link.is_none() && !self.owns_interaction_key(KeyCode::Enter.into())
             }
             State::Failed { error, .. } => error.is::<ManualOpen>(),
-            State::Loading(_) | State::Directory(_) => false,
+            State::Loading(..) | State::Directory(_) => false,
         }
     }
 
@@ -390,7 +418,7 @@ impl Document {
         if let DocumentAccess::Model { load } = &mut self.access {
             *load = None;
         }
-        if matches!(self.state, State::Loading(_)) {
+        if self.is_cloud_file() || matches!(self.state, State::Loading(..)) {
             self.state = State::Failed {
                 error: eyre!("Connection changed. Reopen this file to try again."),
                 position: None,
@@ -401,8 +429,8 @@ impl Document {
     fn position(&self) -> Option<DocumentPosition> {
         match &self.state {
             State::Ready { view, .. } => Some(view.document_position()),
-            State::Failed { position, .. } => *position,
-            State::Loading(_) | State::Image(_) | State::Directory(_) => None,
+            State::Loading(_, position) | State::Failed { position, .. } => *position,
+            State::Image(_) | State::Directory(_) => None,
         }
     }
 
@@ -455,7 +483,8 @@ impl Document {
                 let code = self.target.location().is_some()
                     || !crate::markdown_render::is_markdown_file(&title);
                 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
-                if code && source.len() > MAX_SOURCE_BYTES {
+                let cloud_markdown = !code && self.is_cloud_file();
+                if (code || cloud_markdown) && source.len() > MAX_SOURCE_BYTES {
                     self.state = State::Failed {
                         error: eyre!("Source preview limit is 1 MiB"),
                         position,
@@ -477,7 +506,9 @@ impl Document {
                     Vec::new()
                 };
                 const MAX_SOURCE_LINES: usize = 10_000;
-                if line_starts.len() > MAX_SOURCE_LINES {
+                if line_starts.len() > MAX_SOURCE_LINES
+                    || (cloud_markdown && source.lines().nth(MAX_SOURCE_LINES).is_some())
+                {
                     self.state = State::Failed {
                         error: eyre!("Source preview limit is {MAX_SOURCE_LINES} lines"),
                         position,
@@ -517,6 +548,12 @@ impl Document {
         self.highlight_dismissed = false;
         self.link = None;
         self.path_actions.dismiss();
+        // A new line target or a switch back to rendered Markdown needs fresh offsets.
+        if (location.is_some() || restore_markdown)
+            && let State::Loading(_, position) = &mut self.state
+        {
+            *position = None;
+        }
         let State::Ready {
             view,
             cells,
@@ -532,7 +569,7 @@ impl Document {
         if restore_markdown || (location.is_some() && line_starts.is_empty()) {
             // Coordinate links show source. Plain Markdown links restore rendering.
             let source = source.to_owned();
-            self.state = State::Loading(Instant::now());
+            self.state = State::Loading(Instant::now(), /*position*/ None);
             self.loaded(Ok(DocumentContent::Text(source)));
         } else {
             *target = location.and_then(|location| source_target(source, line_starts, location));
@@ -637,7 +674,7 @@ impl Document {
                             .min(footer_limit),
                     )
                 }
-                State::Loading(_) => (Vec::new(), body.height.saturating_sub(1).min(2)),
+                State::Loading(..) => (Vec::new(), body.height.saturating_sub(1).min(2)),
                 State::Ready { .. } => unreachable!(),
             };
             if let Some(hint) = resize_hint {
@@ -691,7 +728,7 @@ impl Document {
                     |area, buf| image_actions::paint(area, buf, actions),
                 ));
             }
-            State::Loading(started) => {
+            State::Loading(started, _) => {
                 let glyph = crate::motion::loading_glyph(*started, motion, frames);
                 Line::from(vec![
                     ratatui::text::Span::styled(glyph, crate::style::accent_style()),
@@ -889,14 +926,18 @@ impl App {
     ) -> bool {
         self.conversation_focus_available(tui)
             && self.sidebar_chooser_available()
-            && (server.supports_document_previews() || server.supports_local_windows_file_tabs())
+            && (server.thread_params_mode() == crate::ThreadParamsMode::Cloud
+                || server.supports_document_previews()
+                || server.supports_local_windows_file_tabs())
             && self.current_displayed_thread_id().is_some()
     }
 
     pub(super) fn refresh_transcript_document_links(&self) {
         crate::markdown_render::preferences::set_document_links(
-            self.local_settings.workspace_enabled(&self.config)
-                && self.app_server_target.thread_params_mode() != crate::ThreadParamsMode::Cloud,
+            crate::markdown_render::preferences::DocumentLinks::for_session(
+                self.app_server_target.thread_params_mode(),
+                self.local_settings.workspace_enabled(&self.config),
+            ),
         );
     }
 
@@ -1015,8 +1056,9 @@ impl App {
         pane.desktop_click = None;
         pane.focus_document_request = Some(request);
         self.app_event_tx.send_when_ready(async move {
+            let environment = link.environment.as_ref().and_then(|slot| slot.get());
             let resolved = resolver
-                .resolve_thread_file(source, &path)
+                .resolve_document(source, &path, environment)
                 .await
                 .map_err(|error| format!("{error:#}"));
             AppEvent::SidebarDocumentResolved {
@@ -1043,7 +1085,7 @@ impl App {
         server: &mut AppServerSession,
         source: ThreadId,
         original_path: AppServerPath,
-        path: PathUri,
+        path: ResolvedDocument,
         target: PreviewTarget,
         focus: bool,
     ) -> Result<()> {
@@ -1068,18 +1110,28 @@ impl App {
         Ok(())
     }
 
+    fn document_event_sender(&mut self, server: &AppServerSession) -> AppEventSender {
+        // Reconnecting a local daemon replaces the UI queue while Cloud reads are in flight.
+        if server.thread_params_mode() == crate::ThreadParamsMode::Cloud {
+            self.backend_completion_sender(server.backend_id())
+        } else {
+            self.app_event_tx.clone()
+        }
+    }
+
     pub(super) fn open_document_tab(
         &mut self,
         server: &AppServerSession,
         source: ThreadId,
         original_path: AppServerPath,
-        path: PathUri,
+        resolved: ResolvedDocument,
         target: PreviewTarget,
         origin: DocumentOrigin,
     ) -> Option<uuid::Uuid> {
+        let ResolvedDocument { path, cloud_root } = resolved;
         let parent = self.sidebar_parent()?;
         let backend_id = server.backend_id();
-        let tx = self.app_event_tx.clone();
+        let tx = self.document_event_sender(server);
         // Direct links never take over a tab browsing another folder.
         let existing = self.sidebar().and_then(|pane| {
             pane.visible_content()
@@ -1100,10 +1152,9 @@ impl App {
                         }
                     };
                     (compatible
-                        && !doc.is_diff()
                         && doc.parents.is_empty()
                         && doc.backend == backend_id
-                        && same_document_path(&doc.path, &path))
+                        && doc.same_file(&path, cloud_root.as_ref()))
                     .then_some(id)
                 })
         });
@@ -1119,7 +1170,13 @@ impl App {
                         doc.source = DocumentSource::File {
                             thread: source,
                             original_path,
+                            cloud_root,
                         };
+                    } else if cloud_root.is_some() {
+                        // Retain only the reading position while the login is rechecked.
+                        doc.state = State::Loading(Instant::now(), doc.position());
+                        doc.go_to(target);
+                        doc.subscribe(id, parent, server, tx);
                     } else {
                         doc.go_to(target);
                     }
@@ -1191,18 +1248,22 @@ impl App {
             }
         };
         let pane = self.sidebar_mut();
-        if matches!(access, DocumentAccess::User) && target != PreviewTarget::Folder {
+        if matches!(access, DocumentAccess::User)
+            && cloud_root.is_none()
+            && target != PreviewTarget::Folder
+        {
             remember_file(&mut pane.opened_files, &path);
         }
         let mut doc = Document::new(
             DocumentSource::File {
                 thread: source,
                 original_path,
+                cloud_root,
             },
             path,
             backend_id,
             target,
-            State::Loading(Instant::now()),
+            State::Loading(Instant::now(), /*position*/ None),
             access,
         );
         doc.subscribe(request, parent, server, tx);
@@ -1211,19 +1272,24 @@ impl App {
         Some(request)
     }
 
-    pub(super) fn refresh_visible_folder(&mut self, server: &AppServerSession) {
-        let tx = self.app_event_tx.clone();
+    pub(super) fn refresh_visible_snapshot(&mut self, server: &AppServerSession) {
+        let tx = self.document_event_sender(server);
         if let Some(parent) = self.sidebar_parent()
             && let Some(pane) = self.threads.sidebars.get_mut(&Some(parent))
             && let Some(SidebarContent::Document(id)) = pane.visible_content()
             && let Some(doc) = pane.documents.get_mut(&id)
             && doc.backend == server.backend_id()
-            && (matches!(doc.state, State::Directory(_))
+            && ((doc.is_cloud_file() && !matches!(doc.state, State::Loading(..)))
+                || matches!(doc.state, State::Directory(_))
                 || doc
                     .watch
                     .as_ref()
                     .is_some_and(watch::Subscription::folder_complete))
         {
+            if doc.is_cloud_file() {
+                // Keep the reading position, but hide the bytes until access is rechecked.
+                doc.state = State::Loading(Instant::now(), doc.position());
+            }
             doc.subscribe(id, parent, server, tx);
         }
     }
@@ -1301,7 +1367,7 @@ impl App {
                 {
                     doc.access = DocumentAccess::User;
                     if matches!(doc.state, State::Failed { .. }) {
-                        doc.state = State::Loading(Instant::now());
+                        doc.state = State::Loading(Instant::now(), /*position*/ None);
                     }
                     doc.subscribe(id, parent, server, self.app_event_tx.clone());
                     remember_file(&mut pane.opened_files, &doc.path);
@@ -1468,7 +1534,11 @@ impl App {
         match action {
             Some(ViewAction::OpenDocument(link)) => {
                 if let Some(doc) = pane.documents.get(&id)
-                    && let DocumentSource::File { thread: source, .. } = doc.source
+                    && let DocumentSource::File {
+                        thread: source,
+                        ref cloud_root,
+                        ..
+                    } = doc.source
                     && let Some(parent) = doc.path.parent()
                 {
                     let target = link.target();
@@ -1479,12 +1549,16 @@ impl App {
                         Ok(path) => {
                             let original_path =
                                 AppServerPath::from_app_server(path.inferred_native_path_string());
+                            let resolved = ResolvedDocument {
+                                path,
+                                cloud_root: cloud_root.clone(),
+                            };
                             self.open_resolved_document(
                                 tui,
                                 server,
                                 source,
                                 original_path,
-                                path,
+                                resolved,
                                 target,
                                 /*focus*/ true,
                             )

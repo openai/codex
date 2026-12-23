@@ -47,6 +47,54 @@ enum CloudNavigation {
 }
 
 #[tokio::test]
+async fn cloud_replies_can_finish_in_either_order_without_initial_history() -> Result<()> {
+    use itertools::Itertools;
+
+    let mut transcripts = Vec::new();
+    let replies = [
+        ("Second", "Second", "Second"),
+        ("::git-st", r#"::git-stage{cwd="/repo"}"#, "First"),
+    ];
+    for ((delta, final_text, latest), reverse) in
+        replies.into_iter().cartesian_product([false, true])
+    {
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        let mode = crate::ThreadParamsMode::Cloud;
+        app.chat_widget.thread_params_mode = mode;
+        let (client, _commands, _events) =
+            codex_app_server_client::CloudClient::channel(/*capacity*/ 1);
+        let client = codex_app_server_client::AppServerClient::Cloud(client);
+        let mut server = AppServerSession::new(app.selected_backend_id(), client, mode);
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        let id = ThreadId::new();
+        let mut notifications = [
+            agent_message_delta_notification(id, "turn", "a", "Fir"),
+            agent_message_delta_notification(id, "turn", "b", delta),
+            completed_item(id, "turn", test_agent_message("a", "First")),
+            completed_item(id, "turn", test_agent_message("b", final_text)),
+        ];
+        if reverse {
+            notifications[2..].reverse();
+        }
+        for event in notifications {
+            app.chat_widget.apply_parked_notification(event);
+            drain_app_events(&mut app, &mut tui, &mut server, &mut events).await?;
+        }
+        let cells = app.transcript_cells.iter();
+        let lines = cells.flat_map(|cell| cell.display_lines(/*width*/ 120));
+        transcripts.push(lines.filter(|line| line.width() > 0).join(" | "));
+        assert_eq!(app.chat_widget.last_agent_markdown_text(), Some(latest));
+    }
+    insta::assert_snapshot!(transcripts.join("\n"), @"
+    • First | • Second
+    • First | • Second
+    • First
+    • First
+    ");
+    Ok(())
+}
+
+#[tokio::test]
 async fn starting_a_cloud_task_cancels_the_previous_editors_retry() -> Result<()> {
     let open = exercise_cloud_navigation(CloudNavigation::StartAnotherTask);
     tokio::time::timeout(Duration::from_secs(15), open).await?

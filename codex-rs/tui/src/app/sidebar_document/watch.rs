@@ -1,4 +1,4 @@
-//! List local folders once per visit. File tabs keep their existing live subscription.
+//! List local folders and read Cloud snapshots once per visit. Other file tabs stay live.
 
 use super::AppEvent;
 use super::AppEventSender;
@@ -181,6 +181,7 @@ impl Document {
         let super::DocumentSource::File {
             thread: source,
             ref original_path,
+            ref cloud_root,
         } = self.source
         else {
             return;
@@ -189,6 +190,7 @@ impl Document {
             directory.loading = true;
         }
         let path = self.path.clone();
+        let cloud_root = cloud_root.clone();
         let original_path = original_path.clone();
         let target = self.target;
         let location = target.location();
@@ -252,6 +254,22 @@ impl Document {
                     result,
                 });
             };
+
+            if let Some(root) = cloud_root {
+                let snapshot = async {
+                    ensure!(
+                        target != PreviewTarget::Folder,
+                        PreviewUnavailable::RemoteDirectory
+                    );
+                    let bytes = fs.read_cloud_preview(&root, &path).await?;
+                    super::decode_document(bytes, &path, location).await
+                };
+                tokio::select! {
+                    _ = changes.changed() => {},
+                    result = snapshot => publish(/*local_file*/ None, result),
+                }
+                return;
+            }
 
             // Do not register a path-based server watch through an unchecked junction.
             // Compare the same Windows identity used to guard the read.

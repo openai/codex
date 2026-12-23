@@ -558,6 +558,7 @@ fn image_generation_call_renders_saved_path() {
             crate::markdown_render::FileLink {
                 path: saved_path.to_string_lossy().into_owned(),
                 location: None,
+                environment: None,
             },
         )),
     );

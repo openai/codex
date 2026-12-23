@@ -149,6 +149,7 @@ impl App {
                 let DocumentSource::File {
                     thread,
                     ref original_path,
+                    cloud_root: None,
                 } = doc.source
                 else {
                     return;

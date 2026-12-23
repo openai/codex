@@ -90,8 +90,10 @@ impl App {
         let target = crate::markdown_render::FileLink {
             path: name.into(),
             location: None,
+            environment: None,
         }
         .target();
+        let path = path.into();
         boxed_future!(self.open_resolved_document(
             tui, server, source, original, path, target, /*focus*/ true,
         ))

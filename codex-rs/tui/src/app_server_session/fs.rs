@@ -32,6 +32,9 @@ use serde_json::json;
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
+mod cloud_preview;
+pub(crate) use cloud_preview::ResolvedDocument;
+
 // The socket client accepts 128 MiB messages. Reserve 1 KiB for the JSON-RPC
 // envelope, then allow three source bytes per four base64 characters.
 const MAX_SOCKET_PREVIEW_BYTES: u64 = ((128 << 20) - 1024) / 4 * 3;

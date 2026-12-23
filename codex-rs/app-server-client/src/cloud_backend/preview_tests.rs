@@ -5,6 +5,8 @@ use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ThreadReadParams;
 use codex_app_server_protocol::TurnItemsView;
+use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 use pretty_assertions::assert_eq;
 
 pub(in crate::cloud_backend) async fn saved_preview_catalog(
@@ -126,10 +128,51 @@ async fn preview_reads_recent_items_while_the_conversation_worker_is_busy() -> c
             }
         ]))?
     );
+    // File links in that history use the same login and do not queue behind the live chat.
+    wiremock::Mock::given(wiremock::matchers::path("/v1/environments/vm/file"))
+        .and(wiremock::matchers::query_param("root", "file:///ws"))
+        .and(wiremock::matchers::query_param(
+            "path",
+            "file:///ws/a%20b.md",
+        ))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(b"# Guide"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let root = RegisteredPath::new("vm".into(), PathUri::parse("file:///ws")?);
+    let path = PathUri::parse("file:///ws/a%20b.md")?;
+    let read = || handle.read_file_preview(&root, &path, /*max_bytes*/ 128);
+    assert_eq!(
+        tokio::time::timeout(crate::SHUTDOWN_TIMEOUT, read()).await??,
+        b"# Guide"
+    );
+    let outside = PathUri::parse("file:///ws2/other")?;
+    let rejected = handle.read_file_preview(&root, &outside, /*max_bytes*/ 128);
+    assert!(rejected.await.is_err());
     assert!(commands.try_recv().is_err());
-    // A cache hit must recheck credential storage, not only the in-process policy.
-    tokio::fs::remove_file(home.path().join("auth.json")).await?;
+    let denied = PathUri::parse("file:///ws/denied")?;
+    let denied_read = || handle.read_file_preview(&root, &denied, /*max_bytes*/ 128);
+    let error = denied_read().await.unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<codex_cloud_client::Error>(),
+        Some(codex_cloud_client::Error::FilePreviewUnavailable)
+    ));
+    // The request was authorized when it started, but the saved login changed before the error.
+    let auth_path = home.path().join("auth.json");
+    wiremock::Mock::given(wiremock::matchers::path("/v1/environments/vm/file"))
+        .and(wiremock::matchers::query_param("path", "file:///ws/denied"))
+        .respond_with(move |_: &wiremock::Request| {
+            std::fs::remove_file(&auth_path).unwrap();
+            wiremock::ResponseTemplate::new(403)
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let error = denied_read().await.unwrap_err();
+    assert!(error.is::<crate::CloudRecoverySignInChanged>());
     assert!(!handle.preview_login_is_current().await);
+    let error = read().await.unwrap_err();
+    assert!(error.is::<crate::CloudRecoverySignInChanged>());
     assert!(
         handle
             .read_native_thread_preview("t")

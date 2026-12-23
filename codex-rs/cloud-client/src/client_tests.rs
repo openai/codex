@@ -498,6 +498,48 @@ async fn prewarm_defers_readiness_for_explicit_environments() {
 }
 
 #[tokio::test]
+async fn environment_file_preview_bounds_the_download_and_keeps_failures_private() {
+    let response = |status, bytes: &'static [u8]| {
+        http::Response::builder()
+            .status(status)
+            .body(Body::new(http_body_util::Full::new(Bytes::from_static(
+                bytes,
+            ))))
+            .unwrap()
+    };
+    let mut fixture = fixture_responses(vec![
+        response(200, b"data"),
+        response(200, b"large"),
+        response(403, b"private error"),
+    ])
+    .await;
+    let read = || {
+        fixture.client.read_environment_file(
+            "vm/A",
+            "file:///workspace",
+            "file:///workspace/test%20%23%3F.md",
+            /*max_bytes*/ 4,
+        )
+    };
+    assert_eq!(read().await.unwrap(), b"data");
+    let (parts, body) = fixture.requests.recv().await.unwrap();
+    assert_eq!(parts.method, http::Method::GET);
+    assert_eq!(parts.uri.path(), "/v1/environments/vm%2FA/file");
+    assert_eq!(
+        parts.uri.query(),
+        Some(
+            "root=file%3A%2F%2F%2Fworkspace&path=file%3A%2F%2F%2Fworkspace%2Ftest%2520%2523%253F.md"
+        )
+    );
+    assert_eq!(parts.headers["chatgpt-account-id"], "synthetic-account");
+    assert_eq!(parts.headers["authorization"], "Bearer synthetic-token");
+    assert_eq!(parts.headers["x-openai-product-sku"], "codex");
+    assert!(body.is_empty());
+    assert!(matches!(read().await, Err(Error::FilePreviewTooLarge)));
+    assert!(matches!(read().await, Err(Error::FilePreviewUnavailable)));
+}
+
+#[tokio::test]
 async fn saved_environment_catalog_follows_each_scope_cursor() {
     let mut fixture = fixture_responses(
         [

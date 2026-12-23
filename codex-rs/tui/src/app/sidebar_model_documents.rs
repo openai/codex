@@ -45,7 +45,7 @@ impl App {
             server,
             source,
             document.original_path,
-            document.path,
+            document.path.into(),
             crate::markdown_render::PreviewTarget::File(document.location),
             DocumentOrigin::Model,
         )?;

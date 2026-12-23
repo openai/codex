@@ -937,8 +937,13 @@ impl App {
             peer.transcript_view.document_links =
                 previews && peer.chat_widget.has_preview_workspace();
         }
+        // A popup can temporarily own input while Cloud is streaming. Retained
+        // rows still need their file targets when the popup closes.
+        let mode = app_server.thread_params_mode();
+        let render_links = self.transcript_view.document_links
+            || (mode == crate::ThreadParamsMode::Cloud && self.side_retention_enabled(tui));
         crate::markdown_render::preferences::set_document_links(
-            self.transcript_view.document_links,
+            crate::markdown_render::preferences::DocumentLinks::for_session(mode, render_links),
         );
         let view = self.thread_views.current_mut();
         view.transcript_view

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::history_cell::AgentMarkdownCell;
+use crate::markdown_render::preferences;
 use crate::motion::MotionMode;
 use crate::transcript_view::tests;
 use pretty_assertions::assert_eq;
@@ -289,7 +290,7 @@ fn hover_links_match_wrapped_click_targets_and_refresh_after_scrolling() {
 
 #[test]
 fn hovering_a_streamed_link_after_resize_includes_already_emitted_rows() {
-    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    preferences::set_document_links(preferences::DocumentLinks::Local);
     let mut stream = crate::streaming::controller::StreamController::new(
         /*width*/ Some(12),
         std::path::Path::new("/"),
@@ -481,7 +482,7 @@ fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
     use crate::custom_terminal::osc8_hyperlink_parts;
     use codex_utils_path_uri::PathUri;
 
-    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    preferences::set_document_links(preferences::DocumentLinks::Local);
     let root = if cfg!(windows) {
         "file:///C:"
     } else {
@@ -545,7 +546,7 @@ fn terminal_file_links_resolve_visible_document_labels_without_reading_files() {
 fn transcript_file_clicks_use_the_target_and_keep_source_locations_in_the_reader() {
     use crate::sidebar_file::transcript_action;
 
-    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    preferences::set_document_links(preferences::DocumentLinks::Local);
     let (mut view, cells) = transcript(
         "[README.md](./Q4%20Report.HTM) [Source](./index.html#L3) [Code](lib.rs) \
          [Notes](docs.md) [Data](data.csv) [Plot](plot.png) [Demo](demo.gif) \
@@ -609,7 +610,7 @@ fn workspace_file_links_show_the_title_with_subtle_hover_and_open_the_same_locat
     use crate::markdown_render::SourceLocation;
     use ratatui::style::Modifier;
 
-    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    preferences::set_document_links(preferences::DocumentLinks::Local);
     let (mut view, cells) = transcript(
         "[Guide](./guide.md#L3C2) and [](./guide.md#L3C2)",
         /*width*/ 32,
@@ -670,6 +671,7 @@ fn workspace_file_links_show_the_title_with_subtle_hover_and_open_the_same_locat
             FileLink {
                 path: "./guide.md".to_string(),
                 location: Some(SourceLocation::single(/*line*/ 3, Some(2))),
+                environment: None,
             },
         );
     }
@@ -969,7 +971,7 @@ fn file_ranges_open_from_wrapped_prose_and_table_fragments() {
     use crate::terminal_hyperlinks::ReaderLink;
     use ratatui::style::Modifier;
 
-    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    preferences::set_document_links(preferences::DocumentLinks::Local);
     let left = "src/app/(auth)/search_results.tsx:42-44";
     let right = "src/components/search_filters.tsx#L5-L7";
     let explicit = format!("[{right}]({right})");

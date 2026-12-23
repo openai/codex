@@ -8,6 +8,7 @@ use crate::app::tests::make_test_app_with_channels;
 use crate::clipboard_copy::worker::PasteSource;
 use crate::history_cell::AgentMarkdownCell;
 use crate::keymap::KeymapContext;
+use crate::markdown_render::preferences;
 use codex_config::types::KeybindingSpec;
 use codex_config::types::KeybindingsSpec;
 use crossterm::event::MouseEvent;
@@ -36,6 +37,7 @@ async fn sidebar_links_restore_hidden_and_unfocused_tabs_until_a_manual_switch()
     let link = FileLink {
         path: "guide.md".into(),
         location: None,
+        environment: None,
     };
     // The failed desktop request already queued its fallback before the next click.
     assert!(app.document_request_is_current(&tui, &server, parent, parent));
@@ -207,7 +209,7 @@ async fn document_preview_scenario() -> Result<()> {
     app.local_settings.tui.keymap.list.cancel =
         Some(KeybindingsSpec::One(KeybindingSpec("ctrl-x q".into())));
     enable_side_retention(&mut app)?;
-    crate::markdown_render::preferences::set_document_links(/*enabled*/ true);
+    preferences::set_document_links(preferences::DocumentLinks::Local);
     let enabled = side_frame(&mut app, &mut tui, size)?;
     assert!(!enabled.contains("guide.md"));
     let press = link_press(&enabled, "Guide");
@@ -299,6 +301,7 @@ async fn document_preview_scenario() -> Result<()> {
     let path = FileLink {
         path: "guide.md".into(),
         location: None,
+        environment: None,
     };
     app.open_document(&tui, &server, parent, path.clone());
     Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;
@@ -696,6 +699,7 @@ async fn document_preview_scenario() -> Result<()> {
         FileLink {
             path: "closed.md".into(),
             location: None,
+            environment: None,
         },
     );
     Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;
@@ -727,6 +731,7 @@ async fn document_preview_scenario() -> Result<()> {
             FileLink {
                 path: "./main.rs".into(),
                 location,
+                environment: None,
             },
         );
         Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;
@@ -836,6 +841,7 @@ async fn document_preview_scenario() -> Result<()> {
         FileLink {
             path: "figure.png".into(),
             location: None,
+            environment: None,
         },
     );
     Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;
@@ -893,6 +899,7 @@ async fn document_preview_scenario() -> Result<()> {
         FileLink {
             path: "notes.md".into(),
             location: None,
+            environment: None,
         },
     );
     app.overlay = Some(crate::pager_overlay::Overlay::Transcript(
@@ -917,6 +924,7 @@ size 123
         FileLink {
             path: "pointer.png".into(),
             location: None,
+            environment: None,
         },
     );
     Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;
@@ -970,6 +978,7 @@ size 123
             FileLink {
                 path: format!("{directory}/shared/guide.md"),
                 location: None,
+                environment: None,
             },
         );
         Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;
@@ -1015,6 +1024,7 @@ size 123
             FileLink {
                 path: format!("{directory}/guide.md"),
                 location: None,
+                environment: None,
             },
         );
         Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;
@@ -1074,6 +1084,7 @@ size 123
         FileLink {
             path: "~/notes.md".into(),
             location: None,
+            environment: None,
         },
     );
     Box::pin(app.handle_event(&mut tui, &mut server, next_document_event(true).await)).await?;

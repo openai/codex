@@ -707,7 +707,7 @@ async fn closing_the_first_preview_restores_the_draft_and_keeps_the_file_availab
         &mut server,
         thread_id,
         original_path,
-        path,
+        path.into(),
         crate::markdown_render::PreviewTarget::Unknown,
         /*focus*/ true,
     ))

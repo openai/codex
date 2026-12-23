@@ -90,7 +90,6 @@ pub(crate) use local_links::FileLink;
 pub(crate) use local_links::PreviewTarget;
 pub(crate) use local_links::SourceLocation;
 pub(crate) use local_links::is_markdown_file;
-pub(crate) use local_links::sidebar_file_link;
 pub(crate) use local_links::trim_trailing_local_path_separator;
 mod math;
 mod question_preview;
@@ -197,7 +196,7 @@ pub(crate) fn file_links(input: &str, cwd: Option<&Path>) -> Vec<FileLink> {
     for (event, range) in DecodedTextMerge::new(events) {
         match event {
             Event::Start(Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. }) => {
-                links.extend(sidebar_file_link(&dest_url));
+                links.extend(local_links::sidebar_file_link(&dest_url));
                 literal_depth += 1;
             }
             Event::Start(Tag::CodeBlock(_)) => literal_depth += 1,
@@ -220,8 +219,25 @@ pub(crate) fn file_links(input: &str, cwd: Option<&Path>) -> Vec<FileLink> {
     links
 }
 
+/// Only the Cloud reader understands sandbox paths. Keep the scheme out of
+/// the local image loader and the local Files chooser.
+pub(crate) fn sidebar_file_link(destination: &str) -> Option<FileLink> {
+    let Some(path) = destination.strip_prefix("sandbox:") else {
+        return local_links::sidebar_file_link(destination);
+    };
+    // Do not let native path normalization turn a POSIX filename into a subdirectory.
+    if preferences::document_links() != preferences::DocumentLinks::Cloud
+        || !path.starts_with('/')
+        || path.len() > 8192
+        || urlencoding::decode(path).ok()?.contains('\\')
+    {
+        return None;
+    }
+    local_links::sidebar_file_link(path)
+}
+
 pub(crate) fn hide_reader_link_destination(destination: &str) -> bool {
-    hide_web_link_destination(destination) || local_links::sidebar_file_link(destination).is_some()
+    hide_web_link_destination(destination) || sidebar_file_link(destination).is_some()
 }
 use web_links::style_bare_links;
 
@@ -2530,7 +2546,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
         if let Some(mut link) = self.link.take() {
             if link.style_label
                 && !link.has_visible_label
-                && local_links::sidebar_file_link(&link.destination).is_some()
+                && sidebar_file_link(&link.destination).is_some()
             {
                 link.local_target_display = Some(
                     render_local_link_target(&link.destination, self.cwd.as_deref())
@@ -2628,7 +2644,7 @@ impl<'a, 'policy> Writer<'a, 'policy> {
 
     fn label_document_path(&self) -> Option<FileLink> {
         let link = self.link.as_ref().filter(|link| link.style_label)?;
-        local_links::sidebar_file_link(&link.destination)
+        sidebar_file_link(&link.destination)
     }
 
     fn document_label_span(&self, span: Span<'static>, path: FileLink) -> HyperlinkLine {

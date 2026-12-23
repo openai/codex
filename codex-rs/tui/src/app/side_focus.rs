@@ -158,7 +158,7 @@ impl App {
             self.zoomed_thread = None;
             self.sidebar_mut()
                 .show(SidebarContent::Document(id), PaneFocus::Sidebar);
-            self.refresh_visible_folder(server);
+            self.refresh_visible_snapshot(server);
             tui.frame_requester().schedule_frame();
             return Ok(());
         }

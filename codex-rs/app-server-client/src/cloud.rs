@@ -16,6 +16,8 @@ use codex_app_server_protocol::ThreadResumeResponse;
 use codex_app_server_protocol::ThreadSetNameParams;
 use codex_app_server_protocol::Turn;
 use codex_app_server_protocol::TurnStartParams;
+use codex_utils_path_uri::PathUri;
+use codex_utils_path_uri::RegisteredPath;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io;
@@ -505,6 +507,24 @@ impl CloudRequestHandle {
             biased;
             () = self.commands.closed() => Err(io::Error::other("Cloud backend closed").into()),
             page = crate::cloud_backend::read_reference_turns(client, self, thread_id, cursor, turn_limit, items_per_turn) => page,
+        }
+    }
+
+    /// Fetch a user-selected file without occupying the conversation command queue.
+    pub async fn read_file_preview(
+        &self,
+        root: &RegisteredPath,
+        path: &PathUri,
+        max_bytes: usize,
+    ) -> color_eyre::Result<Vec<u8>> {
+        let client = self
+            .native
+            .as_ref()
+            .ok_or_else(|| io::Error::other("Cloud file previews are unavailable"))?;
+        tokio::select! {
+            biased;
+            () = self.commands.closed() => Err(io::Error::other("Cloud backend closed").into()),
+            result = crate::cloud_backend::read_file(client, self, root, path, max_bytes) => result,
         }
     }
 

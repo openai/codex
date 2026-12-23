@@ -1,4 +1,4 @@
-//! Reads the desktop Cloud picker's runnable configurations for the bound account.
+//! Read Cloud environment configurations and workspace files for the bound account.
 
 use crate::Client;
 use crate::Error;
@@ -38,6 +38,50 @@ struct Page {
 }
 
 impl Client {
+    /// Read a bounded preview through the same policy-checked route as the desktop reader.
+    /// The path and its workspace root are file URIs on the originating computer.
+    pub async fn read_environment_file(
+        &self,
+        environment_id: &str,
+        root: &str,
+        path: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, Error> {
+        if matches!(environment_id, "" | "." | "..") {
+            return Err(Error::FilePreviewUnavailable);
+        }
+        let mut url = self.model_catalog_url.clone();
+        url.path_segments_mut()
+            .map_err(|_| Error::InvalidEndpoint)?
+            .clear()
+            .extend(["v1", "environments", environment_id, "file"]);
+        url.query_pairs_mut()
+            .extend_pairs([("root", root), ("path", path)]);
+        let response = self
+            .http
+            .current()
+            .get(url)
+            .headers(self.credentials.headers.clone())
+            .header("x-openai-product-sku", "codex")
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|_| Error::FilePreviewUnavailable)?;
+        if response.status() != http::StatusCode::OK {
+            return Err(Error::FilePreviewUnavailable);
+        }
+        let bytes =
+            bounded_response_bytes(response, max_bytes)
+                .await
+                .map_err(|error| match error {
+                    codex_http_client::TransportError::ResponseTooLarge { .. } => {
+                        Error::FilePreviewTooLarge
+                    }
+                    _ => Error::FilePreviewUnavailable,
+                })?;
+        Ok(bytes.into())
+    }
+
     /// Fetch both personal and workspace environments through the authenticated picker API.
     pub async fn list_saved_environments(&self) -> Result<Vec<SavedEnvironment>, Error> {
         tokio::time::timeout(CATALOG_TIMEOUT, async {

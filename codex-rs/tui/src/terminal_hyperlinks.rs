@@ -47,12 +47,18 @@ use crate::wrapping::RtOptions;
 // Destinations are repeated in every linked buffer cell. Leave oversized URLs as plain text.
 const MAX_HYPERLINK_DESTINATION_BYTES: usize = 8 * 1024;
 
+/// A Cloud reply can receive its computer after a link has scrolled into history.
+/// Every copy of the link reads the same binding, which cannot be redirected.
+pub(crate) type FileEnvironment =
+    Arc<std::sync::OnceLock<codex_protocol::items::MessageFileEnvironment>>;
+
 /// A link's spans and wrapped fragments share an occurrence. Bare URLs also
 /// need a source byte during streaming, but keep their original Tab behavior.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct LinkSource {
     pub(crate) id: Arc<()>,
     pub(crate) origin: LinkOrigin,
+    pub(crate) file_environment: Option<FileEnvironment>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -75,6 +81,20 @@ impl LinkSource {
         match self.origin {
             LinkOrigin::Markdown(offset) => Some(offset),
             LinkOrigin::Bare(_) | LinkOrigin::Plain => None,
+        }
+    }
+}
+
+/// Bind links in both incremental and completed output to their originating computer.
+pub(crate) fn bind_file_environment(
+    lines: &mut [HyperlinkLine],
+    environment: &Option<FileEnvironment>,
+) {
+    if let Some(environment) = environment {
+        for link in lines.iter_mut().flat_map(|line| &mut line.hyperlinks) {
+            if link.is_document() {
+                link.source.file_environment = Some(Arc::clone(environment));
+            }
         }
     }
 }
@@ -307,7 +327,10 @@ impl TerminalHyperlink {
             columns,
             destination: link.path,
             destination_kind: DestinationKind::Document(link.location),
-            source: LinkSource::default(),
+            source: LinkSource {
+                file_environment: link.environment,
+                ..LinkSource::default()
+            },
         }
     }
 
@@ -320,6 +343,7 @@ impl TerminalHyperlink {
             Some(ReaderLink::Document(FileLink {
                 path: self.destination.clone(),
                 location,
+                environment: self.source.file_environment.clone(),
             }))
         } else {
             self.terminal_destination().map(ReaderLink::External)

@@ -278,6 +278,7 @@ impl App {
                         OpenTarget::Document(crate::markdown_render::FileLink {
                             path: path.clone(),
                             location: None,
+                            environment: None,
                         })
                     } else if let Some(id) = tabs.choice(index) {
                         OpenTarget::Chat(id)

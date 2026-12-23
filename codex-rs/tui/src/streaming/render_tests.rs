@@ -148,6 +148,7 @@ fn incremental_file_citations_preserve_metadata_unicode_and_markdown() {
             crate::terminal_hyperlinks::ReaderLink::Document(crate::markdown_render::FileLink {
                 path: cwd.join(name).to_string_lossy().replace('\\', "/"),
                 location: None,
+                environment: None,
             })
         )])
     );
