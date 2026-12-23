@@ -529,6 +529,24 @@ enabled = true
             .join("plugins/.marketplace-plugin-source-staging")
             .exists()
     );
+
+    // Upgrades publish the new version before removing the old one.
+    let current = cached_plugin_root.with_file_name("3.0.0");
+    write_file(
+        &current.join(".codex-plugin/plugin.json"),
+        r#"{"name":"toolkit","interface":{"displayName":"Toolkit 3"}}"#,
+    );
+    let detail = manager
+        .read_plugin_detail_for_marketplace_plugin(&config, "debug", plugins.remove(0))
+        .await
+        .unwrap();
+    assert_eq!(detail.local_version.as_deref(), Some("3.0.0"));
+    let path = manager.cached_plugin_path(&detail.id, detail.local_version.as_deref());
+    assert_eq!(path.unwrap().as_path(), current);
+    assert_eq!(
+        detail.interface.unwrap().display_name.as_deref(),
+        Some("Toolkit 3")
+    );
 }
 
 #[tokio::test]

@@ -885,6 +885,14 @@ impl PluginsManager {
         codex_plugin_materialization::reconcile::pending_hook_trust_root(&self.store, &id)
     }
 
+    /// Build the cache path for an already selected version without scanning again.
+    pub fn cached_plugin_path(&self, key: &str, version: Option<&str>) -> Option<AbsolutePathBuf> {
+        let version = version?;
+        crate::store::validate_plugin_version_segment(version).ok()?;
+        let id = PluginId::parse(key).ok()?;
+        Some(self.store.plugin_root(&id, version))
+    }
+
     /// Return the version of the materialized remote package matching its catalog identity.
     pub fn local_remote_plugin_version(
         &self,
@@ -1534,6 +1542,7 @@ impl PluginsManager {
         }
         drop(cache);
 
+        RemotePluginScope::from_marketplace_name(&plugin_id.marketplace_name)?;
         let installation = self.store.active_plugin_installation(plugin_id)?;
         persisted_remote_plugin_id_for_installation(&installation)
     }
@@ -3166,9 +3175,9 @@ impl PluginsManager {
             None
         };
         let plugin = self
-            .read_plugin_detail_for_marketplace_plugin(
+            .read_plugin_detail(
                 config,
-                &marketplace_name,
+                plugin.plugin_id.clone(),
                 ConfiguredMarketplacePlugin {
                     id: plugin_key.clone(),
                     name: plugin.plugin_id.plugin_name,
@@ -3204,7 +3213,7 @@ impl PluginsManager {
         &self,
         config: &PluginsConfigInput,
         marketplace_name: &str,
-        plugin: ConfiguredMarketplacePlugin,
+        mut plugin: ConfiguredMarketplacePlugin,
     ) -> Result<PluginDetail, MarketplaceError> {
         if !self.restriction_product_matches(plugin.policy.products.as_deref()) {
             return Err(MarketplaceError::PluginNotFound {
@@ -3219,11 +3228,25 @@ impl PluginsManager {
                     PluginIdError::Invalid(message) => MarketplaceError::InvalidPlugin(message),
                 }
             })?;
-        let plugin_key = plugin_id.as_key();
-        if plugin.source.is_install_materialized() && !plugin.installed {
+        // A refresh may have changed the active version since this plugin was listed.
+        if plugin.installed_version.is_some() {
+            plugin.installed_version = self.store.active_plugin_version(&plugin_id);
+        }
+        self.read_plugin_detail(config, plugin_id, plugin).await
+    }
+
+    async fn read_plugin_detail(
+        &self,
+        config: &PluginsConfigInput,
+        plugin_id: PluginId,
+        plugin: ConfiguredMarketplacePlugin,
+    ) -> Result<PluginDetail, MarketplaceError> {
+        let version = plugin.installed_version;
+        let materialized = plugin.source.is_install_materialized();
+        if materialized && version.is_none() {
             let description = remote_plugin_install_required_description(&plugin.source);
             return Ok(PluginDetail {
-                id: plugin_key,
+                id: plugin.id,
                 name: plugin.name,
                 local_version: None,
                 description: Some(description),
@@ -3231,7 +3254,7 @@ impl PluginsManager {
                 policy: plugin.policy,
                 interface: plugin.interface,
                 keywords: plugin.keywords,
-                installed: plugin.installed,
+                installed: false,
                 enabled: plugin.enabled,
                 skills: Vec::new(),
                 disabled_skill_paths: HashSet::new(),
@@ -3246,12 +3269,8 @@ impl PluginsManager {
             });
         }
 
-        let source_path = if plugin.source.is_install_materialized() && plugin.installed {
-            self.store.active_plugin_root(&plugin_id).ok_or_else(|| {
-                MarketplaceError::InvalidPlugin(format!(
-                    "installed plugin cache entry is missing for {plugin_key}"
-                ))
-            })?
+        let source_path = if materialized && let Some(version) = &version {
+            self.store.plugin_root(&plugin_id, version)
         } else {
             let codex_home = self.codex_home.clone();
             let source = plugin.source.clone();
@@ -3363,13 +3382,13 @@ impl PluginsManager {
         Ok(PluginDetail {
             id: plugin.id,
             name: plugin.name,
-            local_version: manifest.version.clone(),
+            installed: version.is_some(),
+            local_version: version.or(manifest.version),
             description,
             source: plugin.source,
             policy: plugin.policy,
             interface,
             keywords: manifest.keywords,
-            installed: plugin.installed,
             enabled: plugin.enabled,
             skills: resolved_skills.skills,
             disabled_skill_paths: resolved_skills.disabled_skill_paths,

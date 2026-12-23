@@ -242,6 +242,8 @@ enabled = true
 
     assert_eq!(response.marketplaces.len(), 1);
     assert_eq!(response.marketplaces[0].name, "openai-api-curated");
+    let plugins = &response.marketplaces[0].plugins;
+    assert_eq!(plugins[0].local_version.as_deref(), Some("local"));
     assert_eq!(
         response.marketplaces[0]
             .plugins
@@ -1202,6 +1204,14 @@ async fn plugin_list_refreshes_plugins_from_each_cwd(
         })
         .collect::<Vec<_>>();
     for (name, version) in &expected_sources {
+        let market = response
+            .marketplaces
+            .iter()
+            .find(|m| m.name == *name)
+            .expect("expected a marketplace for each selected source");
+        let installed = if force_refetch { *version } else { "1.0.0" };
+        assert_eq!(market.plugins[0].local_version.as_deref(), Some(installed));
+
         let manifest = codex_home.path().join(format!(
             "plugins/cache/{name}/sample/{version}/.codex-plugin/plugin.json"
         ));
