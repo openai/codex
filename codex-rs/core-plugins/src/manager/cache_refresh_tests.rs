@@ -619,6 +619,7 @@ fn refresh_non_curated_plugin_cache_force_reinstalls_current_local_version() {
 
     assert!(
         refresh_non_curated_plugin_cache_with_mode(
+            LocalMarketplaceProvider,
             tmp.path(),
             &[AbsolutePathBuf::try_from(repo_root).unwrap()],
             ["sample-plugin@debug"],

@@ -3,6 +3,7 @@
 //! Reading plugin details from marketplace sources and the installed cache.
 
 use super::*;
+use crate::marketplace::find_marketplace_plugin;
 use crate::test_support::test_plugins_manager;
 use codex_protocol::protocol::HookEventName;
 use pretty_assertions::assert_eq;

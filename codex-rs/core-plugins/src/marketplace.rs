@@ -525,17 +525,31 @@ pub(crate) struct MarketplacePluginEntry {
 }
 
 impl MarketplacePluginEntry {
+    pub(crate) fn into_refresh_source(self) -> (MarketplacePluginSource, Option<String>) {
+        let fallback = self.manifest_fallback();
+        (
+            self.source,
+            fallback.has_metadata.then_some(fallback.contents),
+        )
+    }
+
+    fn manifest_fallback(&self) -> MarketplacePluginManifestFallback {
+        marketplace_plugin_manifest_fallback(
+            &self.id.plugin_name,
+            self.category.as_deref(),
+            &self.manifest_fields,
+        )
+    }
+
     pub(crate) fn load_manifest(self, manifest_cache: &ManifestCache) -> ResolvedMarketplacePlugin {
+        let manifest_fallback = self.manifest_fallback();
         let Self {
             id,
             policy,
             source,
             category,
-            manifest_fields,
+            ..
         } = self;
-        let name = &id.plugin_name;
-        let manifest_fallback =
-            marketplace_plugin_manifest_fallback(name, category.as_deref(), &manifest_fields);
 
         let manifest = match &source {
             MarketplacePluginSource::Local { path } => load_local_manifest(

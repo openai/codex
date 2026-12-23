@@ -77,7 +77,16 @@ pub trait PluginProvider: Send + Sync {
 
     /// Select sources before any discovery I/O. Empty means no implicit host discovery.
     fn marketplace_sources(&self, _query: MarketplaceQuery) -> MarketplaceSources {
-        MarketplaceSources::default()
+        MarketplaceSources {
+            local: self.local_marketplaces(),
+            remote: None,
+        }
+    }
+
+    /// Select the host's local layer for operations independent of account catalog
+    /// selection. Remote-only and snapshot providers never supply this layer.
+    fn local_marketplaces(&self) -> Option<LocalMarketplaceProvider> {
+        None
     }
 
     /// List configured marketplaces; account results are fetched separately by the host.

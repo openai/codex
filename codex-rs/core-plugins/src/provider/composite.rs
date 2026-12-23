@@ -58,6 +58,12 @@ impl FromIterator<Self> for ConfiguredMarketplaceListOutcome {
 }
 
 impl PluginProvider for CompositePluginProvider {
+    fn local_marketplaces(&self) -> Option<LocalMarketplaceProvider> {
+        self.layers
+            .iter()
+            .find_map(|layer| layer.local_marketplaces())
+    }
+
     fn marketplace_sources(&self, query: MarketplaceQuery) -> MarketplaceSources {
         let mut sources = MarketplaceSources::default();
         for next in self.map_marketplaces(|layer| layer.marketplace_sources(query)) {

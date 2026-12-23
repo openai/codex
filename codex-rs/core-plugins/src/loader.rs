@@ -1,3 +1,4 @@
+use crate::LocalMarketplaceProvider;
 use crate::PluginGitMode;
 use crate::app_mcp_routing::apply_app_mcp_routing_policy;
 use crate::app_mcp_routing::apps_route_available;
@@ -11,8 +12,6 @@ use crate::manifest::PluginManifestMcpServers;
 use crate::manifest::PluginManifestPaths;
 use crate::manifest::load_plugin_manifest_with_format;
 use crate::marketplace::MarketplacePluginSource;
-use crate::marketplace::find_marketplace_plugin;
-use crate::marketplace::list_marketplaces_with_home;
 use crate::marketplace::load_marketplace;
 use crate::marketplace_policy::configured_plugins_from_stack;
 use crate::npm_source::materialize_npm_plugin_source;
@@ -535,6 +534,7 @@ pub(crate) fn refresh_non_curated_plugin_cache(
     configured_plugin_keys: &[String],
 ) -> Result<bool, String> {
     collapse_non_curated_cache_refresh(refresh_non_curated_plugin_cache_with_mode(
+        LocalMarketplaceProvider,
         codex_home,
         additional_roots,
         configured_plugin_keys.iter().map(String::as_str),
@@ -544,6 +544,7 @@ pub(crate) fn refresh_non_curated_plugin_cache(
 }
 
 pub(crate) fn refresh_non_curated_plugin_cache_with_mode<'a>(
+    provider: LocalMarketplaceProvider,
     codex_home: &Path,
     additional_roots: &[AbsolutePathBuf],
     configured_plugin_keys: impl IntoIterator<Item = &'a str>,
@@ -580,60 +581,8 @@ pub(crate) fn refresh_non_curated_plugin_cache_with_mode<'a>(
         .collect::<HashSet<_>>();
 
     let store = PluginStore::try_new(codex_home.to_path_buf()).map_err(|err| err.to_string())?;
-    let marketplace_outcome = list_marketplaces_with_home(additional_roots, /*home_dir*/ None)
-        .map_err(|err| format!("failed to discover marketplaces for cache refresh: {err}"))?;
-    let mut plugin_sources = HashMap::<String, (MarketplacePluginSource, Option<String>)>::new();
-
-    for marketplace in marketplace_outcome.marketplaces {
-        if is_openai_curated_marketplace_name(&marketplace.name) {
-            continue;
-        }
-
-        for plugin in marketplace.plugins {
-            let plugin_id = match PluginId::new(plugin.name.clone(), marketplace.name.clone()) {
-                Ok(plugin_id) => plugin_id,
-                Err(PluginIdError::Invalid(message)) => {
-                    warn!(
-                        plugin = plugin.name,
-                        marketplace = marketplace.name,
-                        error = %message,
-                        "ignoring invalid plugin entry during cache refresh"
-                    );
-                    continue;
-                }
-            };
-            let plugin_key = plugin_id.as_key();
-            if !configured_non_curated_plugin_keys.contains(&plugin_key) {
-                continue;
-            }
-            if plugin_sources.contains_key(&plugin_key) {
-                warn!(
-                    plugin = plugin.name,
-                    marketplace = marketplace.name,
-                    "ignoring duplicate non-curated plugin entry during cache refresh"
-                );
-                continue;
-            }
-
-            let manifest_fallback = find_marketplace_plugin(&marketplace.path, &plugin.name)
-                .map(|resolved| {
-                    resolved
-                        .manifest_fallback
-                        .contents_if_has_metadata()
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|err| {
-                    warn!(
-                        plugin = plugin.name,
-                        marketplace = marketplace.name,
-                        error = %err,
-                        "failed to resolve marketplace plugin manifest fallback during cache refresh"
-                    );
-                    None
-                });
-            plugin_sources.insert(plugin_key, (plugin.source, manifest_fallback));
-        }
-    }
+    let plugin_sources =
+        provider.refresh_sources(additional_roots, &configured_non_curated_plugin_keys);
 
     let mut cache_refreshed = false;
     let mut refresh_errors = Vec::new();

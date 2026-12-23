@@ -23,6 +23,7 @@ pub use marketplace_context::PluginMarketplaceScope;
 use super::LoadedPlugin;
 use super::PluginLoadOutcome;
 use crate::CompositePluginProvider;
+use crate::LocalMarketplaceProvider;
 use crate::MarketplaceQuery;
 use crate::MarketplaceSources;
 use crate::PluginGitMode;
@@ -67,8 +68,6 @@ use crate::marketplace::MarketplacePluginManifestFallback;
 use crate::marketplace::MarketplacePluginPolicy;
 use crate::marketplace::MarketplacePluginSource;
 use crate::marketplace::ResolvedMarketplacePlugin;
-use crate::marketplace::find_installable_marketplace_plugin;
-use crate::marketplace::find_marketplace_plugin;
 use crate::marketplace::home_dir;
 use crate::marketplace::list_marketplace_manifests;
 use crate::marketplace::list_marketplaces_with_cache;
@@ -503,6 +502,7 @@ pub struct PluginListBackgroundTaskOptions {
 
 #[derive(Clone, PartialEq, Eq)]
 struct NonCuratedCacheRefreshRequest {
+    provider: LocalMarketplaceProvider,
     roots: Vec<AbsolutePathBuf>,
     configured_plugin_sources: Vec<NonCuratedPluginSource>,
     mode: NonCuratedCacheRefreshMode,
@@ -1044,6 +1044,10 @@ impl PluginsManager {
             remote_plugin_enabled,
             auth_mode,
         })
+    }
+
+    pub(crate) fn codex_home(&self) -> &Path {
+        &self.codex_home
     }
 
     pub fn plugin_provider(&self) -> &dyn PluginProvider {
@@ -2607,12 +2611,24 @@ impl PluginsManager {
         }
     }
 
+    fn local_marketplace_provider(
+        &self,
+        path: &AbsolutePathBuf,
+    ) -> Result<LocalMarketplaceProvider, MarketplaceError> {
+        self.plugin_provider().local_marketplaces().ok_or_else(|| {
+            MarketplaceError::MarketplaceNotFound {
+                path: path.to_path_buf(),
+            }
+        })
+    }
+
     fn resolve_installable_plugin(
         &self,
         config_layer_stack: &ConfigLayerStack,
         request: &PluginInstallRequest,
     ) -> Result<ResolvedMarketplacePlugin, PluginInstallError> {
-        let resolved = match find_installable_marketplace_plugin(
+        let provider = self.local_marketplace_provider(&request.marketplace_path)?;
+        let resolved = match provider.resolve_installable_plugin(
             &request.marketplace_path,
             &request.plugin_name,
             self.restriction_product,
@@ -2907,6 +2923,9 @@ impl PluginsManager {
         context: &PluginMarketplaceContext,
         include_openai_curated: bool,
     ) -> Result<ConfiguredMarketplaceListOutcome, MarketplaceError> {
+        if self.plugin_provider().local_marketplaces().is_none() {
+            return Ok(ConfiguredMarketplaceListOutcome::default());
+        }
         context.list_marketplaces(self, include_openai_curated)
     }
 
@@ -2916,7 +2935,7 @@ impl PluginsManager {
         additional_roots: &[AbsolutePathBuf],
         include_openai_curated: bool,
     ) -> Result<ConfiguredMarketplaceListOutcome, MarketplaceError> {
-        if !config.plugins_enabled {
+        if !config.plugins_enabled || self.plugin_provider().local_marketplaces().is_none() {
             return Ok(ConfiguredMarketplaceListOutcome::default());
         }
 
@@ -3050,7 +3069,7 @@ impl PluginsManager {
         config: &PluginsConfigInput,
         additional_roots: &[AbsolutePathBuf],
     ) -> Result<MarketplaceListOutcome, MarketplaceError> {
-        if !config.plugins_enabled {
+        if !config.plugins_enabled || self.plugin_provider().local_marketplaces().is_none() {
             return Ok(MarketplaceListOutcome::default());
         }
 
@@ -3089,7 +3108,8 @@ impl PluginsManager {
             return Err(MarketplaceError::PluginsDisabled);
         }
 
-        let plugin = find_marketplace_plugin(&request.marketplace_path, &request.plugin_name)?;
+        let provider = self.local_marketplace_provider(&request.marketplace_path)?;
+        let plugin = provider.resolve_plugin(&request.marketplace_path, &request.plugin_name)?;
         MarketplacePolicy::from_requirements(config.config_layer_stack.requirements())
             .validate_install(
                 &config.config_layer_stack,
@@ -3351,18 +3371,19 @@ impl PluginsManager {
                 config,
                 on_effective_plugins_changed.clone(),
             );
-            let should_spawn_marketplace_auto_upgrade = {
-                let mut state = match self.configured_marketplace_upgrade_state.write() {
-                    Ok(state) => state,
-                    Err(err) => err.into_inner(),
+            let should_spawn_marketplace_auto_upgrade =
+                self.plugin_provider().local_marketplaces().is_some() && {
+                    let mut state = match self.configured_marketplace_upgrade_state.write() {
+                        Ok(state) => state,
+                        Err(err) => err.into_inner(),
+                    };
+                    if state.in_flight {
+                        false
+                    } else {
+                        state.in_flight = true;
+                        true
+                    }
                 };
-                if state.in_flight {
-                    false
-                } else {
-                    state.in_flight = true;
-                    true
-                }
-            };
             if should_spawn_marketplace_auto_upgrade {
                 let manager = Arc::clone(self);
                 let config = config.clone();
@@ -3469,6 +3490,10 @@ impl PluginsManager {
         mode: PluginGitMode,
         reload_config: &ConfigLayerReload,
     ) -> Result<ConfiguredMarketplaceUpgradeOutcome, String> {
+        let provider = self
+            .plugin_provider()
+            .local_marketplaces()
+            .ok_or_else(|| "local marketplace upgrades are unavailable".to_string())?;
         let mut outcome = upgrade_configured_git_marketplaces_with_mode(
             self.codex_home.as_path(),
             &config.config_layer_stack,
@@ -3489,6 +3514,7 @@ impl PluginsManager {
                 self.codex_home.as_path(),
             );
             match refresh_non_curated_plugin_cache_with_mode(
+                provider,
                 self.codex_home.as_path(),
                 &outcome.upgraded_roots,
                 configured_plugins.keys().map(String::as_str),
@@ -3545,13 +3571,16 @@ impl PluginsManager {
         self: &Arc<Self>,
         context: &PluginMarketplaceContext,
     ) -> bool {
+        if self.plugin_provider().local_marketplaces().is_none() {
+            return false;
+        }
         let Ok(_refresh_permit) = self.non_curated_cache_refresh_lock.acquire().await else {
             return false;
         };
         let mut completion = self.non_curated_cache_refresh_completion.subscribe();
         let changed_sequence = completion.borrow_and_update().changed_sequence;
         let marketplaces =
-            match self.list_marketplaces_for_context(context, /*include_openai_curated*/ false) {
+            match context.list_marketplaces(self, /*include_openai_curated*/ false) {
                 Ok(outcome) => outcome.marketplaces,
                 Err(err) => {
                     warn!("failed to prepare non-curated plugin cache refresh: {err}");
@@ -3960,19 +3989,20 @@ impl PluginsManager {
         }
     }
 
-    fn refresh_non_curated_plugin_batch<'a>(
+    fn refresh_non_curated_plugin_batch(
         &self,
-        roots: &[AbsolutePathBuf],
-        plugin_keys: impl IntoIterator<Item = &'a str>,
-        mode: NonCuratedCacheRefreshMode,
-        git_mode: PluginGitMode,
+        request: &NonCuratedCacheRefreshRequest,
     ) -> NonCuratedPluginBatchOutcome {
         match refresh_non_curated_plugin_cache_with_mode(
+            request.provider,
             self.codex_home.as_path(),
-            roots,
-            plugin_keys,
-            mode,
-            git_mode,
+            &request.roots,
+            request
+                .configured_plugin_sources
+                .iter()
+                .map(|plugin| plugin.plugin_key.as_str()),
+            request.mode,
+            request.git_mode,
         ) {
             Ok(refresh_outcome) => {
                 if refresh_outcome.cache_refreshed {
@@ -4024,15 +4054,7 @@ impl PluginsManager {
                 return;
             };
 
-            let outcome = self.refresh_non_curated_plugin_batch(
-                &request.roots,
-                request
-                    .configured_plugin_sources
-                    .iter()
-                    .map(|plugin| plugin.plugin_key.as_str()),
-                request.mode,
-                request.git_mode,
-            );
+            let outcome = self.refresh_non_curated_plugin_batch(&request);
 
             let mut state = match self.non_curated_cache_refresh_state.write() {
                 Ok(state) => state,
@@ -4081,7 +4103,7 @@ impl PluginsManager {
         ConfiguredPluginStates { installed, enabled }
     }
 
-    fn marketplace_roots(
+    pub(crate) fn marketplace_roots(
         &self,
         config: &PluginsConfigInput,
         additional_roots: &[AbsolutePathBuf],

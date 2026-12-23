@@ -4,10 +4,6 @@
 use super::PluginsConfigInput;
 use super::PluginsManager;
 use crate::LoadedPlugin;
-use crate::marketplace::MarketplacePluginInstallPolicy;
-use crate::marketplace::home_dir;
-use crate::marketplace::list_marketplace_manifests;
-use crate::marketplace_policy::MarketplacePolicy;
 use codex_app_server_protocol::PluginInstallPolicy;
 use codex_config::ConfigLayerSource;
 use codex_plugin::prompt_safe_plugin_description;
@@ -124,43 +120,16 @@ impl PluginsManager {
         if local.is_empty() {
             return metadata;
         }
-        let roots = self.marketplace_roots(
-            config,
-            std::slice::from_ref(cwd),
-            /*include_openai_curated*/ true,
-        );
-        let layers = layers.clone();
-        let codex_home = self.codex_home.clone();
-        let defaults = tokio::task::spawn_blocking(move || {
-            let policy = MarketplacePolicy::from_requirements(layers.requirements());
-            let mut defaults = Vec::new();
-            list_marketplace_manifests(&roots, home_dir().as_deref(), |path, manifest| {
-                policy
-                    .validate_install(&layers, codex_home.as_path(), path, &manifest.name)
-                    .ok()?;
-                for entry in manifest.into_entries(path).2 {
-                    let id = entry.id.as_key();
-                    if local.remove(&id)
-                        && entry.policy.installation
-                            == MarketplacePluginInstallPolicy::InstalledByDefault
-                    {
-                        defaults.push(id);
-                    }
-                }
-                Some(())
-            });
-            defaults
-        })
-        .await;
-        match defaults {
-            Ok(ids) => {
-                for id in ids {
-                    if let Some(record) = metadata.plugins.get_mut(&id) {
-                        record.priority = PluginPriority::MarketplaceDefault;
-                    }
-                }
+        let Some(provider) = self.plugin_provider().local_marketplaces() else {
+            return metadata;
+        };
+        let defaults = provider
+            .marketplace_default_plugin_ids(self, config, cwd, local)
+            .await;
+        for id in defaults {
+            if let Some(record) = metadata.plugins.get_mut(&id) {
+                record.priority = PluginPriority::MarketplaceDefault;
             }
-            Err(error) => tracing::warn!(%error, "could not classify local plugin defaults"),
         }
         metadata
     }
