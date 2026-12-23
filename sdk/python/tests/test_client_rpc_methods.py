@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from openai_codex._runtime_requirements import CheckoutCapabilities
 from openai_codex.client import CodexClient, _params_dict
-from openai_codex.errors import CodexError
+from openai_codex.errors import CodexError, InvalidParamsError
 from openai_codex.generated.notification_registry import notification_turn_id
 from openai_codex.generated.v2_all import (
     AbsolutePathBuf,
@@ -669,6 +669,28 @@ def test_goal_notification_router_routes_by_thread_id() -> None:
         "item/agentMessage/delta",
         "continued",
     )
+
+
+@pytest.mark.parametrize("code", [None, [], "invalid"])
+def test_malformed_rpc_error_reaches_the_waiting_request(code) -> None:
+    router = CodexClient()._router
+    waiter = router.create_response_waiter("request")
+    router.route_response({"id": "request", "error": {"code": code}})
+
+    error = waiter.get_nowait()
+    assert isinstance(error, CodexError)
+    assert str(error) == "Malformed JSON-RPC error response"
+
+
+@pytest.mark.parametrize("code", [-32602, "-32602"])
+def test_rpc_error_code_selects_the_typed_exception(code) -> None:
+    router = CodexClient()._router
+    waiter = router.create_response_waiter("request")
+    router.route_response({"id": "request", "error": {"code": code, "message": "Bad input"}})
+
+    error = waiter.get_nowait()
+    assert isinstance(error, InvalidParamsError)
+    assert error.message == "Bad input"
 
 
 def test_client_reader_routes_interleaved_turn_notifications_by_turn_id() -> None:

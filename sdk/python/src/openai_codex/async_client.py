@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from typing import AsyncIterator, Callable, ParamSpec, TypeVar
@@ -79,16 +78,6 @@ class AsyncCodexClient:
     ) -> ReturnT:
         """Run a blocking sync-client operation without blocking the event loop."""
         return await asyncio.to_thread(fn, *args, **kwargs)
-
-    @staticmethod
-    def _next_from_iterator(
-        iterator: Iterator[AgentMessageDeltaNotification],
-    ) -> tuple[bool, AgentMessageDeltaNotification | None]:
-        """Convert StopIteration into a value that can cross asyncio.to_thread."""
-        try:
-            return True, next(iterator)
-        except StopIteration:
-            return False, None
 
     async def start(self) -> None:
         """Start the wrapped sync client in a worker thread."""
@@ -403,11 +392,9 @@ class AsyncCodexClient:
     ) -> AsyncIterator[AgentMessageDeltaNotification]:
         """Stream text deltas from one turn without monopolizing the event loop."""
         iterator = self._sync.stream_text(thread_id, text, params)
-        while True:
-            has_value, chunk = await asyncio.to_thread(
-                self._next_from_iterator,
-                iterator,
-            )
-            if not has_value:
-                break
+
+        def next_chunk() -> AgentMessageDeltaNotification | None:
+            return next(iterator, None)
+
+        while (chunk := await asyncio.to_thread(next_chunk)) is not None:
             yield chunk

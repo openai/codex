@@ -213,8 +213,9 @@ def _logical_notification(notification: Notification, logical_turn_id: str) -> N
             notification.method,
             payload.model_copy(update={"turn_id": logical_turn_id}),
         )
-    if hasattr(payload, "turn"):
-        logical_turn = payload.turn.model_copy(update={"id": logical_turn_id})
+    turn = getattr(payload, "turn", None)
+    if isinstance(turn, Turn):
+        logical_turn = turn.model_copy(update={"id": logical_turn_id})
         return Notification(
             notification.method,
             payload.model_copy(update={"turn": logical_turn}),

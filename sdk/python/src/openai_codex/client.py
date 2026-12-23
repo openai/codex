@@ -9,7 +9,7 @@ from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator, TypeVar
+from typing import Callable, Generator, Iterator, TypeVar
 
 from pydantic import BaseModel
 
@@ -96,8 +96,9 @@ def _params_dict(
 ) -> JsonObject:
     if params is None:
         return {}
-    if hasattr(params, "model_dump"):
-        dumped = params.model_dump(
+    model_dump = getattr(params, "model_dump", None)
+    if callable(model_dump):
+        dumped = model_dump(
             by_alias=True,
             exclude_none=True,
             mode="json",
@@ -669,7 +670,7 @@ class CodexClient:
                     -32600,
                     f"thread has an active goal operation: {thread_id}",
                 )
-            payload = {
+            payload: JsonObject = {
                 **_params_dict(params),
                 "threadId": thread_id,
                 "input": self._normalize_input_items(input_items),
@@ -682,7 +683,7 @@ class CodexClient:
                 return started, subscription
 
     @contextmanager
-    def _thread_start_lock(self, thread_id: str) -> Iterator[None]:
+    def _thread_start_lock(self, thread_id: str) -> Generator[None, None, None]:
         with self._thread_start_locks_guard:
             entry = self._thread_start_locks.get(thread_id)
             if entry is None:
@@ -823,12 +824,12 @@ class CodexClient:
     def _normalize_input_items(
         self,
         input_items: list[JsonObject] | JsonObject | str,
-    ) -> list[JsonObject]:
+    ) -> list[JsonValue]:
         if isinstance(input_items, str):
             return [{"type": "text", "text": input_items}]
         if isinstance(input_items, dict):
             return [input_items]
-        return input_items
+        return list(input_items)
 
     def _default_approval_handler(self, method: str, params: JsonObject | None) -> JsonObject:
         """Accept approval requests when the caller did not provide a handler."""
@@ -841,11 +842,9 @@ class CodexClient:
     def _start_stderr_drain_thread(self) -> None:
         if self._proc is None or self._proc.stderr is None:
             return
+        stderr = self._proc.stderr
 
         def _drain() -> None:
-            stderr = self._proc.stderr
-            if stderr is None:
-                return
             for line in stderr:
                 self._stderr_lines.append(line.rstrip("\n"))
 

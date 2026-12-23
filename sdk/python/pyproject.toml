@@ -34,6 +34,7 @@ test = [
 dev = [
   { include-group = "test" },
   { include-group = "format" },
+  "ty==1.0.0",
 ]
 
 [tool.codex.codegen]
@@ -42,6 +43,10 @@ schema-dir = "../../codex-rs/app-server-protocol/schema/json"
 [tool.pytest.ini_options]
 addopts = "-q"
 testpaths = ["tests"]
+
+[tool.ty.src]
+include = ["src", "tests/test_structured_output.py"]
+exclude = ["src/openai_codex/generated"]
 
 [tool.ruff]
 target-version = "py310"

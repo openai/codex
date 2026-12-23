@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Iterator, overload
+from typing import AsyncGenerator, AsyncIterator, Generator, Iterator, cast, overload
 
 from pydantic import BaseModel
 
@@ -925,7 +925,7 @@ class TurnHandle:
 
     def run(self) -> TurnResult:
         """Consume the turn stream and return its completed result."""
-        stream = self.stream()
+        stream = cast(Generator[Notification, None, None], self.stream())
         try:
             return _collect_turn_result(stream, turn_id=self.id)
         finally:
@@ -983,7 +983,7 @@ class AsyncTurnHandle:
 
     async def run(self) -> TurnResult:
         """Consume the turn stream and return its completed result."""
-        stream = self.stream()
+        stream = cast(AsyncGenerator[Notification, None], self.stream())
         try:
             return await _collect_async_turn_result(stream, turn_id=self.id)
         finally:

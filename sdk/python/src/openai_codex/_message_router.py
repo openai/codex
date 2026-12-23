@@ -6,7 +6,7 @@ import weakref
 from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Iterator
+from typing import Generator
 
 from ._goal import _GoalOperationState
 from .errors import CodexError, TransportClosedError, map_jsonrpc_error
@@ -142,7 +142,7 @@ class MessageRouter:
         return item
 
     @contextmanager
-    def pending_turn(self, thread_id: str) -> Iterator[dict[str, int]]:
+    def pending_turn(self, thread_id: str) -> Generator[dict[str, int], None, None]:
         """Buffer events from the point a turn/start request is sent."""
         with self._lock:
             cursors = {turn_id: state.next_event for turn_id, state in self._turn_states.items()}
@@ -267,15 +267,17 @@ class MessageRouter:
         if "error" in msg:
             err = msg["error"]
             if isinstance(err, dict):
-                waiter.put(
-                    map_jsonrpc_error(
-                        int(err.get("code", -32000)),
-                        str(err.get("message", "unknown")),
-                        err.get("data"),
+                raw_code = err.get("code", -32000)
+                try:
+                    code = int(raw_code) if isinstance(raw_code, (int, float, str)) else None
+                except (ValueError, OverflowError):
+                    code = None
+                if code is not None:
+                    waiter.put(
+                        map_jsonrpc_error(code, str(err.get("message", "unknown")), err.get("data"))
                     )
-                )
-            else:
-                waiter.put(CodexError("Malformed JSON-RPC error response"))
+                    return
+            waiter.put(CodexError("Malformed JSON-RPC error response"))
             return
 
         waiter.put(msg.get("result"))
