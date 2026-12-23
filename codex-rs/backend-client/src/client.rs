@@ -23,6 +23,7 @@ use codex_login::default_client::get_codex_user_agent;
 use codex_login::token_data::IdTokenInfoError;
 use codex_login::token_data::parse_chatgpt_jwt_claims;
 use codex_model_provider::ClientAuth;
+use codex_protocol::ThreadId;
 use codex_protocol::account::PlanType as AccountPlanType;
 use codex_protocol::protocol::CreditsSnapshot;
 use codex_protocol::protocol::RateLimitReachedType;
@@ -60,6 +61,15 @@ pub use chatgpt_turn_cost::ChatgptThreadTurnCosts;
 pub use chatgpt_turn_cost::ChatgptTurnCost;
 pub use thread_usage::ThreadUsage;
 pub use thread_usage::ThreadUsageBreakdownGroup;
+
+/// Receipt failures contain no request data or response body.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DeleteRequestError {
+    Auth,
+    Timeout,
+    Transport,
+    UnexpectedStatus(StatusCode),
+}
 
 #[derive(Debug)]
 pub enum RequestError {
@@ -558,6 +568,49 @@ impl Client {
         const MAX_RESPONSE_BYTES: usize = 64 * 1024;
         let body = codex_http_client::bounded_response_bytes(response, MAX_RESPONSE_BYTES).await?;
         Ok(serde_json::from_slice::<Transcript>(&body)?.text)
+    }
+
+    /// Require one acknowledgment for all eligible threads before local deletion.
+    pub async fn record_local_thread_delete_requests(
+        &self,
+        thread_ids: &[ThreadId],
+        user_id: &str,
+        account_id: &str,
+    ) -> Result<(), DeleteRequestError> {
+        let url = format!("{}/codex/analytics-events/events", self.base_url);
+        self.auth
+            .validate_destination(&self.base_url, &url)
+            .map_err(|_| DeleteRequestError::Auth)?;
+        let events: Vec<_> = thread_ids
+            .iter()
+            .map(|thread_id| {
+                serde_json::json!({
+                    "event_type": "codex_local_thread_delete_event",
+                    "event_params": {
+                        "thread_id": thread_id,
+                        "user_id": user_id,
+                        "account_id": account_id,
+                    }
+                })
+            })
+            .collect();
+        let response = self
+            .request(Method::POST, &url)
+            .headers(self.headers().await.map_err(|_| DeleteRequestError::Auth)?)
+            .json(&serde_json::json!({"events": events}))
+            .send()
+            .await
+            .map_err(|err| {
+                if err.is_timeout() {
+                    DeleteRequestError::Timeout
+                } else {
+                    DeleteRequestError::Transport
+                }
+            })?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            status => Err(DeleteRequestError::UnexpectedStatus(status)),
+        }
     }
 
     pub async fn get_rate_limits(&self) -> Result<RateLimitSnapshot> {

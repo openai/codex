@@ -892,6 +892,9 @@
             "auth_elicitation": {
               "type": "boolean"
             },
+            "backend_first_thread_delete": {
+              "type": "boolean"
+            },
             "background_paginated_rollout_migration": {
               "type": "boolean"
             },
@@ -8783,6 +8786,9 @@
           "type": "boolean"
         },
         "auth_elicitation": {
+          "type": "boolean"
+        },
+        "backend_first_thread_delete": {
           "type": "boolean"
         },
         "background_paginated_rollout_migration": {

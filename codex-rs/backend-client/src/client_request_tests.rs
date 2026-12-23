@@ -125,6 +125,52 @@ fn only_chatgpt_requests_validate_fedramp_claims() {
 }
 
 #[tokio::test]
+async fn thread_delete_request_requires_explicit_acknowledgment() -> Result<()> {
+    let thread_id = ThreadId::new();
+    for status in [204, 200, 307, 422, 503] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/backend-api/codex/analytics-events/events"))
+            .and(header("authorization", "Bearer test-token"))
+            .and(header("chatgpt-account-id", "test-account"))
+            .and(body_json(serde_json::json!({
+                "events": [{
+                    "event_type": "codex_local_thread_delete_event",
+                    "event_params": {
+                        "thread_id": thread_id.to_string(),
+                        "user_id": "user-test",
+                        "account_id": "test-account",
+                    }
+                }]
+            })))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = Client::new_without_redirects(
+            format!("{}/backend-api", server.uri()),
+            HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+        )
+        .with_bearer_token("test-token".into())?
+        .with_chatgpt_account_id("test-account");
+        let expected = match status {
+            204 => Ok(()),
+            other => Err(DeleteRequestError::UnexpectedStatus(StatusCode::from_u16(
+                other,
+            )?)),
+        };
+        assert_eq!(
+            client
+                .record_local_thread_delete_requests(&[thread_id], "user-test", "test-account")
+                .await,
+            expected,
+            "HTTP {status}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn client_preserves_supplied_factory_and_typed_policy_denial() {
     let controller = codex_http_client::NetworkPolicyController::default();
     let client = Client::new(

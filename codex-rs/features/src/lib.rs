@@ -118,6 +118,8 @@ pub enum Feature {
     DaybreakProgramPropagation,
     /// Restrict CLI resume of attributed local threads to their creator.
     CliResumeAccountCheck,
+    /// Require a backend acknowledgment before deleting an eligible local thread.
+    BackendFirstThreadDelete,
     /// Fetch Statsig decisions for this harness.
     StatsigGates,
     /// Removed no-op; use `tui.fullscreen_transcript` instead.
@@ -1297,6 +1299,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::CliResumeAccountCheck,
         audience: Audience::General,
         key: "cli_resume_account_check",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::BackendFirstThreadDelete,
+        audience: Audience::General,
+        key: "backend_first_thread_delete",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
