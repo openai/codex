@@ -579,7 +579,6 @@ pub(crate) enum CompactedHistoryInstallation<'a> {
     AudioBudget {
         snapshot: &'a ContextManager,
         step: &'a StepContext,
-        started_item: &'a TurnItem,
     },
     Complete(
         CompactedHistoryMetadata,
@@ -5686,11 +5685,7 @@ impl Session {
             let complete_replacement =
                 matches!(&installation, CompactedHistoryInstallation::Complete(..));
             let replacement = match installation {
-                CompactedHistoryInstallation::AudioBudget {
-                    snapshot,
-                    step,
-                    started_item,
-                } => {
+                CompactedHistoryInstallation::AudioBudget { snapshot, step } => {
                     if !state.history.same_audio_input(snapshot) {
                         return false;
                     }
@@ -5719,7 +5714,7 @@ impl Session {
                             compaction_model_hash: None,
                             reviewer_compaction_hash: None,
                         },
-                        started_item: Some((&step.turn, started_item)),
+                        started_item: None,
                     }
                 }
                 CompactedHistoryInstallation::Complete(metadata, _) => {

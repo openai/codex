@@ -1,5 +1,6 @@
 //! Bound decoded audio at a context-window boundary. Sampling installs its
-//! replacement through the normal compaction checkpoint and replay path.
+//! replacement through the normal compaction checkpoint and replay path
+//! without announcing a conversation compaction to clients.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -297,26 +298,18 @@ pub(crate) async fn install_checkpoint(
     snapshot: &ContextManager,
     items: Vec<ResponseItemEnvelope>,
 ) -> bool {
-    let turn = &step.turn;
-    let item = crate::compact::new_compaction_item(sess);
-    let installation = CompactedHistoryInstallation::AudioBudget {
-        snapshot,
-        step,
-        started_item: &item,
-    };
     if !sess
         .replace_compacted_history(
             items,
             step.to_turn_context_item(),
             snapshot.world_state_baseline().cloned().unwrap_or_default(),
             BTreeSet::new(),
-            installation,
+            CompactedHistoryInstallation::AudioBudget { snapshot, step },
         )
         .await
     {
         return false;
     }
-    sess.recompute_token_usage(turn).await;
-    sess.emit_turn_item_completed(turn, item).await;
+    sess.recompute_token_usage(&step.turn).await;
     true
 }

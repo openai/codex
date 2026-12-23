@@ -127,9 +127,8 @@ async fn audio_checkpoint_rejects_concurrent_append_and_preserves_checkpoint_pro
 
 #[tokio::test]
 async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
-    let (session, turn) = make_session_and_context().await;
-    let session = Arc::new(session);
-    let step = StepContext::for_test(Arc::new(turn));
+    let (session, turn, events) = make_session_and_context_with_rx().await;
+    let step = StepContext::for_test(turn);
     let upload = |id: &str| {
         serde_json::from_value::<ResponseItem>(serde_json::json!({
             "type":"message", "role":"user", "content":[{"type":"input_audio","file_id":id}]
@@ -166,6 +165,12 @@ async fn audio_checkpoint_only_edits_occurrences_in_the_projected_request() {
         plan.install(&session, &step, &snapshot, &mut ran_pre_compact)
             .await
             .expect("install audio checkpoint")
+    );
+    let messages =
+        std::iter::from_fn(|| events.try_recv().ok().map(|event| event.msg)).collect::<Vec<_>>();
+    assert!(
+        matches!(messages.as_slice(), [EventMsg::TokenCount(_)]),
+        "an audio-only checkpoint should only refresh token usage: {messages:?}"
     );
 
     let installed = session.clone_history().await;
