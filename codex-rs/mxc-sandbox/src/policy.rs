@@ -666,6 +666,8 @@ fn inaccessible_volume(error: &std::io::Error) -> bool {
         use windows_sys::Win32::Foundation::ERROR_NO_MEDIA_IN_DRIVE;
         use windows_sys::Win32::Foundation::ERROR_NOT_READY;
         use windows_sys::Win32::Foundation::ERROR_UNRECOGNIZED_VOLUME;
+        use windows_sys::Win32::Foundation::FVE_E_LOCKED_VOLUME;
+        const LOCKED_VOLUME: u32 = FVE_E_LOCKED_VOLUME as u32;
         // Windows assigns drive letters even when the media has no readable filesystem.
         matches!(
             error.raw_os_error().map(|code| code as u32),
@@ -676,6 +678,7 @@ fn inaccessible_volume(error: &std::io::Error) -> bool {
                     | ERROR_NOT_READY
                     | ERROR_NO_MEDIA_IN_DRIVE
                     | ERROR_UNRECOGNIZED_VOLUME
+                    | LOCKED_VOLUME
             )
         )
     }
