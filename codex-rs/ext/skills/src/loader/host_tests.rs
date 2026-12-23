@@ -153,7 +153,7 @@ async fn stalled_skill_read_preserves_other_skills() {
     assert_stalled_read_skips_skill(
         &root,
         stalled,
-        "stalled/SKILL.md",
+        StalledRead::File("stalled/SKILL.md"),
         format!("failed to read file: {timeout}"),
     )
     .await;
@@ -171,14 +171,29 @@ async fn stalled_metadata_read_does_not_expose_a_restricted_skill() {
     assert_stalled_read_skips_skill(
         &root,
         skill,
-        "private/agents/openai.yaml",
+        StalledRead::File("private/agents/openai.yaml"),
         "timed out reading openai.yaml".to_string(),
     )
     .await;
 }
 
 #[tokio::test(start_paused = true)]
-async fn stalled_manifest_read_does_not_expose_an_unqualified_skill() {
+async fn stalled_metadata_probe_skips_the_skill() {
+    let root = TempDir::new().expect("root temp dir");
+    let skill = write_skill(&root, "private", "name: private\ndescription: Private");
+    // An agents directory without a visible openai.yaml makes both loaders probe the file.
+    fs::create_dir(root.path().join("private/agents")).expect("metadata dir");
+    assert_stalled_read_skips_skill(
+        &root,
+        skill,
+        StalledRead::Metadata("private/agents/openai.yaml"),
+        "timed out reading openai.yaml".to_string(),
+    )
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_manifest_lookup_does_not_expose_an_unqualified_skill() {
     let root = TempDir::new().expect("root temp dir");
     let skill = write_skill(
         &root,
@@ -188,26 +203,38 @@ async fn stalled_manifest_read_does_not_expose_an_unqualified_skill() {
     let manifest = "pack/.codex-plugin/plugin.json";
     fs::create_dir_all(root.path().join("pack/.codex-plugin")).expect("manifest dir");
     fs::write(root.path().join(manifest), r#"{"name":"linked"}"#).expect("manifest");
-    assert_stalled_read_skips_skill(
-        &root,
-        skill,
-        manifest,
-        "timed out reading plugin manifest".to_string(),
-    )
-    .await;
+    for blocked in [StalledRead::File(manifest), StalledRead::Metadata(manifest)] {
+        assert_stalled_read_skips_skill(
+            &root,
+            skill.clone(),
+            blocked,
+            "timed out reading plugin manifest".to_string(),
+        )
+        .await;
+    }
+}
+
+enum StalledRead<'a> {
+    File(&'a str),
+    Metadata(&'a str),
 }
 
 async fn assert_stalled_read_skips_skill(
     root: &TempDir,
     stalled: AbsolutePathBuf,
-    blocked_file: &str,
+    blocked: StalledRead<'_>,
     message: String,
 ) {
     let healthy = write_skill(root, "healthy", "name: healthy\ndescription: Healthy");
     let root_uri = PathUri::from_host_native_path(fs::canonicalize(root.path()).unwrap()).unwrap();
     let mut recording =
         RecordingFileSystem::new(LOCAL_FS.as_ref(), ManifestMetadataBehavior::Immediate);
-    recording.blocked_read_file = Some(root_uri.join(blocked_file).unwrap());
+    match blocked {
+        StalledRead::File(path) => recording.blocked_read_file = Some(root_uri.join(path).unwrap()),
+        StalledRead::Metadata(path) => {
+            recording.blocked_metadata = Some(root_uri.join(path).unwrap())
+        }
+    }
     let fs: Arc<dyn ExecutorFileSystem> = Arc::new(recording);
     let access = FileSystemEnvironmentAccessor::unrestricted(&fs);
 
@@ -253,6 +280,45 @@ async fn assert_stalled_read_skips_skill(
             message
         }]
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_canonicalization_skips_only_the_affected_root_or_skill() {
+    let fixture = PluginSkillFixture::new();
+    write_skill(
+        &fixture.root,
+        "skills/healthy",
+        "name: healthy\ndescription: Healthy",
+    );
+    for (path, expected) in [
+        (fixture.plugin_root.join("skills"), vec![]),
+        (fixture.plugin_root.clone(), vec![]),
+        (fixture.skill_path.clone(), vec!["plugin:healthy"]),
+    ] {
+        let mut recording =
+            RecordingFileSystem::new(LOCAL_FS.as_ref(), ManifestMetadataBehavior::Immediate);
+        recording.blocked_canonicalize = Some(PathUri::from_abs_path(&path));
+        let fs: Arc<dyn ExecutorFileSystem> = Arc::new(recording);
+        let access = FileSystemEnvironmentAccessor::unrestricted(&fs);
+        let mut root = fixture.host_root();
+        root.file_system = &access;
+
+        let start = tokio::time::Instant::now();
+        let snapshot =
+            tokio::time::timeout(Duration::from_secs(/*secs*/ 61), load_host_skill_root(root))
+                .await
+                .expect("stalled canonicalization should time out");
+
+        assert_eq!(start.elapsed(), Duration::from_secs(/*secs*/ 60));
+        assert_eq!(
+            snapshot
+                .skills
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
 }
 
 #[tokio::test]

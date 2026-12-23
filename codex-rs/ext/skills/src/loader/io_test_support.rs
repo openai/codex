@@ -37,6 +37,8 @@ pub(super) struct RecordingFileSystem<'a> {
     skill_read_started_notify: Notify,
     pub(super) blocked_walk_root: Option<PathUri>,
     pub(super) blocked_read_file: Option<PathUri>,
+    pub(super) blocked_metadata: Option<PathUri>,
+    pub(super) blocked_canonicalize: Option<PathUri>,
     pub(super) blocked_walk_gate: Semaphore,
     pub(super) walk_started: Notify,
 }
@@ -63,6 +65,8 @@ impl<'a> RecordingFileSystem<'a> {
             skill_read_started_notify: Notify::new(),
             blocked_walk_root: None,
             blocked_read_file: None,
+            blocked_metadata: None,
+            blocked_canonicalize: None,
             blocked_walk_gate: Semaphore::new(/*permits*/ 0),
             walk_started: Notify::new(),
         }
@@ -95,6 +99,9 @@ impl ExecutorFileSystem for RecordingFileSystem<'_> {
         path: &'a PathUri,
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, PathUri> {
+        if self.blocked_canonicalize.as_ref() == Some(path) {
+            return Box::pin(std::future::pending());
+        }
         self.inner.canonicalize(path, sandbox)
     }
 
@@ -155,6 +162,9 @@ impl ExecutorFileSystem for RecordingFileSystem<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(path.clone());
+        if self.blocked_metadata.as_ref() == Some(path) {
+            return Box::pin(std::future::pending());
+        }
         if matches!(
             self.manifest_metadata_behavior,
             ManifestMetadataBehavior::WaitForSkillRead

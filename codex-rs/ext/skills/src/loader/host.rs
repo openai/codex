@@ -1,9 +1,9 @@
 use std::collections::HashMap;
+use std::io;
 use std::sync::Arc;
 
 use codex_exec_server::EnvironmentAccess;
 use codex_exec_server::EnvironmentAccessKey;
-use codex_exec_server::GetMetadataOptions;
 use codex_protocol::protocol::SkillScope;
 use codex_skills::ParsedSkillFrontmatter;
 use codex_skills::SkillError;
@@ -26,7 +26,9 @@ use super::discovery::SkillDiscovery;
 use super::discovery::SkillDiscoveryLayout;
 use super::discovery::SkillMetadataDiscovery;
 use super::discovery::discover_skills;
+use super::discovery::get_discovery_metadata;
 use super::discovery::read_discovery_file;
+use super::discovery::with_discovery_timeout;
 use super::metadata::LoadedSkillMetadata;
 use super::metadata::load_host_skill_metadata;
 use super::metadata::sanitize_single_line;
@@ -108,10 +110,11 @@ impl<'a> HostSkillRoot<'a> {
     }
 }
 
-/// Skills and errors loaded from one canonical host root.
+/// Skills and errors loaded from one host root.
 #[derive(Clone)]
 pub(crate) struct HostSkillRootSnapshot {
     pub(crate) root: AbsolutePathBuf,
+    pub(super) root_timed_out: bool,
     pub(crate) skills: Vec<SkillMetadata>,
     pub(crate) skill_discovery_path_by_path: Arc<HashMap<PathUri, PathUri>>,
     pub(crate) errors: Vec<SkillError>,
@@ -127,11 +130,14 @@ struct ResolvedDiscoveredSkill {
 
 pub(crate) async fn load_host_skill_root(root: HostSkillRoot<'_>) -> HostSkillRootSnapshot {
     let is_agent_plugin = root.discovery_mode() == SkillDiscoveryMode::DirectChildren;
-    let canonical_root = canonicalize_for_skill_identity(root.file_system, &root.path).await;
-    let (skills, skill_discovery_path_by_path, errors) =
-        load_skills_under_root(&root, &canonical_root).await;
+    let canonical_root = canonicalize_skill_root(root.file_system, &root.path).await;
+    let (skills, skill_discovery_path_by_path, errors) = match &canonical_root {
+        Ok(path) => load_skills_under_root(&root, path).await,
+        Err(error) => (Vec::new(), Arc::default(), vec![error.clone()]),
+    };
     HostSkillRootSnapshot {
-        root: canonical_root,
+        root_timed_out: canonical_root.is_err(),
+        root: canonical_root.unwrap_or(root.path),
         skills,
         skill_discovery_path_by_path,
         errors,
@@ -151,7 +157,10 @@ async fn load_skills_under_root(
     let file_system = skill_root.file_system;
     let plugin_identity = skill_root.plugin_identity();
     let plugin_root = match skill_root.plugin_root() {
-        Some(plugin_root) => Some(canonicalize_for_skill_identity(file_system, plugin_root).await),
+        Some(plugin_root) => match canonicalize_skill_root(file_system, plugin_root).await {
+            Ok(path) => Some(path),
+            Err(error) => return (Vec::new(), Arc::default(), vec![error]),
+        },
         None => None,
     };
     let discovery_mode = skill_root.discovery_mode();
@@ -180,21 +189,22 @@ async fn load_skills_under_root(
             }],
         );
     }
-    if skills.is_empty() {
-        return (Vec::new(), Arc::default(), Vec::new());
-    }
-
-    let root_uri = PathUri::from_abs_path(root);
     let resolved_plugin_root = plugin_root.as_ref();
-    let resolved_skills = futures::stream::iter(skills)
+    let mut resolutions = futures::stream::iter(skills)
         .map(|skill| async move {
-            let path_uri = match file_system.canonicalize(&skill.path).await {
+            let path_uri = match with_discovery_timeout(file_system.canonicalize(&skill.path)).await
+            {
                 Ok(path) => path,
+                // Falling back to a symlink path on timeout can bypass a path-based opt-out.
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    error!("failed to resolve skill path {}: {error}", skill.path);
+                    return Some(Err(SkillError {
+                        path: skill.path.to_abs_path().unwrap_or_else(|_| root.clone()),
+                        message: "timed out resolving skill path".to_string(),
+                    }));
+                }
                 Err(error) if discovery_mode == SkillDiscoveryMode::DirectChildren => {
-                    error!(
-                        "failed to resolve Agent Plugin skill path {}: {error}",
-                        skill.path
-                    );
+                    error!("failed to resolve skill path {}: {error}", skill.path);
                     return None;
                 }
                 Err(_) => skill.path.clone(),
@@ -219,10 +229,7 @@ async fn load_skills_under_root(
                     );
                     return None;
                 }
-                match file_system
-                    .get_metadata(&path_uri, GetMetadataOptions::default())
-                    .await
-                {
+                match get_discovery_metadata(file_system, &path_uri).await {
                     Ok(metadata) if metadata.is_file => {}
                     Ok(_) => {
                         error!(
@@ -236,20 +243,37 @@ async fn load_skills_under_root(
                             "failed to inspect Agent Plugin skill path {}: {error}",
                             path.display()
                         );
+                        if error.kind() == io::ErrorKind::TimedOut {
+                            return Some(Err(SkillError {
+                                path,
+                                message: "timed out inspecting Agent Plugin skill".to_string(),
+                            }));
+                        }
                         return None;
                     }
                 }
             }
-            Some(ResolvedDiscoveredSkill {
+            Some(Ok(ResolvedDiscoveredSkill {
                 skill,
                 path,
                 path_uri,
-            })
+            }))
         })
         .buffered(MAX_CONCURRENT_SKILL_LOADS)
-        .filter_map(futures::future::ready)
-        .collect::<Vec<_>>()
-        .await;
+        .filter_map(futures::future::ready);
+    let mut resolved_skills = Vec::new();
+    let mut errors = Vec::new();
+    while let Some(result) = resolutions.next().await {
+        match result {
+            Ok(skill) => resolved_skills.push(skill),
+            Err(error) => errors.push(error),
+        }
+    }
+    if resolved_skills.is_empty() {
+        return (Vec::new(), Arc::default(), errors);
+    }
+
+    let root_uri = PathUri::from_abs_path(root);
     namespace_roots.extend(resolved_skills.iter().filter_map(|skill| {
         (skill.path_uri != skill.skill.path)
             .then(|| skill.path_uri.parent())
@@ -302,7 +326,6 @@ async fn load_skills_under_root(
 
     let mut loaded_skills = Vec::new();
     let mut skill_discovery_path_by_path = HashMap::new();
-    let mut errors = Vec::new();
     for (path, path_uri, discovery_path, result) in skill_results {
         let result = result.and_then(|mut skill| {
             skill.name = namespace_resolver
@@ -395,16 +418,34 @@ fn default_skill_name(path: &AbsolutePathBuf) -> String {
         .unwrap_or_else(|| "skill".to_string())
 }
 
+async fn canonicalize_skill_root(
+    file_system: &dyn EnvironmentAccess,
+    path: &AbsolutePathBuf,
+) -> Result<AbsolutePathBuf, SkillError> {
+    let path_uri = PathUri::from_abs_path(path);
+    match with_discovery_timeout(file_system.canonicalize(&path_uri))
+        .await
+        .and_then(|path| path.to_abs_path())
+    {
+        Ok(canonical) => Ok(canonical),
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            error!("timed out resolving skill path {path_uri}");
+            Err(SkillError {
+                path: path.clone(),
+                message: "timed out resolving skill root".to_string(),
+            })
+        }
+        Err(_) => Ok(path.clone()),
+    }
+}
+
 pub(crate) async fn canonicalize_for_skill_identity(
     file_system: &dyn EnvironmentAccess,
     path: &AbsolutePathBuf,
 ) -> AbsolutePathBuf {
-    let path_uri = PathUri::from_abs_path(path);
-    file_system
-        .canonicalize(&path_uri)
+    canonicalize_skill_root(file_system, path)
         .await
-        .and_then(|path| path.to_abs_path())
-        .unwrap_or_else(|_| path.clone())
+        .unwrap_or_else(|error| error.path)
 }
 
 #[cfg(test)]

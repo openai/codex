@@ -1,7 +1,6 @@
 use std::io;
 
 use codex_exec_server::EnvironmentAccess;
-use codex_exec_server::GetMetadataOptions;
 use codex_skills::ParsedSkillMetadata;
 use codex_skills::SkillDependencies;
 use codex_skills::SkillInterface;
@@ -14,6 +13,7 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 
 use super::SKILLS_METADATA_FILENAME;
 use super::discovery::SkillMetadataDiscovery;
+use super::discovery::get_discovery_metadata;
 use super::discovery::read_discovery_file;
 
 #[derive(Default)]
@@ -48,7 +48,7 @@ pub(super) async fn load_host_skill_metadata(
     })
 }
 
-/// Keep optional metadata best-effort, but never drop a skill's policy on a read timeout.
+/// Keep optional metadata best-effort, but never drop a skill's policy on timeout.
 pub(super) async fn load_skill_metadata(
     file_system: &dyn EnvironmentAccess,
     metadata: &SkillMetadataDiscovery,
@@ -57,12 +57,12 @@ pub(super) async fn load_skill_metadata(
         SkillMetadataDiscovery::Present(path) => path,
         SkillMetadataDiscovery::Absent => return Ok(ParsedSkillMetadata::default()),
         SkillMetadataDiscovery::Probe(path) => {
-            match file_system
-                .get_metadata(path, GetMetadataOptions::default())
-                .await
-            {
+            match get_discovery_metadata(file_system, path).await {
                 Ok(metadata) if metadata.is_file => {}
                 Ok(_) => return Ok(ParsedSkillMetadata::default()),
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    return Err(format!("timed out reading {SKILLS_METADATA_FILENAME}"));
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     return Ok(ParsedSkillMetadata::default());
                 }

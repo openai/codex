@@ -3,12 +3,12 @@ use std::collections::HashSet;
 use std::io;
 
 use codex_exec_server::EnvironmentAccess;
-use codex_exec_server::GetMetadataOptions;
 use codex_utils_path_uri::PathUri;
 use codex_utils_plugins::DISCOVERABLE_PLUGIN_MANIFEST_PATHS;
 use futures::StreamExt;
 
 use super::discovery::MAX_CONCURRENT_SKILL_LOADS;
+use super::discovery::get_discovery_metadata;
 use super::discovery::read_discovery_file;
 
 /// Resolves the namespace prefix applied to skill names during one skills scan.
@@ -200,13 +200,13 @@ async fn plugin_namespace_for_root_uri(
     let mut manifest_path = None;
     for relative_path in DISCOVERABLE_PLUGIN_MANIFEST_PATHS {
         let candidate = plugin_root.join(relative_path).ok()?;
-        match fs
-            .get_metadata(&candidate, GetMetadataOptions::default())
-            .await
-        {
+        match get_discovery_metadata(fs, &candidate).await {
             Ok(metadata) if metadata.is_file => {
                 manifest_path = Some(candidate);
                 break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                return Some(ResolvedSkillNamespace::TimedOut);
             }
             Ok(_) | Err(_) => {}
         }

@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use codex_exec_server::EnvironmentAccess;
 use codex_exec_server::EnvironmentAccessExt;
+use codex_exec_server::FileMetadata;
+use codex_exec_server::GetMetadataOptions;
 use codex_exec_server::ReadFileOptions;
 use codex_exec_server::WalkEntryKind;
 use codex_exec_server::WalkOptions;
@@ -46,8 +48,8 @@ pub(super) enum SkillMetadataDiscovery {
     Probe(PathUri),
 }
 
-// Give each walk and read its own deadline. A timeout follows the usual I/O error path.
-async fn with_discovery_timeout<T>(
+// Each filesystem operation gets its own deadline during discovery.
+pub(super) async fn with_discovery_timeout<T>(
     operation: impl Future<Output = io::Result<T>>,
 ) -> io::Result<T> {
     tokio::time::timeout(Duration::from_secs(/*secs*/ 60), operation).await?
@@ -58,6 +60,13 @@ pub(super) async fn read_discovery_file(
     path: &PathUri,
 ) -> io::Result<String> {
     with_discovery_timeout(file_system.read_file_text(path, ReadFileOptions::default())).await
+}
+
+pub(super) async fn get_discovery_metadata(
+    file_system: &dyn EnvironmentAccess,
+    path: &PathUri,
+) -> io::Result<FileMetadata> {
+    with_discovery_timeout(file_system.get_metadata(path, GetMetadataOptions::default())).await
 }
 
 pub(super) async fn discover_skills(

@@ -235,12 +235,12 @@ async fn overlapping_plugin_roots_keep_one_canonical_skill() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reuses_owner_managed_plugin_root_snapshots() {
     let fixture = PluginSkillsFixture::new();
     let snapshots = SkillRootSnapshots::new(Arc::new(TestPluginSkillSnapshots::default()));
     let first_outcome = load_and_merge_host_skill_roots(
-        vec![fixture.root(fixture.native_root.clone())],
+        fixture.roots(),
         &Semaphore::new(2),
         /*restriction_product*/ None,
         Some(&snapshots),
@@ -253,26 +253,38 @@ async fn reuses_owner_managed_plugin_root_snapshots() {
         "updated",
     );
 
+    // The cached command root already has its canonical path, even if a new lookup stalls.
+    let mut recording =
+        RecordingFileSystem::new(LOCAL_FS.as_ref(), ManifestMetadataBehavior::Immediate);
+    recording.blocked_canonicalize = Some(PathUri::from_abs_path(&fixture.migrated_root));
+    let fs: Arc<dyn ExecutorFileSystem> = Arc::new(recording);
+    let access = FileSystemEnvironmentAccessor::unrestricted(&fs);
+    let mut roots = fixture.roots();
+    for root in &mut roots {
+        root.file_system = &access;
+    }
+    let start = tokio::time::Instant::now();
     let cached_outcome = load_and_merge_host_skill_roots(
-        vec![fixture.root(fixture.native_root.clone())],
+        roots,
         &Semaphore::new(2),
         /*restriction_product*/ None,
         Some(&snapshots),
     )
     .await;
+    assert_eq!(first_outcome.skills, cached_outcome.skills);
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO);
     let refreshed_outcome = load_and_merge_host_skill_roots(
-        vec![fixture.root(fixture.native_root.clone())],
+        fixture.roots(),
         &Semaphore::new(2),
         /*restriction_product*/ None,
         /*plugin_skill_snapshots*/ None,
     )
     .await;
 
-    assert_eq!(first_outcome.skills, cached_outcome.skills);
-    assert_eq!(cached_outcome.skills[0].description, "native");
-    assert_eq!(refreshed_outcome.skills[0].description, "updated");
+    assert_eq!(cached_outcome.skills[1].description, "native");
+    assert_eq!(refreshed_outcome.skills[1].description, "updated");
     assert_eq!(
-        cached_outcome.skills[0].remote_plugin_id.as_deref(),
+        cached_outcome.skills[1].remote_plugin_id.as_deref(),
         Some("remote-sample")
     );
 }
