@@ -24,13 +24,15 @@ pub struct RetainedSourceId {
 pub enum RetainedSourceRole {
     User,
     Assistant,
+    /// The receiver's saved snapshot of a delivery, independent of transcript messages.
+    Sender,
 }
 
 /// A host-observed version, never a fingerprint of rendered prompt text.
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RetainedSource {
     pub id: RetainedSourceId,
-    /// A fresh opaque version prevents reuse across history resets and forks.
+    /// Mutable messages get a fresh version. Immutable sender snapshots use the delivery ID.
     pub revision: codex_protocol::ResponseItemId,
     pub complete: bool,
 }
@@ -56,6 +58,8 @@ impl RetainedContext {
         let entries = match source.id.role {
             RetainedSourceRole::User => &mut self.user_messages,
             RetainedSourceRole::Assistant => &mut self.assistant_messages,
+            // Sender snapshots are restored with the delivery, never from transcript text.
+            RetainedSourceRole::Sender => return false,
         };
         let Some(entry) = entries.iter_mut().find(|entry| {
             entry.value.message_id.as_deref() == Some(source.id.message_id.as_str())

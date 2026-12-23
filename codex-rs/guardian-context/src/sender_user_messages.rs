@@ -1,6 +1,10 @@
 //! Both reviewers consume the same host-rendered, delivery-bound sender evidence.
 
 use codex_history::RetainedContext;
+use codex_history::RetainedSource;
+use codex_history::RetainedSourceId;
+use codex_history::RetainedSourceRole;
+use codex_protocol::ResponseItemId;
 
 use crate::ContextSection;
 use crate::SectionContributor;
@@ -26,7 +30,18 @@ impl SectionContributor for SenderUserMessagesSection {
                 } else {
                     snapshot.text.clone()
                 };
-                ContextSection::SenderUserMessages { items: vec![text] }
+                // Replay restores the immutable snapshot saved for this delivery ID.
+                let source = (!snapshot.text.is_empty() && !snapshot.receiver_message_id.is_empty())
+                    .then(|| RetainedSource {
+                        id: RetainedSourceId {
+                            role: RetainedSourceRole::Sender,
+                            turn_id: snapshot.receiver_turn_id.clone(),
+                            message_id: snapshot.receiver_message_id.clone(),
+                        },
+                        revision: ResponseItemId::from_server(snapshot.receiver_message_id.clone()),
+                        complete: true,
+                    });
+                ContextSection::SenderUserMessages { text, source }
             }))
     }
 }

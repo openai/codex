@@ -294,11 +294,12 @@ fn sender_restrictions_survive_budget_trimming_for_both_reviewers() {
         },
         ContextPresentation::Async,
     ] {
-        let sender = vec!["user: Only use the staging pool.\n".to_owned()];
+        let sender = "user: Only use the staging pool.\n".to_owned();
         let context = CollectedContext {
             sections: vec![
                 ContextSection::SenderUserMessages {
-                    items: sender.clone(),
+                    text: sender.clone(),
+                    source: None,
                 },
                 ContextSection::ConversationTranscript { items: Vec::new() },
             ],
@@ -338,9 +339,7 @@ fn sender_restrictions_survive_budget_trimming_for_both_reviewers() {
         assert_eq!(
             items,
             vec![Budgeted::required(SectionContent::Other(
-                ContentItem::InputText {
-                    text: sender[0].clone()
-                }
+                ContentItem::InputText { text: sender }
             ))]
         );
         assert!(matches!(

@@ -130,6 +130,10 @@ pub struct CodexHarnessMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guardian_sources: Vec<RetainedSource>,
 
+    /// Keep the sender role out of the original list so older readers can skip it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardian_sender_source: Option<Box<RetainedSource>>,
+
     /// Completed sync reviews delivered by this complete Guardian message. Host-only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guardian_review_ids: Vec<codex_protocol::ResponseItemId>,
@@ -280,9 +284,17 @@ impl CodexHarnessMetadata {
             .map(|text| (text, text.is_empty()))
     }
 
+    /// Host evidence carried by this reviewer message, including the saved sender snapshot.
+    pub fn guardian_delivery_sources(&self) -> impl Iterator<Item = &RetainedSource> + Clone {
+        self.guardian_sources
+            .iter()
+            .chain(self.guardian_sender_source.as_deref())
+    }
+
     /// Shortened messages no longer prove complete instruction or review delivery.
     pub fn mark_retained_sources_incomplete(&mut self) {
         self.guardian_review_ids.clear();
+        self.guardian_sender_source = None;
         self.guardian_source_order_guidance = false;
         self.guardian_retained_omissions = None;
         if let Some(source) = &mut self.retained_source {

@@ -184,7 +184,7 @@ impl PreparedElasticContext<'_> {
             history
                 .iter()
                 .filter_map(|item| item.metadata.as_ref())
-                .flat_map(|metadata| &metadata.guardian_sources),
+                .flat_map(codex_history::CodexHarnessMetadata::guardian_delivery_sources),
             crate::ContextBudgeting::Elastic,
         );
         self.context.retain_new_native_messages(history)?;

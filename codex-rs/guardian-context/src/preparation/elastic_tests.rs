@@ -208,7 +208,8 @@ fn exact_actions_and_permissions_stay_whole_while_supporting_context_is_capped()
                     ],
                 },
                 crate::ContextSection::SenderUserMessages {
-                    items: vec![supporting.clone()],
+                    text: supporting.clone(),
+                    source: None,
                 },
                 crate::ContextSection::PlannedAction(crate::PlannedAction {
                     arguments_truncated: false,

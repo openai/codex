@@ -3,8 +3,8 @@
 //! are never truncated into partial permissions, and retained source order is preserved.
 //! Section omissions do not change fast-approval eligibility.
 //! Retained delivery compares against admitted reviewer history, so forks and compaction
-//! need no separate retained-evidence cursor. Instructions and assistant context retain
-//! their source identity and section-scoped delivery proof.
+//! need no separate retained-evidence cursor. Instructions, assistant context and sender
+//! snapshots retain their source identity and section-scoped delivery proof.
 //! Collection records semantic kind and source; budget policy is assigned later.
 
 use std::collections::HashSet;
@@ -21,6 +21,7 @@ use codex_history::RetainedContextEntry;
 use codex_history::RetainedContextOrder;
 use codex_history::RetainedUserMessage;
 use codex_protocol::models::ContentItem;
+use codex_protocol::protocol::TruncationPolicy;
 
 use crate::ContextSection;
 use crate::GuardianRootMessage;
@@ -236,6 +237,23 @@ impl SectionContributor for RetainedUserInstructionsSection {
 }
 
 impl ComposedContext {
+    /// Check fixed recovery records before coalescing loses the section boundaries.
+    /// Sender snapshots have their own capture limit, even across budget changes.
+    pub fn exceeds_fixed_recovery_limit(&self) -> bool {
+        let limit = TruncationPolicy::Tokens(MAX_INSTRUCTION_TOKENS).byte_budget();
+
+        self.sections.iter().any(|section| {
+            let SectionDelivery::UserContent(items) = &section.delivery else {
+                return false;
+            };
+
+            section.id != "sender_user_messages"
+                && items
+                    .iter()
+                    .any(|item| item.content.evidence_bytes() > limit)
+        })
+    }
+
     /// Encrypted MCP calls also need their account details and handling instructions.
     pub fn retained_instructions(&self) -> Self {
         Self {
@@ -243,10 +261,12 @@ impl ComposedContext {
                 .sections
                 .iter()
                 .filter(|section| {
-                    section.id == "retained_user_instructions"
-                        || (section.id == "planned_action"
-                            && (self.encrypted_mcp_action
-                                || matches!(section.delivery, SectionDelivery::Message(_))))
+                    matches!(
+                        section.id,
+                        "retained_user_instructions" | "sender_user_messages"
+                    ) || (section.id == "planned_action"
+                        && (self.encrypted_mcp_action
+                            || matches!(section.delivery, SectionDelivery::Message(_))))
                 })
                 .cloned()
                 .collect(),
@@ -268,7 +288,7 @@ impl ComposedContext {
             reviewer_history
                 .iter()
                 .filter_map(|item| item.metadata.as_ref())
-                .flat_map(|metadata| &metadata.guardian_sources)
+                .flat_map(codex_history::CodexHarnessMetadata::guardian_delivery_sources)
                 .chain(&transcript_sources),
             crate::ContextBudgeting::Fixed,
         );
@@ -362,14 +382,16 @@ impl ComposedContext {
     ) -> bool {
         let mut removed = false;
         let truncations = &mut self.truncations;
-        for section in self
-            .sections
-            .iter_mut()
-            .filter(|section| section.id == "retained_user_instructions")
-        {
-            let SectionDelivery::UserContent(items) = &mut section.delivery else {
-                continue;
+        self.sections.retain_mut(|section| {
+            let group = match section.id {
+                "retained_user_instructions" => crate::ElasticSection::RetainedUserInstructions,
+                "sender_user_messages" => crate::ElasticSection::SenderUserMessages,
+                _ => return true,
             };
+            let SectionDelivery::UserContent(items) = &mut section.delivery else {
+                return true;
+            };
+            let before = items.len();
             items.retain(|item| {
                 let keep = item.source.as_ref().is_none_or(|source| {
                     !delivered_sources.clone().any(|delivered| {
@@ -385,24 +407,22 @@ impl ComposedContext {
                             }
                     })
                 });
-                removed |= !keep;
                 if !keep && budgeting == crate::ContextBudgeting::Elastic {
                     truncations.retain(|observation| {
-                        if observation.component != "retained_user_instructions"
+                        if observation.component != section.id
                             || observation.source.as_ref() != item.source.as_ref()
                         {
                             return true;
                         }
                         // A complete duplicate supersedes this capped copy.
-                        let section = crate::ElasticSection::RetainedUserInstructions;
-                        if let Some(bytes) = self.truncated.per_item.get_mut(&section) {
+                        if let Some(bytes) = self.truncated.per_item.get_mut(&group) {
                             *bytes = bytes.saturating_sub(
                                 observation
                                     .original_bytes
                                     .saturating_sub(observation.retained_bytes),
                             );
                             if *bytes == 0 {
-                                self.truncated.per_item.remove(&section);
+                                self.truncated.per_item.remove(&group);
                             }
                         }
                         false
@@ -410,7 +430,11 @@ impl ComposedContext {
                 }
                 keep
             });
-        }
+            let dropped = before != items.len();
+            removed |= dropped;
+            // Each sender section frames one snapshot. Its elastic wrappers go with it.
+            !dropped || group != crate::ElasticSection::SenderUserMessages
+        });
         removed
     }
 }

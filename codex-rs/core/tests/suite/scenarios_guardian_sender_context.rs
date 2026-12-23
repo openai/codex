@@ -170,15 +170,10 @@ async fn cross_host_sender_context(history_mode: ThreadHistoryMode, elastic: boo
         expected.push("assistant: I will ask the helper.".to_owned());
         expected.extend(follow_ups.map(|text| format!("user: {text}")));
     }
-    let mock = responses::mount_sse_sequence(
-        &server,
+    let review_responses = |id: &str, command: &str| {
         vec![
             sse(vec![
-                ev_function_call(
-                    "inspect",
-                    "exec_command",
-                    r#"{"cmd":"exit 0","sandbox_permissions":"require_escalated"}"#,
-                ),
+                ev_function_call(id, "exec_command", command),
                 ev_completed("action"),
             ]),
             sse(vec![
@@ -189,7 +184,14 @@ async fn cross_host_sender_context(history_mode: ThreadHistoryMode, elastic: boo
                 ev_completed("review"),
             ]),
             sse(vec![ev_completed("done")]),
-        ],
+        ]
+    };
+    let mock = responses::mount_sse_sequence(
+        &server,
+        review_responses(
+            "inspect",
+            r#"{"cmd":"exit 0","sandbox_permissions":"require_escalated"}"#,
+        ),
     )
     .await;
     let delivery: ResponseItem = serde_json::from_value(json!({
@@ -223,6 +225,7 @@ async fn cross_host_sender_context(history_mode: ThreadHistoryMode, elastic: boo
             .collect::<Vec<_>>(),
         expected
     );
+    let first_input = captured[1].input();
     let review = captured[1].message_input_texts("user").join("\n");
     assert!(review.contains(evidence));
     assert!(!review.contains("Production is also allowed."));
@@ -257,6 +260,22 @@ async fn cross_host_sender_context(history_mode: ThreadHistoryMode, elastic: boo
         }
         insta::assert_snapshot!("cross_host_sender_context", snapshot);
     }
+    // A new action reuses the reviewer without a new sender delivery.
+    let follow_up = responses::mount_sse_sequence(
+        &server,
+        review_responses(
+            "verify",
+            r#"{"cmd":"exit 1","sandbox_permissions":"require_escalated"}"#,
+        ),
+    )
+    .await;
+    receiver.submit_text_turn("Check once more.").await?;
+    let requests = follow_up.requests();
+    let continued = &requests[1];
+    assert!(continued.input().starts_with(&first_input));
+    let review = continued.message_input_texts("user").join("\n");
+    assert!(review.contains(">>> TRANSCRIPT DELTA START"));
+    assert_eq!(review.matches(evidence.as_str()).count(), 1);
     sender.codex.shutdown_and_wait().await?;
     receiver.codex.shutdown_and_wait().await?;
     Ok(())

@@ -21,8 +21,7 @@ use codex_protocol::protocol::TruncationPolicy;
 
 use super::input_budget::PreparedReviewContext;
 use super::input_budget::RetainedReviewContext;
-use crate::context::ContextualUserFragment;
-use crate::context::GuardianRetainedInstructions;
+use crate::context::GUARDIAN_RETAINED_INSTRUCTIONS_KIND;
 use crate::context_manager::estimate_item_token_count;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
@@ -113,6 +112,11 @@ pub(crate) async fn prepare_prompt(
                     error => CodexErr::InvalidRequest(error.to_string()),
                 }
             })?;
+        if retained.elastic.is_none() && context.exceeds_fixed_recovery_limit() {
+            return Err(CodexErr::InvalidRequest(
+                "restored Guardian evidence exceeds its per-record limit".to_owned(),
+            ));
+        }
         let mut messages = context.into_annotated_messages();
         for envelope in &mut messages {
             let message = &mut envelope.item;
@@ -136,18 +140,11 @@ pub(crate) async fn prepare_prompt(
                             "expected restored Guardian text".to_owned(),
                         ));
                     };
-                    // Elastic text has already passed allocation and delivery chunking.
-                    if retained.elastic.is_some() {
-                        return Ok(AnnotatedContent::text(
-                            text,
-                            ContentItemKind(GuardianRetainedInstructions::KIND.to_owned()),
-                            ContentItemMetadata::harness(),
-                        ));
-                    }
-                    Ok(GuardianRetainedInstructions::try_from(text)?
-                        .render_fragment()
-                        .into_parts()
-                        .1)
+                    Ok(AnnotatedContent::text(
+                        text,
+                        ContentItemKind(GUARDIAN_RETAINED_INSTRUCTIONS_KIND.to_owned()),
+                        ContentItemMetadata::harness(),
+                    ))
                 })
                 .collect::<CodexResult<Vec<_>>>()?;
             set_annotated_content(message, annotated).ok_or_else(|| {
