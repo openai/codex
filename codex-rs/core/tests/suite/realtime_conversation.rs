@@ -1,6 +1,7 @@
 use super::gateway_auth::gateway_codex;
 use anyhow::Context;
 use anyhow::Result;
+use assert_matches::assert_matches;
 use chrono::Utc;
 use codex_app_server_protocol::ThreadRealtimeItemContent;
 use codex_app_server_protocol::ThreadRealtimeSessionOutcome;
@@ -4700,6 +4701,7 @@ async fn explicit_recovery_dispatches_the_committed_handoff_on_its_receiving_tur
     assert_eq!(
         recovery,
         codex_core::StartIfIdleSubmission::Started {
+            user_item_uuid: None,
             turn_id: turn_id.into(),
             root_turn_id: turn_id.into(),
         }
@@ -5662,12 +5664,10 @@ async fn inbound_handoff_request_updates_realtime_state_during_active_turn(
             text_elements: Vec::new(),
         }]))
         .await?;
-    assert_eq!(
+    assert_matches!(
         steered,
-        TurnInputSubmission::Steered {
-            root_turn_id: turn_id.clone(),
-            turn_id
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == turn_id && root == turn_id
     );
     let _ = second_completed_tx.send(());
     second_completion

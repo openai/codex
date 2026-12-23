@@ -10,8 +10,6 @@ use crate::session::step_context::StepContext;
 use codex_analytics::CompactionTrigger;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::items::ContextCompactionItem;
-use codex_protocol::items::TurnItem;
 
 /// Runs token-budget manual compaction as a normal compaction lifecycle.
 ///
@@ -52,7 +50,7 @@ async fn run_compact_task_inner(
         PreCompactHookOutcome::Stopped => return Err(CodexErr::TurnAborted),
     }
 
-    let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
+    let compaction_item = crate::compact::new_compaction_item(sess);
     sess.emit_turn_item_started(turn_context, &compaction_item)
         .await;
     // This reset installs history without making a remote compaction request.

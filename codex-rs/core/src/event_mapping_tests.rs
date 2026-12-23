@@ -85,13 +85,14 @@ fn recognizes_context_window_guidance_as_contextual_developer_content() {
 
 #[test]
 fn parses_user_message_with_text_and_two_images() {
+    let uuid = uuid::Uuid::now_v7();
     let img1: Arc<str> = Arc::from("https://example.com/one.png");
     let img2: Arc<str> = Arc::from("https://example.com/two.jpg");
 
     let item = ResponseItem::Message {
         status: None,
         encrypted_content: None,
-        id: None,
+        id: Some(ResponseItemId::for_admitted_user_input(uuid)),
         role: "user".to_string(),
         content: vec![
             ContentItem::InputText {
@@ -118,6 +119,7 @@ fn parses_user_message_with_text_and_two_images() {
 
     match turn_item {
         TurnItem::UserMessage(user) => {
+            assert_eq!(user.id, uuid.to_string());
             let expected_content = vec![
                 UserInput::Text {
                     text: "Hello world".to_string(),
@@ -144,7 +146,7 @@ fn parses_user_message_with_file_image() {
     let item = ResponseItem::Message {
         status: None,
         encrypted_content: None,
-        id: None,
+        id: Some(ResponseItemId::from_server("msg_opaque".into())),
         role: "user".to_string(),
         content: vec![
             ContentItem::InputImage {
@@ -166,6 +168,7 @@ fn parses_user_message_with_file_image() {
     let TurnItem::UserMessage(user) = turn_item else {
         panic!("expected TurnItem::UserMessage");
     };
+    assert_eq!(user.id, "msg_opaque");
     assert_eq!(
         user.content,
         vec![

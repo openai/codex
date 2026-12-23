@@ -86,7 +86,7 @@ async fn failed_realtime_receipt_preserves_sibling_input_before_sampling() {
         content: vec![ResolvedUserInput::text(text)],
         client_id: None,
         metadata: UserInputMetadata {
-            response_item_uuid: Some(id),
+            user_item_uuid: Some(id),
             realtime_handoff_id,
             native_realtime_origin: if realtime_handoff_id.is_some() {
                 NativeRealtimeOrigin::Voice {
@@ -348,7 +348,8 @@ async fn plan_mode_uses_contributed_turn_item_for_last_agent_message() {
     let mut builder = codex_extension_api::ExtensionRegistryBuilder::new();
     builder.turn_item_contributor(Arc::new(RewriteAgentMessageContributor));
     session.services.extensions = Arc::new(builder.build());
-    let mut state = PlanModeStreamState::new(/*unfinished_plan_id*/ None);
+    let mut state =
+        PlanModeStreamState::new(&session.context_ids, /*unfinished_plan_id*/ None);
     let mut last_agent_message = AssistantMessages::default();
     let item = assistant_output_text("original assistant text");
 
@@ -376,12 +377,14 @@ async fn plan_mode_uses_contributed_turn_item_for_last_agent_message() {
 #[tokio::test]
 async fn plan_attempts_only_reuse_unfinished_item_ids() {
     let (session, turn, events) = crate::session::tests::make_session_and_context_with_rx().await;
-    let mut first = PlanModeStreamState::new(/*unfinished_plan_id*/ None).plan_item_state;
+    let mut first =
+        PlanModeStreamState::new(&session.context_ids, /*unfinished_plan_id*/ None).plan_item_state;
     let first_id = first.item_id.clone();
     first.start(&session, &turn).await;
     first.push_delta(&session, &turn, "Partial").await;
 
-    let mut retry = PlanModeStreamState::new(first.unfinished_id()).plan_item_state;
+    let mut retry =
+        PlanModeStreamState::new(&session.context_ids, first.unfinished_id()).plan_item_state;
     retry.start(&session, &turn).await;
     retry.push_delta(&session, &turn, "Plan A").await;
     retry
@@ -391,7 +394,8 @@ async fn plan_attempts_only_reuse_unfinished_item_ids() {
         .complete_with_text(&session, &turn, "Repeated A".into())
         .await;
 
-    let mut next = PlanModeStreamState::new(retry.unfinished_id()).plan_item_state;
+    let mut next =
+        PlanModeStreamState::new(&session.context_ids, retry.unfinished_id()).plan_item_state;
     next.start(&session, &turn).await;
     next.push_delta(&session, &turn, "Plan B").await;
     next.complete_with_text(&session, &turn, "Plan B".into())
@@ -417,7 +421,10 @@ async fn plan_attempts_only_reuse_unfinished_item_ids() {
         }
     }
     let next_id = next.item_id;
-    assert_eq!(Uuid::parse_str(&first_id).unwrap().get_version_num(), 7);
+    assert_eq!(
+        uuid::Uuid::parse_str(&first_id).unwrap().get_version_num(),
+        7
+    );
     assert_ne!(first_id, next_id);
     assert_eq!(
         observed,

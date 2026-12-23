@@ -251,7 +251,7 @@ async fn exit_review_mode(
         .await;
 
     let item = TurnItem::ExitedReviewMode(ExitedReviewModeItem {
-        id: uuid::Uuid::now_v7().to_string(),
+        id: session.context_ids.next_turn_item_id().to_string(),
         review_output,
     });
     session.emit_turn_item_started(ctx.as_ref(), &item).await;

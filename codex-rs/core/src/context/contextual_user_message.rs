@@ -126,7 +126,10 @@ pub(crate) fn parse_visible_hook_prompt_message(
         return None;
     }
 
-    Some(HookPromptItem::from_fragments(id, fragments))
+    Some(HookPromptItem {
+        id: id.unwrap_or_default().to_owned(),
+        fragments,
+    })
 }
 
 #[cfg(test)]

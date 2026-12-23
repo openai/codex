@@ -1,8 +1,8 @@
 ---
 source: core/tests/suite/scenarios.rs
-expression: "context_snapshot::format_request_history_snapshot(\"An admitted prompt and an ordinary prompt with identical text reach Responses on successive turns.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
+expression: "context_snapshot::format_request_history_snapshot(\"Two identical user prompts reach Responses on successive turns.\",\n&requests, &ContextSnapshotOptions::default().rewrite_known_segments(),)"
 ---
-Scenario: An admitted prompt and an ordinary prompt with identical text reach Responses on successive turns.
+Scenario: Two identical user prompts reach Responses on successive turns.
 
 ## Window 1
 -- request 1 (turn) --

@@ -559,6 +559,7 @@ async fn reasoning_effort_override_recovery_sends_latest_tail_update(
             })
             .await?,
         StartIfIdleSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: turn_id.clone(),
             turn_id
         },

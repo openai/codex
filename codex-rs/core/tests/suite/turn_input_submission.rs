@@ -1,3 +1,4 @@
+use assert_matches::assert_matches;
 use codex_core::NotSubmittedReason;
 use codex_core::PromptCacheTtl;
 use codex_core::RecoverTurnRequest;
@@ -523,17 +524,15 @@ async fn turn_extension_data_is_captured_for_automatic_turns() -> anyhow::Result
     );
     let mut next = ExtensionDataInit::new();
     next.insert("next".to_owned());
-    assert_eq!(
+    assert_matches!(
         thread
             .start_or_steer_turn(WithTurnExtensionData::new(
                 user_message_request("steer"),
                 next
             ))
             .await?,
-        TurnInputSubmission::Steered {
-            root_turn_id: turn_id.clone(),
-            turn_id: turn_id.clone()
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == turn_id && root == turn_id
     );
     let mut rejected = ExtensionDataInit::new();
     rejected.insert("rejected".to_owned());
@@ -1183,6 +1182,7 @@ async fn recover_turn_if_idle_preserves_id_and_resumes_plan_mode() {
     assert_eq!(
         submission,
         StartIfIdleSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: turn_id.to_string(),
             turn_id: turn_id.to_string()
         }
@@ -1434,6 +1434,7 @@ async fn recovery_preserves_durable_turn_attribution(
                 })
                 .await?,
             StartIfIdleSubmission::Started {
+                user_item_uuid: None,
                 root_turn_id: root.to_owned(),
                 turn_id: turn_id.clone()
             },
@@ -1951,12 +1952,10 @@ async fn turn_input_submission_applies_thread_settings_only_after_accepted_input
         )
         .await
         .expect("persistent settings should not reject a steer");
-    assert_eq!(
+    assert_matches!(
         steered,
-        TurnInputSubmission::Steered {
-            root_turn_id: turn_id.clone(),
-            turn_id
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == turn_id && root == turn_id
     );
     assert_eq!(
         codex.config_snapshot().await.approval_policy,
@@ -2098,12 +2097,10 @@ async fn start_or_steer_turn_requires_matching_active_output_schema() {
         )
         .await
         .expect("matching schema should steer");
-    assert_eq!(
+    assert_matches!(
         steered,
-        TurnInputSubmission::Steered {
-            root_turn_id: turn_id.clone(),
-            turn_id
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == turn_id && root == turn_id
     );
 
     release_response

@@ -12809,7 +12809,13 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
         &tc.sub_id,
     )
     .await;
-    assert!(matches!(submission, TurnInputSubmission::Steered { .. }));
+    let TurnInputSubmission::Steered {
+        user_item_uuid: Some(id),
+        ..
+    } = submission
+    else {
+        panic!("expected a steer with a user item ID");
+    };
 
     assert_eq!(
         sess.input_queue.get_pending_input(&sess.active_turn).await,
@@ -12817,6 +12823,7 @@ async fn steered_input_reopens_mailbox_delivery_for_current_turn() {
             TurnInput::UserInput {
                 metadata: crate::session::UserInputMetadata {
                     acceptance_order: Some(0),
+                    user_item_uuid: Some(id),
                     native_realtime_origin: codex_extension_api::NativeRealtimeOrigin::Typed,
                     ..Default::default()
                 },
@@ -12850,7 +12857,13 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
         &tc.sub_id,
     )
     .await;
-    assert!(matches!(submission, TurnInputSubmission::Steered { .. }));
+    let TurnInputSubmission::Steered {
+        user_item_uuid: Some(id),
+        ..
+    } = submission
+    else {
+        panic!("expected a steer with a user item ID");
+    };
 
     sess.defer_mailbox_delivery_to_next_turn(&tc).await;
 
@@ -12860,6 +12873,7 @@ async fn stale_defer_mailbox_delivery_does_not_override_steered_input() {
             TurnInput::UserInput {
                 metadata: crate::session::UserInputMetadata {
                     acceptance_order: Some(0),
+                    user_item_uuid: Some(id),
                     native_realtime_origin: codex_extension_api::NativeRealtimeOrigin::Typed,
                     ..Default::default()
                 },

@@ -396,6 +396,10 @@ impl Session {
                 .bind_milestone_watches(&watches);
         }
         let host_admission = self.host_turn_admission();
+        let user_item_uuid = match input.as_slice() {
+            [TurnInput::UserInput { metadata, .. }] => metadata.user_item_uuid,
+            _ => None,
+        };
         let (admission, initial_input) = match host_admission {
             Some(_) => {
                 turn_context.park_initial_input(input);
@@ -481,6 +485,7 @@ impl Session {
             }
         });
         TurnInputSubmission::Started {
+            user_item_uuid,
             turn_id: turn_context.sub_id.clone(),
             root_turn_id: turn_context.root_turn_id(),
         }

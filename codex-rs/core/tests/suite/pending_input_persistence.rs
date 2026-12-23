@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::suite::agent_control::HostRuntime;
 use crate::suite::scenarios::host_turn_admission::HostAdmission;
+use assert_matches::assert_matches;
 use codex_core::AgentExecutionGuard;
 use codex_core::AgentRuntimeOwnership;
 use codex_core::AgentTurnAdmission;
@@ -321,12 +322,10 @@ async fn steered_input_checkpoint_controls_next_request(
             }))?))
         }
     };
-    assert_eq!(
+    assert_matches!(
         test.codex.start_or_steer_turn(input).await?,
-        TurnInputSubmission::Steered {
-            root_turn_id: turn_id.clone(),
-            turn_id
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid }
+            if actual == turn_id && root == turn_id && user_item_uuid.is_some() == (input_kind == InputKind::User)
     );
     let first_completed = match inference_completion {
         InferenceCompletion::Response => {
@@ -591,6 +590,7 @@ async fn hosted_suspension_preserves_pending_agent_mail_once() -> anyhow::Result
             })
             .await?,
         codex_core::StartIfIdleSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: turn_id.clone(),
             turn_id,
         }
@@ -911,6 +911,7 @@ async fn additional_context_is_replaced_when_a_steer_reopens_the_turn() -> anyho
     let TurnInputSubmission::Started {
         turn_id,
         root_turn_id,
+        ..
     } = test.codex.start_or_steer_turn(input("one")).await?
     else {
         anyhow::bail!("expected a new turn");
@@ -922,12 +923,10 @@ async fn additional_context_is_replaced_when_a_steer_reopens_the_turn() -> anyho
     )
     .await;
     flush.wait().await;
-    assert_eq!(
+    assert_matches!(
         steer??,
-        TurnInputSubmission::Steered {
-            turn_id,
-            root_turn_id
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == turn_id && root == root_turn_id
     );
     wait_for_successful_turn(&test.codex).await;
 
@@ -1022,6 +1021,7 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     let TurnInputSubmission::Started {
         turn_id,
         root_turn_id,
+        ..
     } = test
         .codex
         .start_or_steer_turn(prompt.with_thread_settings(ThreadSettingsOverrides {
@@ -1070,12 +1070,10 @@ async fn steer_during_final_flush_reaches_the_model_before_turn_completion(
     )
     .await;
     flush.wait().await;
-    assert_eq!(
+    assert_matches!(
         steer??,
-        TurnInputSubmission::Steered {
-            turn_id: turn_id.clone(),
-            root_turn_id
-        }
+        TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == turn_id && root == root_turn_id
     );
 
     // The first prompt's mention still requires calendar after the optional startup grace expires.

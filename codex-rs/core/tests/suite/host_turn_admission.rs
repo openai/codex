@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::suite::agent_control::HostRuntime;
 use anyhow::Context;
 use anyhow::Result;
+use assert_matches::assert_matches;
 use codex_core::AgentExecutionGuard;
 use codex_core::AgentRef;
 use codex_core::AgentRuntimeOwnership;
@@ -277,7 +278,10 @@ async fn steered_audio_keeps_bytes_captured_while_admission_is_pending() -> Resu
             turn_id.clone(),
         )
         .await?;
-    assert_eq!(submission, SteerSubmission::Steered { turn_id });
+    assert_matches!(
+        submission,
+        SteerSubmission::Steered { turn_id: actual, user_item_uuid: Some(_) } if actual == turn_id
+    );
     std::fs::remove_file(path)?;
     assert!(decision.send(Ok(AgentExecutionGuard::new(()))).is_ok());
     wait_for_successful_turn(&test.codex).await;

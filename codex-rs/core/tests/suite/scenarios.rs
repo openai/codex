@@ -587,11 +587,20 @@ async fn admitted_prompt_id_reaches_responses() -> Result<()> {
         ],
     )
     .await;
-    let uuid = uuid::Uuid::new_v4();
-    for id in [Some(uuid), None] {
-        let mut request = TurnInputRequest::user_input(vec![text("Repeat this input.")]);
-        request.user_item_uuid = id;
-        test.codex.start_or_steer_turn(request).await?;
+    for _ in 0..2 {
+        let request = TurnInputRequest::user_input(vec![text("Repeat this input.")]);
+        let codex_core::TurnInputSubmission::Started {
+            user_item_uuid: Some(id),
+            ..
+        } = test.codex.start_or_steer_turn(request).await?
+        else {
+            anyhow::bail!("expected a new turn with a user item ID");
+        };
+        wait_for_event(&test.codex, |event| {
+            matches!(event, EventMsg::ItemCompleted(event)
+                if matches!(&event.item, TurnItem::UserMessage(user) if user.id == id.to_string()))
+        })
+        .await;
         wait_for_event(&test.codex, |event| {
             matches!(event, EventMsg::TurnComplete(_))
         })
@@ -600,24 +609,22 @@ async fn admitted_prompt_id_reaches_responses() -> Result<()> {
 
     let requests = mock.requests();
     assert_eq!(requests.len(), 2);
-    let reserved = codex_protocol::ResponseItemId::for_admitted_user_input(uuid);
-    for (index, request) in requests.iter().enumerate() {
-        let input = request.input();
-        let prompts: Vec<_> = input
-            .iter()
+    let prompt_ids = |request: &core_test_support::responses::ResponsesRequest| {
+        request
+            .inputs_of_type("message")
+            .into_iter()
             .filter(|item| {
                 item["role"] == "user" && item["content"][0]["text"] == "Repeat this input."
             })
-            .collect();
-        assert_eq!(prompts.len(), index + 1);
-        assert_eq!(prompts[0]["id"], reserved.as_str());
-        if let Some(legacy) = prompts.get(1) {
-            let id = legacy["id"].as_str().expect("legacy message id");
-            assert!(id.starts_with("msg_") && !id.starts_with("msg_input_"));
-        }
-    }
+            .map(|item| item["id"].as_str().expect("prompt ID").to_owned())
+            .collect::<Vec<_>>()
+    };
+    let ids = prompt_ids(&requests[1]);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(prompt_ids(&requests[0]), ids[..1]);
+    assert_ne!(ids[0], ids[1]);
     insta::assert_snapshot!(context_snapshot::format_request_history_snapshot(
-        "An admitted prompt and an ordinary prompt with identical text reach Responses on successive turns.",
+        "Two identical user prompts reach Responses on successive turns.",
         &requests,
         &ContextSnapshotOptions::default().rewrite_known_segments(),
     ));

@@ -28,6 +28,20 @@ impl ThreadContextIds {
         }
     }
 
+    /// Turn items have UUIDs even when model-facing IDs are seeded. Allocating a
+    /// display item must never advance the replayable Responses sequence.
+    pub fn next_turn_item_id(&self) -> Uuid {
+        Uuid::now_v7()
+    }
+
+    /// Reuse the admission UUID for Responses in UUID mode. Seeded messages
+    /// get their ordinary sequential IDs when Core records them in history.
+    pub fn user_input_response_id(&self, uuid: Uuid) -> Option<ResponseItemId> {
+        match &self.0 {
+            Allocator::Uuid => Some(ResponseItemId::for_admitted_user_input(uuid)),
+        }
+    }
+
     pub fn next_window(&self) -> ContextWindowId {
         match &self.0 {
             Allocator::Uuid => ContextWindowId::new_uuid_v7(),

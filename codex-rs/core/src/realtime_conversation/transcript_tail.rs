@@ -82,7 +82,11 @@ pub(super) async fn record(
         content_token_count: None,
         thread_id: session.thread_id,
         turn_id: turn.sub_id.clone(),
-        item: TurnItem::UserMessage(UserMessageItem::new(&[input.to_user_input()])),
+        item: TurnItem::UserMessage(UserMessageItem {
+            id: session.context_ids.next_turn_item_id().to_string(),
+            client_id: None,
+            content: vec![input.to_user_input()],
+        }),
         started_at_ms: Some(now.timestamp_millis()),
         completed_at_ms: now.timestamp_millis(),
     });

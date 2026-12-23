@@ -165,7 +165,7 @@ pub(super) async fn spawn_review_thread(
 
     // Announce entering review mode so UIs can switch modes.
     let item = TurnItem::EnteredReviewMode(EnteredReviewModeItem {
-        id: uuid::Uuid::now_v7().to_string(),
+        id: sess.context_ids.next_turn_item_id().to_string(),
         target: resolved.target,
         user_facing_hint: resolved.user_facing_hint,
     });

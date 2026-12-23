@@ -466,6 +466,7 @@ pub(super) async fn handle_recovery(
 }
 
 fn take_input_metadata(
+    ids: &codex_thread_context_ids::ThreadContextIds,
     request: &mut TurnInputRequest,
     realtime_admission: Option<RealtimeAdmission<'_>>,
 ) -> UserInputMetadata {
@@ -487,12 +488,19 @@ fn take_input_metadata(
         }
         None => NativeRealtimeOrigin::Typed,
     };
+    let realtime_handoff_id = realtime_admission.and_then(|admission| admission.handoff_id);
+    let user_item_uuid = match &request.input {
+        SubmittedTurnInput::UserInput { content, .. } if !content.is_empty() => {
+            Some(realtime_handoff_id.unwrap_or_else(|| ids.next_turn_item_id()))
+        }
+        _ => None,
+    };
     UserInputMetadata {
         native_realtime_origin,
         used_dictation: patch.or(replacement).and_then(|value| value.parse().ok()),
         origin: UserInputOrigin::from_turn_trigger(request.start.turn_trigger.as_deref()),
-        response_item_uuid: request.user_item_uuid,
-        realtime_handoff_id: realtime_admission.and_then(|admission| admission.handoff_id),
+        user_item_uuid,
+        realtime_handoff_id,
         extension_data: std::mem::take(&mut request.user_input_extension_data),
         ..Default::default()
     }
@@ -520,7 +528,7 @@ impl TurnOffer {
             turn_extension_init,
         } = request;
         let fallback = cyber_fallback::Admission::capture(session, &mut request);
-        let metadata = take_input_metadata(&mut request, realtime);
+        let metadata = take_input_metadata(&session.context_ids, &mut request, realtime);
         let settings = PreparedTurnInputSettings::prepare(
             session,
             WithTurnExtensionData {
@@ -724,7 +732,8 @@ async fn start_if_idle(
     if idle_admission.is_some() {
         turn_extension_init = None;
     }
-    let input_metadata = take_input_metadata(&mut request, realtime_admission);
+    let input_metadata =
+        take_input_metadata(&session.context_ids, &mut request, realtime_admission);
     let TurnInputRequest {
         mut input,
         thread_settings,
@@ -1219,6 +1228,7 @@ impl Session {
             .turn_context
             .turn_metadata_state
             .update_responsesapi_client_metadata(offer.client);
+        let user_item_uuid = offer.metadata.user_item_uuid;
         let mut input = match offer.input {
             SubmittedTurnInput::UserInput { content, client_id } => TurnInput::UserInput {
                 content,
@@ -1263,6 +1273,7 @@ impl Session {
             link.add_to(dispatch_span);
         }
         let accepted = TurnInputSubmission::Steered {
+            user_item_uuid,
             turn_id: active_turn_id.clone(),
             root_turn_id: running.turn_context.root_turn_id(),
         };

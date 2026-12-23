@@ -363,6 +363,7 @@ async fn root_turn_suspension_preserves_unfinished_turn_history(fail_child_write
             .await
             .expect("recover the unfinished turn"),
         codex_core::StartIfIdleSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: turn_id.clone(),
             turn_id: turn_id.clone()
         },

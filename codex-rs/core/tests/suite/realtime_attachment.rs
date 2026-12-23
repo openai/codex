@@ -1,6 +1,7 @@
 //! Exercises attachment races through Core submissions and real sideband sockets.
 
 use anyhow::Result;
+use assert_matches::assert_matches;
 use codex_api::RealtimeEvent;
 use codex_features::Feature;
 use codex_protocol::protocol::ConversationStartParams;
@@ -405,13 +406,11 @@ async fn existing_call_exposes_native_realtime_origin_at_mcp_dispatch(
             expected
         }
         FollowUp::Typed => {
-            assert_eq!(
+            assert_matches!(
                 test.codex
                     .steer_turn(typed_input(steer_prompt), turn_id.clone())
                     .await?,
-                SteerSubmission::Steered {
-                    turn_id: turn_id.clone(),
-                },
+                SteerSubmission::Steered { turn_id: actual, user_item_uuid: Some(_) } if actual == turn_id
             );
             NativeRealtimeOrigin::Ambiguous
         }

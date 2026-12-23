@@ -6,6 +6,7 @@ use crate::session::tests::make_session_and_context;
 use crate::session::tests::make_session_and_context_with_rx;
 use crate::session::tests::submit_steer_only;
 use crate::state::TurnKind;
+use assert_matches::assert_matches;
 use codex_features::Feature;
 use codex_protocol::AgentPath;
 use codex_protocol::approvals::ExecApprovalKind;
@@ -27,6 +28,7 @@ use codex_protocol::protocol::NetworkApprovalContext;
 use codex_protocol::protocol::ReviewDecision;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::TurnAbortReason;
+use codex_thread_context_ids_test_support::thread_context_ids;
 use codex_user_input::ResolvedUserInput;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use core_test_support::test_codex::local_selections;
@@ -349,12 +351,10 @@ async fn steering_does_not_wait_for_realtime_history() {
         .await
         .expect("steering must not wait for the realtime recorder")
         .expect("steering should succeed");
-        assert_eq!(
+        assert_matches!(
             submission,
-            TurnInputSubmission::Steered {
-                root_turn_id: turn_context.sub_id.clone(),
-                turn_id: turn_context.sub_id.clone()
-            }
+            TurnInputSubmission::Steered { turn_id: actual, root_turn_id: root, user_item_uuid: Some(_) }
+            if actual == turn_context.sub_id && root == turn_context.sub_id
         );
     }
     drop(handoff.await);
@@ -1209,6 +1209,7 @@ async fn steer_only_enforces_expected_turn_id() {
     assert_eq!(
         submission,
         TurnInputSubmission::Steered {
+            user_item_uuid: None,
             root_turn_id: turn_context.sub_id.clone(),
             turn_id: turn_context.sub_id.clone()
         }
@@ -1307,7 +1308,10 @@ async fn steer_preserves_request_origin(
     let content = vec![ResolvedUserInput::text(
         "Create the worktree now.".to_owned(),
     )];
-    handle(
+    let TurnInputSubmission::Steered {
+        user_item_uuid: Some(id),
+        ..
+    } = handle(
         &session,
         TurnInputRequest::user_input(content.clone()).on_start(TurnStartOptions {
             turn_trigger: request_trigger.map(str::to_owned),
@@ -1319,7 +1323,10 @@ async fn steer_preserves_request_origin(
         "steer-submission".to_owned(),
     )
     .await
-    .unwrap();
+    .unwrap()
+    else {
+        panic!("expected a steer with a user item ID");
+    };
     let pending = session
         .input_queue
         .get_pending_input(&session.active_turn)
@@ -1334,6 +1341,7 @@ async fn steer_preserves_request_origin(
             client_id: None,
             metadata: crate::session::UserInputMetadata {
                 acceptance_order: Some(0),
+                user_item_uuid: Some(id),
                 origin,
                 native_realtime_origin: NativeRealtimeOrigin::Typed,
                 ..Default::default()
@@ -1353,7 +1361,7 @@ fn native_realtime_origin_is_derived_from_host_admission() {
             "native_realtime_origin".to_owned(),
             serde_json::json!({"kind": "voice", "media_call_id": "forged"}),
         );
-        take_input_metadata(&mut request, admission).native_realtime_origin
+        take_input_metadata(&thread_context_ids(), &mut request, admission).native_realtime_origin
     };
     assert_eq!(
         origin(/*trigger*/ None, /*admission*/ None),
@@ -1408,7 +1416,12 @@ fn dictation_metadata_is_captured_per_input_and_removed_from_responses() {
             "false".to_owned(),
         )])));
     assert_eq!(
-        take_input_metadata(&mut request, /*realtime_admission*/ None).used_dictation,
+        take_input_metadata(
+            &thread_context_ids(),
+            &mut request,
+            /*realtime_admission*/ None
+        )
+        .used_dictation,
         Some(false)
     );
     assert_eq!(
@@ -1421,22 +1434,35 @@ fn dictation_metadata_is_captured_per_input_and_removed_from_responses() {
     );
 }
 
+#[test]
+fn empty_and_raw_inputs_have_no_user_item_id() {
+    let ids = thread_context_ids();
+    for mut request in [
+        TurnInputRequest::user_input(Vec::new()),
+        TurnInputRequest::new(SubmittedTurnInput::ResponseItem(user_message("hello"))),
+    ] {
+        let metadata = take_input_metadata(&ids, &mut request, /*realtime_admission*/ None);
+        assert_eq!(metadata.user_item_uuid, None);
+    }
+}
+
 #[tokio::test]
 async fn scored_prompt_keeps_its_submission_item_id() {
     let (session, turn, events) = make_session_and_context_with_rx().await;
     session
         .spawn_uncooperative_turn(Arc::clone(&turn), Vec::new())
         .await;
-    let first = Uuid::new_v4();
-    let second = Uuid::new_v4();
-    // A legacy steer can present the same UI client ID as an admitted steer.
-    for id in [Some(first), None, Some(second)] {
-        let mut request = TurnInputRequest::new(SubmittedTurnInput::UserInput {
+    let mut receipts = Vec::new();
+    // The same text and client ID can be submitted twice in one turn.
+    for _ in 0..2 {
+        let request = TurnInputRequest::new(SubmittedTurnInput::UserInput {
             content: vec![ResolvedUserInput::text("identical input".into())],
             client_id: Some("same-client-id".into()),
         });
-        request.user_item_uuid = id;
-        handle(
+        let TurnInputSubmission::Steered {
+            user_item_uuid: Some(id),
+            ..
+        } = handle(
             &session,
             request,
             TurnInputMode::Steer {
@@ -1445,8 +1471,13 @@ async fn scored_prompt_keeps_its_submission_item_id() {
             Uuid::now_v7().to_string(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        else {
+            panic!("expected a steer with a user item ID");
+        };
+        receipts.push(id);
     }
+    assert_ne!(receipts[0], receipts[1]);
     let pending = session
         .input_queue
         .get_pending_input(&session.active_turn)
@@ -1485,10 +1516,13 @@ async fn scored_prompt_keeps_its_submission_item_id() {
             }
         })
         .collect();
-    assert_eq!(ids.len(), 3);
-    assert_eq!(ids[0], format!("msg_input_{first}"));
-    assert!(!ids[1].starts_with("msg_input_"));
-    assert_eq!(ids[2], format!("msg_input_{second}"));
+    assert_eq!(
+        ids,
+        receipts
+            .iter()
+            .map(|id| format!("msg_input_{id}"))
+            .collect::<Vec<_>>()
+    );
     let ui_ids = std::iter::from_fn(|| events.try_recv().ok())
         .filter_map(|event| match event.msg {
             codex_protocol::protocol::EventMsg::ItemCompleted(event) => {
@@ -1506,7 +1540,10 @@ async fn scored_prompt_keeps_its_submission_item_id() {
             }
             _ => None,
         })
-        .collect::<std::collections::HashSet<_>>();
-    assert_eq!(ui_ids.len(), 3);
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ui_ids,
+        receipts.iter().map(ToString::to_string).collect::<Vec<_>>()
+    );
     session.abort_turn(TurnAbortReason::Interrupted).await;
 }

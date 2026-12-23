@@ -88,6 +88,12 @@ pub(crate) struct CompactedHistoryMetadata {
     pub(crate) reviewer_compaction_hash: Option<String>,
 }
 
+pub(crate) fn new_compaction_item(sess: &Session) -> TurnItem {
+    TurnItem::ContextCompaction(ContextCompactionItem {
+        id: sess.context_ids.next_turn_item_id().to_string(),
+    })
+}
+
 /// Collect hints before advancing the window so a slow note lookup cannot
 /// publish the new ID while the old prompt is still in use.
 pub(crate) async fn build_compaction_replacement_history(
@@ -269,7 +275,7 @@ async fn run_compact_task_inner_impl(
     let mut request = crate::hook_runtime::sampling::SamplingRequest::new(
         codex_hooks::SamplingKind::ForegroundCompaction,
     );
-    let compaction_item = TurnItem::ContextCompaction(ContextCompactionItem::new());
+    let compaction_item = new_compaction_item(&sess);
     let defer_start = sess.defer_compaction_start(&turn_context, compaction_metadata.phase());
     if !defer_start {
         sess.emit_turn_item_started(&turn_context, &compaction_item)

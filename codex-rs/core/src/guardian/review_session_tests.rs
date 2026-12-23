@@ -167,6 +167,7 @@ async fn run_review_preserves_evidence_during_parent_compaction() {
         let text = serde_json::to_string(&content).unwrap();
         reply
             .send(Ok(TurnInputSubmission::Started {
+                user_item_uuid: None,
                 root_turn_id: id.clone(),
                 turn_id: id.clone(),
             }))
@@ -797,6 +798,7 @@ async fn run_review_on_reused_session_waits_for_submitted_turn() {
     };
     reply
         .send(Ok(TurnInputSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: id.clone(),
             turn_id: id.clone(),
         }))
@@ -865,6 +867,7 @@ async fn run_review_removes_trunk_when_event_stream_is_broken() {
     };
     reply
         .send(Ok(TurnInputSubmission::Started {
+            user_item_uuid: None,
             root_turn_id: id.clone(),
             turn_id: id,
         }))
@@ -1305,6 +1308,7 @@ async fn compaction_and_review_submissions_share_execution_observer() {
             };
             reply
                 .send(Ok(TurnInputSubmission::Started {
+                    user_item_uuid: None,
                     root_turn_id: submission.id.clone(),
                     turn_id: submission.id.clone(),
                 }))

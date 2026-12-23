@@ -43,9 +43,13 @@ pub struct UserInputMetadata {
     pub extension_data: BTreeMap<String, serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acceptance_order: Option<u64>,
-    /// Optional host-assigned UUID for this particular Responses user item.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_item_uuid: Option<uuid::Uuid>,
+    /// User message ID reserved at admission. Keep the persisted queue field name.
+    #[serde(
+        rename = "response_item_uuid",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub user_item_uuid: Option<uuid::Uuid>,
     /// Core-assigned handoff identity carried through the input queue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub realtime_handoff_id: Option<uuid::Uuid>,

@@ -226,6 +226,7 @@ impl ThreadQueueRequestProcessor {
             StartIfIdleSubmission::Started {
                 turn_id,
                 root_turn_id,
+                ..
             } => (turn_id, root_turn_id),
             StartIfIdleSubmission::NotSubmitted {
                 reason: NotSubmittedReason::ServerDraining,

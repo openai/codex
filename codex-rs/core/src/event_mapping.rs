@@ -1,3 +1,4 @@
+use codex_protocol::ResponseItemId;
 use codex_protocol::items::AgentMessageContent;
 use codex_protocol::items::AgentMessageItem;
 use codex_protocol::items::ReasoningItem;
@@ -26,7 +27,6 @@ use codex_protocol::protocol::SKILLS_INSTRUCTIONS_OPEN_TAG;
 use codex_protocol::protocol::TOOLS_OPEN_TAG;
 use codex_protocol::user_input::UserInput;
 use tracing::warn;
-use uuid::Uuid;
 
 use crate::context::APPROVED_COMMAND_PREFIX_SAVED_MESSAGE_PREFIX;
 use crate::context::is_contextual_user_fragment;
@@ -113,7 +113,10 @@ pub(crate) fn user_input_parts(
         })
 }
 
-fn parse_user_message(message: &[ContentItem]) -> Option<UserMessageItem> {
+fn parse_user_message(
+    id: Option<&ResponseItemId>,
+    message: &[ContentItem],
+) -> Option<UserMessageItem> {
     if is_contextual_user_message_content(message) {
         return None;
     }
@@ -146,7 +149,14 @@ fn parse_user_message(message: &[ContentItem]) -> Option<UserMessageItem> {
         }
     }
 
-    Some(UserMessageItem::new(&content))
+    let id = id
+        .map(ResponseItemId::user_message_item_id)
+        .unwrap_or_default();
+    Some(UserMessageItem {
+        id: id.to_owned(),
+        client_id: None,
+        content,
+    })
 }
 
 fn parse_agent_message(
@@ -168,13 +178,10 @@ fn parse_agent_message(
             }
         }
     }
-    let id = id
-        .map(str::to_string)
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
     AgentMessageItem {
         file_environment: None,
         moderation: None,
-        id,
+        id: id.unwrap_or_default().to_owned(),
         content,
         phase,
         memory_citation: None,
@@ -185,6 +192,8 @@ fn parse_agent_message(
     }
 }
 
+/// Project an existing response without allocating a second identity. Live items
+/// already have IDs. Older context used for classification can lack one.
 pub fn parse_turn_item(item: &ResponseItem) -> Option<TurnItem> {
     match item {
         ResponseItem::Message {
@@ -196,7 +205,7 @@ pub fn parse_turn_item(item: &ResponseItem) -> Option<TurnItem> {
         } => match role.as_str() {
             "user" => parse_visible_hook_prompt_message(id.as_deref(), content)
                 .map(TurnItem::HookPrompt)
-                .or_else(|| parse_user_message(content).map(TurnItem::UserMessage)),
+                .or_else(|| parse_user_message(id.as_ref(), content).map(TurnItem::UserMessage)),
             "assistant" => Some(TurnItem::AgentMessage(parse_agent_message(
                 id.as_deref(),
                 content,

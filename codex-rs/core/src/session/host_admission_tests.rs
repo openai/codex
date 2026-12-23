@@ -26,14 +26,12 @@ async fn start_or_steer_preserves_input_when_the_old_turn_finishes() -> anyhow::
         AdditionalContextEntry::new("selection".into(), AdditionalContextKind::Application),
     )]);
     let client = HashMap::from([("source".into(), "desktop".into())]);
-    let mut request = TurnInputRequest::new(SubmittedTurnInput::UserInput {
+    let request = TurnInputRequest::new(SubmittedTurnInput::UserInput {
         content: content.clone(),
         client_id: Some("message".into()),
     })
     .with_additional_context(context.clone())
     .with_responses_metadata(Some(client.clone()));
-    let item_id = Uuid::new_v4();
-    request.user_item_uuid = Some(item_id);
 
     // Block the steer while it reserves its input order, then finish its target.
     let boundary = session
@@ -53,13 +51,16 @@ async fn start_or_steer_preserves_input_when_the_old_turn_finishes() -> anyhow::
     finish_active_task(&session, &finish).await;
     drop(boundary);
 
-    assert_eq!(
-        timeout(limit, submit).await??,
-        TurnInputSubmission::Started {
-            turn_id: "new".into(),
-            root_turn_id: "new".into(),
-        }
-    );
+    let TurnInputSubmission::Started {
+        turn_id,
+        root_turn_id,
+        user_item_uuid: Some(item_id),
+    } = timeout(limit, submit).await??
+    else {
+        panic!("expected a new turn with a user item receipt");
+    };
+    assert_eq!(turn_id, "new");
+    assert_eq!(root_turn_id, "new");
     // Hold host admission so we can inspect the entire batch before sampling.
     let _pending = timeout(limit, attempts.recv()).await??;
     let new = session.turn_context_for_sub_id("new").await.unwrap();
@@ -76,7 +77,7 @@ async fn start_or_steer_preserves_input_when_the_old_turn_finishes() -> anyhow::
     };
     assert_eq!(actual, &content);
     assert_eq!(client_id.as_deref(), Some("message"));
-    assert_eq!(metadata.response_item_uuid, Some(item_id));
+    assert_eq!(metadata.user_item_uuid, Some(item_id));
     assert_eq!(new.turn_metadata_state.client_metadata_for_child(), client);
     assert!(
         old.turn_metadata_state

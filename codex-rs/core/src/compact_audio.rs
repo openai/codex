@@ -13,8 +13,6 @@ use codex_protocol::error::AudioInputErrorKind;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
-use codex_protocol::items::ContextCompactionItem;
-use codex_protocol::items::TurnItem;
 use codex_protocol::models::AudioReference;
 use codex_protocol::models::FunctionCallOutputContentItem;
 use codex_protocol::models::ResponseItem;
@@ -293,7 +291,7 @@ pub(crate) async fn install_checkpoint(
     items: Vec<ResponseItemEnvelope>,
 ) -> bool {
     let turn = &step.turn;
-    let item = TurnItem::ContextCompaction(ContextCompactionItem::new());
+    let item = crate::compact::new_compaction_item(sess);
     let installation = CompactedHistoryInstallation::AudioBudget {
         snapshot,
         step,

@@ -244,13 +244,12 @@ impl Session {
         } else {
             TurnInputMode::StartOrSteer
         };
-        let mut request =
+        let request =
             TurnInputRequest::user_input(vec![ResolvedUserInput::text(prepared.input.clone())])
                 .on_start(TurnStartOptions {
                     turn_trigger: Some("realtime".to_string()),
                     ..Default::default()
                 });
-        request.user_item_uuid = Some(prepared.id);
         match turn_input::admit(
             self,
             &tracing::Span::none(),

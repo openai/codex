@@ -314,7 +314,6 @@ pub(crate) async fn resolve_client_turn_input(
     };
     Ok(TurnInputRequest {
         input,
-        user_item_uuid: request.user_item_uuid,
         user_input_extension_data: request.user_input_extension_data,
         thread_settings: request.thread_settings,
         start: request.start,
@@ -753,9 +752,11 @@ impl CodexThread {
             TurnInputSubmission::Started {
                 turn_id,
                 root_turn_id,
+                user_item_uuid,
             } => Ok(StartIfIdleSubmission::Started {
                 turn_id,
                 root_turn_id,
+                user_item_uuid,
             }),
             TurnInputSubmission::NotSubmitted { reason } => {
                 Ok(StartIfIdleSubmission::NotSubmitted { reason })
@@ -841,9 +842,11 @@ impl CodexThread {
             TurnInputSubmission::Started {
                 turn_id,
                 root_turn_id,
+                user_item_uuid,
             } => Ok(StartIfIdleSubmission::Started {
                 turn_id,
                 root_turn_id,
+                user_item_uuid,
             }),
             TurnInputSubmission::NotSubmitted { reason } => {
                 Ok(StartIfIdleSubmission::NotSubmitted { reason })
@@ -912,9 +915,14 @@ impl CodexThread {
             .submit_turn_input_with_mode(request, TurnInputMode::Steer { expected_turn_id })
             .await?
         {
-            TurnInputSubmission::Steered { turn_id, .. } => {
-                Ok(SteerSubmission::Steered { turn_id })
-            }
+            TurnInputSubmission::Steered {
+                turn_id,
+                user_item_uuid,
+                ..
+            } => Ok(SteerSubmission::Steered {
+                turn_id,
+                user_item_uuid,
+            }),
             TurnInputSubmission::NotSubmitted { reason } => {
                 Ok(SteerSubmission::NotSubmitted { reason })
             }

@@ -115,10 +115,16 @@ impl ResponseItemId {
         }
     }
 
-    /// Reserved for physical user inputs admitted by the host. Raw item
+    /// Reserved for physical user inputs admitted by Core. Raw item
     /// ingestion must reject this namespace when it accepts caller-supplied IDs.
     pub fn for_admitted_user_input(uuid: uuid::Uuid) -> Self {
         Self::with_suffix("msg_input", uuid)
+    }
+
+    /// The corresponding user turn item uses the bare admission UUID. Other
+    /// Responses IDs are opaque and pass through unchanged.
+    pub fn user_message_item_id(&self) -> &str {
+        self.strip_prefix("msg_input_").unwrap_or(self.as_str())
     }
 
     pub fn is_admitted_user_input(&self) -> bool {
