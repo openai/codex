@@ -211,11 +211,11 @@ async fn expired_tokens_refresh_once_when_the_response_omits_rotation_and_expiry
     );
 }
 
-#[tokio::test]
-async fn different_configurations_refresh_under_the_same_store_lock() {
-    let server = MockServer::start().await;
+fn two_sign_ins(
+    server: &MockServer,
+) -> (OAuthSessionManager, OAuthSessionManager, tempfile::TempDir) {
     let keyring = Arc::new(MockKeyringStore::default());
-    let (first, home) = client(config(&server), keyring.clone());
+    let (first, home) = client(config(server), keyring.clone());
     let mut other_config = first.state.config.clone();
     other_config.client_id = "other-client".to_string();
     let second = OAuthSessionManager::new(
@@ -225,6 +225,13 @@ async fn different_configurations_refresh_under_the_same_store_lock() {
         keyring,
     )
     .expect("independent configuration");
+    (first, second, home)
+}
+
+#[tokio::test]
+async fn different_configurations_refresh_under_the_same_store_lock() {
+    let server = MockServer::start().await;
+    let (first, second, home) = two_sign_ins(&server);
     for (manager, refresh_token) in [(&first, "refresh-a"), (&second, "refresh-b")] {
         save_token(
             manager,

@@ -3,6 +3,7 @@
 use super::AuthManager;
 use super::CodexAuth;
 use crate::OAuthSessionBinding;
+use futures::future::select_all;
 use sha2::Digest;
 use sha2::Sha256;
 use std::sync::Arc;
@@ -12,7 +13,9 @@ use std::sync::Arc;
 pub struct AuthOwner {
     manager: Arc<AuthManager>,
     generation: u64,
-    oauth: Option<Arc<OAuthSessionBinding>>,
+    // Each binding captures a Gateway OAuth session and its generation. Logout
+    // advances the generation even if the same user signs back in.
+    oauth: Arc<[OAuthSessionBinding]>,
 }
 
 impl AuthOwner {
@@ -20,13 +23,13 @@ impl AuthOwner {
         Self {
             manager,
             generation,
-            oauth: None,
+            oauth: Arc::default(),
         }
     }
 
-    /// Scope work to both the selected primary account and its provider session.
-    pub fn with_oauth(mut self, binding: OAuthSessionBinding) -> Self {
-        self.oauth = Some(Arc::new(binding));
+    /// Scope work to both the selected primary account and every required provider session.
+    pub fn with_oauth(mut self, bindings: Arc<[OAuthSessionBinding]>) -> Self {
+        self.oauth = bindings;
         self
     }
 
@@ -61,23 +64,25 @@ impl AuthOwner {
 
     pub fn is_current(&self) -> bool {
         self.changes().borrow().owner_generation == self.generation
-            && self
-                .oauth
-                .as_ref()
-                .is_none_or(|binding| binding.is_current())
+            && self.oauth.iter().all(OAuthSessionBinding::is_current)
     }
 
     /// Wait for a local owner change, ignoring same-session credential refreshes.
     pub async fn changed(&self) {
         let mut changes = self.changes();
         let primary = changes.wait_for(|state| state.owner_generation != self.generation);
-        if let Some(binding) = &self.oauth {
-            tokio::select! {
-                _ = primary => {},
-                () = binding.changed() => {},
-            }
-        } else {
+        // Providers without Gateway OAuth depend only on the primary account.
+        if self.oauth.is_empty() {
             let _ = primary.await;
+            return;
+        }
+
+        // A request needs every sign-in, so stop waiting as soon as any one changes.
+        // Refreshing a token for the same grant leaves its generation unchanged.
+        let sessions = self.oauth.iter().map(|binding| Box::pin(binding.changed()));
+        tokio::select! {
+            _ = primary => {},
+            _ = select_all(sessions) => {},
         }
     }
 }

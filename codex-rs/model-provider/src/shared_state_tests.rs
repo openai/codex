@@ -104,11 +104,12 @@ async fn gateway_credentials_accompany_primary_auth_in_models_and_responses() {
         );
         let provider = create_model_provider(info.clone(), Some(primary));
         assert!(Arc::ptr_eq(
-            &provider
+            provider
                 .gateway_auth_manager()
                 .unwrap()
                 .unwrap()
-                .oauth_session()
+                .oauth_sessions()
+                .next()
                 .unwrap(),
             &manager,
         ));
@@ -834,7 +835,7 @@ async fn gateway_login_states_stop_request_retries() {
     );
     let cancel = tokio::sync::Notify::new();
     let (url_tx, url_rx) = tokio::sync::oneshot::channel();
-    let oauth = gateway.oauth_session().unwrap();
+    let oauth = gateway.oauth_sessions().next().unwrap();
     let login = oauth.login_with_browser(cancel.notified(), |_| {
         let _ = url_tx.send(());
     });

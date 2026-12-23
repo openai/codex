@@ -262,7 +262,7 @@ impl CatalogRequestProcessor {
                 .check_thread_model_provider(&config)
                 .await
                 .map_err(|err| config_load_error(&err))?;
-            if let Err(error) = gateway.resolve_access_token().await {
+            if let Err(error) = gateway.ensure_authenticated().await {
                 let current = self
                     .config_manager
                     .load_non_project_config_with_provider(params.model_provider.as_deref())

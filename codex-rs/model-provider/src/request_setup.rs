@@ -96,15 +96,14 @@ pub fn request_auth_owner(provider: &dyn ModelProvider) -> Option<AuthOwner> {
         }
         None => credentials.map(|manager| manager.auth_owner()),
     }?;
-    let session = provider
-        .gateway_auth_manager()
-        .ok()
-        .flatten()
-        .and_then(|gateway| gateway.oauth_session());
-    Some(match session {
-        Some(session) => owner.with_oauth(session.binding()),
-        None => owner,
-    })
+    if let Ok(Some(gateway)) = provider.gateway_auth_manager() {
+        let bindings = gateway
+            .oauth_sessions()
+            .map(|session| session.binding())
+            .collect();
+        return Some(owner.with_oauth(bindings));
+    }
+    Some(owner)
 }
 
 pub struct ResolvedProviderRequest {

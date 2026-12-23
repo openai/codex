@@ -4250,6 +4250,7 @@ dependencies = [
  "codex-utils-template",
  "codex-workload-identity",
  "core_test_support",
+ "futures",
  "http 1.4.0",
  "jsonwebtoken",
  "keyring",

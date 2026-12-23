@@ -4,20 +4,19 @@ use std::sync::Arc;
 
 use crate::GatewayAuthManager;
 use crate::auth::ResolvedProviderAuth;
+use crate::gateway_auth::GatewayHeaders;
 use codex_api::AuthError;
 use codex_api::AuthHeaderTelemetry;
 use codex_api::AuthHeadersFuture;
 use codex_api::AuthProvider;
 use codex_api::AuthProviderFuture;
 use codex_api::SharedAuthProvider;
-use codex_login::OAuthSessionBinding;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OpenAiDelivery;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::Result;
 use http::HeaderMap;
 use http::HeaderName;
-use http::HeaderValue;
 use http::header::AUTHORIZATION;
 
 pub(crate) async fn compose_auth(
@@ -35,12 +34,8 @@ pub(crate) async fn compose_auth(
     let manager = manager
         .as_ref()
         .map_err(|error| CodexErr::InvalidRequest(error.clone()))?;
-    let (token, binding) = manager.resolve_bound_access_token().await?;
-    let (name, value) = config
-        .delivery()
-        .header(&token)
-        .map_err(CodexErr::InvalidRequest)?;
-    resolved.oauth = binding.clone();
+    let gateway = manager.resolve_headers().await?;
+    resolved.oauth = Arc::clone(&gateway.bindings);
     resolved.auth = Arc::new(CombinedAuth {
         primary: resolved.auth,
         openai_header: config
@@ -50,9 +45,7 @@ pub(crate) async fn compose_auth(
             .map_err(|reason| {
                 CodexErr::InvalidRequest(format!("gateway_oauth.openai_delivery {reason}"))
             })?,
-        name,
-        value,
-        binding,
+        gateway,
     });
     Ok(resolved)
 }
@@ -60,9 +53,7 @@ pub(crate) async fn compose_auth(
 struct CombinedAuth {
     primary: SharedAuthProvider,
     openai_header: Option<HeaderName>,
-    name: HeaderName,
-    value: HeaderValue,
-    binding: Option<OAuthSessionBinding>,
+    gateway: GatewayHeaders,
 }
 
 impl CombinedAuth {
@@ -79,16 +70,11 @@ impl CombinedAuth {
         Ok(())
     }
 
-    fn insert_gateway_header(&self, headers: &mut HeaderMap) -> std::result::Result<(), AuthError> {
-        if self
-            .binding
-            .as_ref()
-            .is_some_and(|binding| !binding.is_current())
-        {
-            return Err(AuthError::Build(
-                "Gateway session changed after this request was prepared.".into(),
-            ));
-        }
+    fn insert_gateway_headers(
+        &self,
+        headers: &mut HeaderMap,
+    ) -> std::result::Result<(), AuthError> {
+        self.gateway.check_sessions().map_err(AuthError::Build)?;
         if let Some(name) = &self.openai_header {
             if headers.contains_key(name) {
                 return Err(AuthError::Build(format!(
@@ -103,13 +89,14 @@ impl CombinedAuth {
             credential.set_sensitive(true);
             headers.insert(name.clone(), credential);
         }
-        if headers.contains_key(&self.name) {
-            return Err(AuthError::Build(format!(
-                "The request already sets the {} header. Choose a different header or cookie in gateway_oauth.delivery for the gateway token.",
-                self.name
-            )));
+        for (name, value) in &self.gateway.headers {
+            if headers.contains_key(name) {
+                return Err(AuthError::Build(format!(
+                    "The request already sets the {name} header. Choose a different header or cookie in gateway_oauth.delivery for the gateway token."
+                )));
+            }
+            headers.insert(name.clone(), value.clone());
         }
-        headers.insert(self.name.clone(), self.value.clone());
         Ok(())
     }
 }
@@ -122,14 +109,14 @@ impl AuthProvider for CombinedAuth {
     fn add_auth_headers(&self, headers: &mut HeaderMap) -> std::result::Result<(), AuthError> {
         self.check_openai_headers(headers)?;
         self.primary.add_auth_headers(headers)?;
-        self.insert_gateway_header(headers)
+        self.insert_gateway_headers(headers)
     }
 
     fn apply_auth_headers(&self, headers: HeaderMap) -> AuthHeadersFuture<'_> {
         Box::pin(async move {
             self.check_openai_headers(&headers)?;
             let mut headers = self.primary.apply_auth_headers(headers).await?;
-            self.insert_gateway_header(&mut headers)?;
+            self.insert_gateway_headers(&mut headers)?;
             Ok(headers)
         })
     }
@@ -138,7 +125,7 @@ impl AuthProvider for CombinedAuth {
         Box::pin(async move {
             self.check_openai_headers(&request.headers)?;
             let mut request = self.primary.apply_auth(request).await?;
-            self.insert_gateway_header(&mut request.headers)?;
+            self.insert_gateway_headers(&mut request.headers)?;
             Ok(request)
         })
     }
