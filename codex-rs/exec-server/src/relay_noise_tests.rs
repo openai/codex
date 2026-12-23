@@ -35,6 +35,7 @@ use uuid::Uuid;
 
 use super::HARNESS_KEY_VALIDATION_TIMEOUT;
 use super::HarnessKeyValidator;
+use super::MAX_ACTIVE_NOISE_RELAY_STREAMS;
 use super::MAX_FAILED_NOISE_HANDSHAKES;
 use super::MAX_HARNESS_KEY_AUTHORIZATION_BYTES;
 use super::NOISE_HANDSHAKE_FAILURE_COOLDOWN;
@@ -1068,18 +1069,22 @@ async fn start_stream(
     Ok(handshake)
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_burst_on_one_stream_leaves_room_for_a_new_handshake() -> Result<()> {
-    // Each echo fits in one Noise record but exceeds the pipe capacity. With
-    // the reader paused, the first echo stalls in the physical writer.
+async fn echo_socket(
+    admission: Option<InboundAdmission>,
+) -> Result<(
+    Harness,
+    NoiseChannelIdentity,
+    Arc<Notify>,
+    AbortOnDropHandle<RendezvousDisconnectReason>,
+)> {
     let (client, server) = tokio::io::duplex(512);
-    let ((mut socket, _), executor) = tokio::try_join!(
+    let ((socket, _), executor) = tokio::try_join!(
         tokio_tungstenite::client_async("ws://localhost", client),
         accept_async(server),
     )?;
     let identity = NoiseChannelIdentity::generate()?;
     let release = Arc::new(Notify::new());
-    let _task = AbortOnDropHandle::new(tokio::spawn(run_multiplexed_environment(
+    let task = AbortOnDropHandle::new(tokio::spawn(run_multiplexed_environment(
         executor,
         EchoMessages,
         ENVIRONMENT_ID.to_string(),
@@ -1089,8 +1094,79 @@ async fn a_burst_on_one_stream_leaves_room_for_a_new_handshake() -> Result<()> {
             calls: Arc::new(AtomicUsize::new(0)),
             release: release.clone(),
         },
-        /*admission*/ None,
+        admission,
     )));
+    Ok((socket, identity, release, task))
+}
+
+#[tokio::test(start_paused = true)]
+async fn active_stream_limit_resets_only_the_excess_stream() -> Result<()> {
+    let (mut socket, identity, release, _task) = echo_socket(Some(InboundAdmission {
+        budget: Arc::default(),
+        authorized: Arc::default(),
+        shutdown: Default::default(),
+    }))
+    .await?;
+    let mut streams = Vec::new();
+    for index in 1..=256 {
+        // Stay below the inbound listener's handshake rate on the paused clock.
+        tokio::time::advance(Duration::from_millis(40)).await;
+        let stream_id = index.to_string();
+        let handshake = start_stream(&mut socket, &stream_id, &identity, &release).await?;
+        let reply = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+        assert_eq!(reply.stream_id, stream_id);
+        assert_eq!(
+            reply.validate()?,
+            RelayFrameBodyKind::Handshake,
+            "stream {index}"
+        );
+        streams.push((
+            stream_id,
+            handshake.finish(&reply.into_handshake_payload()?)?,
+        ));
+    }
+
+    start_stream(&mut socket, "excess", &identity, &release).await?;
+    let rejected = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+    assert_eq!(rejected.stream_id, "excess");
+    assert_eq!(rejected.validate()?, RelayFrameBodyKind::Reset);
+
+    // The rejection must not evict an established stream.
+    let payload = frame_jsonrpc_message(&JSONRPCMessage::Response(JSONRPCResponse {
+        id: RequestId::Integer(1),
+        result: serde_json::json!("ok"),
+    }))?;
+    for (stream_id, mut stream) in streams {
+        let frame = RelayMessageFrame::data(
+            stream_id.clone(),
+            /*seq*/ 0,
+            stream.encrypt(&payload)?,
+            /*trace*/ None,
+        );
+        socket
+            .send(Message::Binary(encode_relay_message_frame(&frame).into()))
+            .await?;
+        let echo = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+        assert_eq!(echo.stream_id, stream_id);
+        assert_eq!(stream.decrypt(&echo.into_data()?.payload)?, payload);
+    }
+
+    let reset = RelayMessageFrame::reset("1".to_string(), "done".to_string());
+    socket
+        .send(Message::Binary(encode_relay_message_frame(&reset).into()))
+        .await?;
+    let replacement = start_stream(&mut socket, "replacement", &identity, &release).await?;
+    let reply = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+    assert_eq!(reply.stream_id, "replacement");
+    replacement.finish(&reply.into_handshake_payload()?)?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_burst_on_one_stream_leaves_room_for_a_new_handshake() -> Result<()> {
+    // Each echo fits in one Noise record but exceeds the pipe capacity. With
+    // the reader paused, the first echo stalls in the physical writer.
+    let (mut socket, identity, release, _task) = echo_socket(/*admission*/ None).await?;
     let handshake = start_stream(&mut socket, "busy", &identity, &release).await?;
     let mut busy = handshake.finish(
         &next_relay_frame(&mut socket)
@@ -1137,5 +1213,66 @@ async fn a_burst_on_one_stream_leaves_room_for_a_new_handshake() -> Result<()> {
         }
     }
     assert_eq!(received, count);
+    Ok(())
+}
+
+// An echo exceeds the duplex pipe, so the first write stalls until we read.
+// Each existing stream can then have one additional record in the shared FIFO.
+#[tokio::test(start_paused = true)]
+async fn busy_streams_leave_room_for_the_last_handshake() -> Result<()> {
+    let (mut socket, identity, release, _task) = echo_socket(/*admission*/ None).await?;
+    let mut streams = Vec::new();
+    for i in 0..MAX_ACTIVE_NOISE_RELAY_STREAMS - 1 {
+        let id = i.to_string();
+        let handshake = start_stream(&mut socket, &id, &identity, &release).await?;
+        let reply = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+        assert_eq!(reply.stream_id, id);
+        streams.push(handshake.finish(&reply.into_handshake_payload()?)?);
+    }
+
+    let payload = frame_jsonrpc_message(&JSONRPCMessage::Response(JSONRPCResponse {
+        id: RequestId::Integer(1),
+        result: serde_json::Value::String("x".repeat(1024)),
+    }))?;
+    for (i, stream) in streams.iter_mut().enumerate() {
+        let records = if i == 0 { 2 } else { 1 };
+        for seq in 0..records {
+            let frame = RelayMessageFrame::data(
+                i.to_string(),
+                seq,
+                stream.encrypt(&payload)?,
+                /*trace*/ None,
+            );
+            socket
+                .send(Message::Binary(encode_relay_message_frame(&frame).into()))
+                .await?;
+        }
+    }
+    // Paused time only advances once the runnable tasks have blocked.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let joining = start_stream(&mut socket, "joining", &identity, &release).await?;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+
+    // The handshake follows the queued data and must not displace it.
+    for _ in 0..=streams.len() {
+        let frame = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+        let i: usize = frame.stream_id.parse()?;
+        assert_eq!(streams[i].decrypt(&frame.into_data()?.payload)?, payload);
+    }
+    let reply = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+    assert_eq!(reply.stream_id, "joining");
+    let mut stream = joining.finish(&reply.into_handshake_payload()?)?;
+    let frame = RelayMessageFrame::data(
+        "joining".to_string(),
+        /*seq*/ 0,
+        stream.encrypt(&payload)?,
+        /*trace*/ None,
+    );
+    socket
+        .send(Message::Binary(encode_relay_message_frame(&frame).into()))
+        .await?;
+    let echo = timeout(Duration::from_secs(1), next_relay_frame(&mut socket)).await??;
+    assert_eq!(echo.stream_id, "joining");
+    assert_eq!(stream.decrypt(&echo.into_data()?.payload)?, payload);
     Ok(())
 }

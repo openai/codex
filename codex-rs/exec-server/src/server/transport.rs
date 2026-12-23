@@ -207,6 +207,7 @@ async fn run_websocket_listener(
     Ok(())
 }
 
+const MAX_INBOUND_NOISE_SOCKETS: usize = 256;
 const FIRST_NOISE_AUTHORIZATION_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Default)]
@@ -258,7 +259,7 @@ pub(crate) async fn run_noise_websocket_listener(
                 registration_id,
                 identity,
                 validator,
-                permits: Arc::new(Semaphore::new(64)),
+                permits: Arc::new(Semaphore::new(MAX_INBOUND_NOISE_SOCKETS)),
                 control,
             }),
         },

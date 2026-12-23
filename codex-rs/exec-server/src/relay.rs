@@ -59,7 +59,7 @@ mod writer;
 pub(crate) use writer::OutgoingFrame;
 
 const RELAY_MESSAGE_FRAME_VERSION: u32 = 1;
-const MAX_ACTIVE_NOISE_RELAY_STREAMS: usize = 128;
+const MAX_ACTIVE_NOISE_RELAY_STREAMS: usize = 256;
 const MAX_FAILED_NOISE_HANDSHAKES: usize = 8;
 const NOISE_HANDSHAKE_FAILURE_COOLDOWN: Duration = Duration::from_secs(10);
 const MAX_HARNESS_KEY_AUTHORIZATION_BYTES: usize = 4096;
@@ -540,7 +540,7 @@ where
             .map(Arc::new);
     let (websocket_sink, mut websocket_stream) = stream.split();
     let (physical_outgoing_tx, physical_outgoing_rx) =
-        mpsc::channel::<OutgoingFrame>(CHANNEL_CAPACITY);
+        mpsc::channel::<OutgoingFrame>(MAX_ACTIVE_NOISE_RELAY_STREAMS);
     let (closed_stream_tx, mut closed_stream_rx) =
         mpsc::channel::<ClosedNoiseVirtualStream>(MAX_ACTIVE_NOISE_RELAY_STREAMS);
     let (pong_tx, pong_rx) = mpsc::channel(1);
