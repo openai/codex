@@ -689,7 +689,7 @@ struct MarketplaceSelection {
 
 #[derive(Default)]
 struct ConfiguredPluginStates {
-    installed: HashSet<String>,
+    configured: HashSet<String>,
     enabled: HashSet<String>,
 }
 
@@ -3006,21 +3006,20 @@ impl PluginsManager {
                         let plugin = MarketplacePlugin::from(
                             entry.load_manifest(&self.store.manifest_cache),
                         );
-                        let installed = plugin_states.installed.contains(&plugin_key);
-                        let installed_version = installed
+                        let configured = plugin_states.configured.contains(&plugin_key);
+                        let installed_version = configured
                             .then(|| self.store.active_plugin_version(&plugin_id))
                             .flatten();
                         let enabled = plugin_states.enabled.contains(&plugin_key);
                         let mut interface = plugin.interface;
                         let mut local_version = plugin.local_version;
                         let manifest_fallback = plugin.manifest_fallback;
-                        if installed
-                            && plugin.source.is_install_materialized()
-                            && let Some(plugin_root) = self.store.active_plugin_root(&plugin_id)
+                        if plugin.source.is_install_materialized()
+                            && let Some(version) = &installed_version
                             && let Some(manifest) = self
                                 .store
                                 .manifest_cache
-                                .load(plugin_root.as_path())
+                                .load(self.store.plugin_root(&plugin_id, version).as_path())
                                 .map(|loaded| loaded.manifest)
                         {
                             local_version = manifest.version.clone();
@@ -3035,8 +3034,8 @@ impl PluginsManager {
 
                         ConfiguredMarketplacePlugin {
                             id: plugin_key,
+                            installed: installed_version.is_some(),
                             installed_version,
-                            installed,
                             enabled,
                             name: plugin.name,
                             local_version,
@@ -3135,8 +3134,8 @@ impl PluginsManager {
             .contents_if_has_metadata()
             .map(|_| plugin.manifest_fallback.clone());
         let plugin_states = self.configured_plugin_states(config);
-        let installed = plugin_states.installed.contains(&plugin_key);
-        let installed_version = if installed {
+        let configured = plugin_states.configured.contains(&plugin_key);
+        let installed_version = if configured {
             self.store.active_plugin_version(&plugin.plugin_id)
         } else {
             None
@@ -3152,6 +3151,7 @@ impl PluginsManager {
                         .manifest
                         .as_ref()
                         .and_then(|manifest| manifest.version.clone()),
+                    installed: installed_version.is_some(),
                     installed_version,
                     source: plugin.source,
                     policy: plugin.policy,
@@ -3162,7 +3162,6 @@ impl PluginsManager {
                         .map(|manifest| manifest.keywords.clone())
                         .unwrap_or_default(),
                     manifest_fallback,
-                    installed,
                     enabled: plugin_states.enabled.contains(&plugin_key),
                 },
             )
@@ -4084,15 +4083,7 @@ impl PluginsManager {
     fn configured_plugin_states(&self, config: &PluginsConfigInput) -> ConfiguredPluginStates {
         let configured_plugins =
             configured_plugins_from_stack(&config.config_layer_stack, self.codex_home.as_path());
-        let installed = configured_plugins
-            .keys()
-            .filter(|plugin_key| {
-                PluginId::parse(plugin_key)
-                    .ok()
-                    .is_some_and(|plugin_id| self.store.is_installed(&plugin_id))
-            })
-            .cloned()
-            .collect::<HashSet<_>>();
+        let configured = configured_plugins.keys().cloned().collect();
         let enabled = configured_plugins
             .into_iter()
             .filter_map(|(plugin_key, plugin)| {
@@ -4100,7 +4091,10 @@ impl PluginsManager {
                     .then_some(plugin_key)
             })
             .collect::<HashSet<_>>();
-        ConfiguredPluginStates { installed, enabled }
+        ConfiguredPluginStates {
+            configured,
+            enabled,
+        }
     }
 
     pub(crate) fn marketplace_roots(

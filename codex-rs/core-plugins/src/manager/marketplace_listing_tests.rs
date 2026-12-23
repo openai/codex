@@ -428,9 +428,9 @@ async fn list_marketplaces_installed_git_source_reads_metadata_from_cache_withou
 }}"#
         ),
     );
-    let cached_plugin_root = tmp.path().join("plugins/cache/debug/toolkit/local");
+    let staged = tmp.path().join("staged");
     write_file(
-        &cached_plugin_root.join(".codex-plugin/plugin.json"),
+        &staged.join(".codex-plugin/plugin.json"),
         r##"{
   "name": "toolkit",
   "interface": {
@@ -455,11 +455,18 @@ enabled = true
     );
 
     let config = load_config(tmp.path(), &repo_root).await;
-    let marketplaces = test_plugins_manager(tmp.path().to_path_buf())
-        .list_marketplaces_for_config(
+    let manager = test_plugins_manager(tmp.path().to_path_buf());
+    let states = manager.configured_plugin_states(&config);
+    let cached_plugin_root = tmp.path().join("plugins/cache/debug/toolkit/2.0.0");
+    fs::create_dir_all(cached_plugin_root.parent().unwrap()).unwrap();
+    fs::rename(staged, &cached_plugin_root).unwrap();
+    let marketplaces = manager
+        .list_marketplaces_for_config_with_states(
             &config,
             &[AbsolutePathBuf::try_from(repo_root.clone()).unwrap()],
             /*include_openai_curated*/ true,
+            &states,
+            /*selection*/ None,
         )
         .unwrap()
         .marketplaces;
@@ -482,7 +489,7 @@ enabled = true
             id: "toolkit@debug".to_string(),
             name: "toolkit".to_string(),
             local_version: None,
-            installed_version: Some("local".to_string()),
+            installed_version: Some("2.0.0".to_string()),
             source: MarketplacePluginSource::Git {
                 url: missing_remote_repo_url,
                 path: Some("plugins/toolkit".to_string()),

@@ -42,7 +42,7 @@ impl PluginMarketplaceContext {
             .filter(|scope| scope.config.plugins_enabled)
         {
             let state = manager.configured_plugin_states(&scope.config);
-            plugin_states.installed.extend(state.installed);
+            plugin_states.configured.extend(state.configured);
             plugin_states.enabled.extend(state.enabled);
         }
 
