@@ -6186,6 +6186,7 @@
               "substitute_line": null,
               "till_backward": null,
               "till_forward": null,
+              "toggle_case": null,
               "undo": null,
               "yank_line": null
             },
@@ -7498,6 +7499,7 @@
             "substitute_line": null,
             "till_backward": null,
             "till_forward": null,
+            "toggle_case": null,
             "undo": null,
             "yank_line": null
           }
@@ -8099,6 +8101,14 @@
             }
           ],
           "description": "Stop before the next character on the current line (`t`)."
+        },
+        "toggle_case": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Toggle the case of the character under the cursor and move right (`~`)."
         },
         "undo": {
           "allOf": [

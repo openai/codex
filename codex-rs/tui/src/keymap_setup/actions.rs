@@ -218,6 +218,7 @@ define_keymap_actions! {
         jump_bottom => "Jump to the last buffer line.",
         delete_char => "Delete the character under the cursor.",
         replace_char => "Replace the character under the cursor.",
+        toggle_case => "Toggle the case of the character under the cursor and move right.",
         repeat_last_change => "Repeat the last complete edit.",
         substitute_char => "Delete the character under the cursor and enter insert mode.",
         delete_to_line_end => "Delete from cursor to end of line.",

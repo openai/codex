@@ -308,6 +308,7 @@ pub(crate) struct VimNormalKeymap {
     pub(crate) jump_bottom: Vec<KeyBinding>,
     pub(crate) delete_char: Vec<KeyBinding>,
     pub(crate) replace_char: Vec<KeyBinding>,
+    pub(crate) toggle_case: Vec<KeyBinding>,
     pub(crate) repeat_last_change: Vec<KeyBinding>,
     pub(crate) substitute_char: Vec<KeyBinding>,
     pub(crate) delete_to_line_end: Vec<KeyBinding>,
@@ -1176,6 +1177,7 @@ impl RuntimeKeymap {
             jump_bottom: resolve_local!(keymap, defaults, vim_normal, jump_bottom),
             delete_char: resolve_local!(keymap, defaults, vim_normal, delete_char),
             replace_char: resolve_local!(keymap, defaults, vim_normal, replace_char),
+            toggle_case: resolve_local!(keymap, defaults, vim_normal, toggle_case),
             repeat_last_change: resolve_local!(keymap, defaults, vim_normal, repeat_last_change),
             substitute_char: resolve_local!(keymap, defaults, vim_normal, substitute_char),
             delete_to_line_end: resolve_local!(keymap, defaults, vim_normal, delete_to_line_end),
@@ -1304,6 +1306,10 @@ impl RuntimeKeymap {
             (
                 keymap.vim_normal.replace_char.as_ref(),
                 vim_normal.replace_char.as_slice(),
+            ),
+            (
+                keymap.vim_normal.toggle_case.as_ref(),
+                vim_normal.toggle_case.as_slice(),
             ),
             (
                 keymap.vim_normal.substitute_char.as_ref(),
@@ -1964,6 +1970,10 @@ impl RuntimeKeymap {
                 &mut vim_normal.enter_replace_mode,
             ),
             (
+                keymap.vim_normal.toggle_case.as_ref(),
+                &mut vim_normal.toggle_case,
+            ),
+            (
                 keymap.vim_normal.paste_before.as_ref(),
                 &mut vim_normal.paste_before,
             ),
@@ -2259,6 +2269,12 @@ impl RuntimeKeymapData {
                 ],
                 delete_char: default_bindings![plain(KeyCode::Char('x'))],
                 replace_char: default_bindings![plain(KeyCode::Char('r'))],
+                toggle_case: vec![
+                    key_hint::plain(KeyCode::Char('~')),
+                    key_hint::shift(KeyCode::Char('~')),
+                    #[cfg(windows)]
+                    key_hint::ctrl_alt(KeyCode::Char('~')),
+                ],
                 repeat_last_change: default_bindings![plain(KeyCode::Char('.'))],
                 substitute_char: default_bindings![plain(KeyCode::Char('s'))],
                 delete_to_line_end: default_bindings![
@@ -4209,10 +4225,12 @@ mod tests {
     }
 
     #[test]
-    fn configured_vim_uppercase_actions_resolve_chords_and_unbindings() {
+    fn configured_vim_actions_resolve_chords_and_unbindings() {
         let config: TuiKeymap = toml::from_str(
             r#"
             [vim_normal]
+            move_left = ["~", "ctrl-alt-~"]
+            move_right = "shift-~ g"
             paste_before = "z p"
             delete_char_backward = "z x"
             substitute_line = []
@@ -4220,6 +4238,7 @@ mod tests {
         )
         .expect("valid keymap");
         let runtime = RuntimeKeymap::from_config(&config).expect("valid bindings");
+        assert!(runtime.vim_normal.toggle_case.is_empty());
         assert!(runtime.vim_normal.substitute_line.is_empty());
         for action in ["paste_before", "delete_char_backward"] {
             assert!(runtime.chords.bindings.iter().any(|binding| {

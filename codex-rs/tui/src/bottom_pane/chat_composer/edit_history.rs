@@ -406,10 +406,11 @@ impl ChatComposer {
                     });
             return;
         }
+        let keep_vim_step = std::mem::take(&mut self.draft.textarea.keep_vim_undo_step);
         let Some(snapshot) = self.edit_history.pending.take() else {
             return;
         };
-        if snapshot.text == self.current_text() {
+        if !keep_vim_step && snapshot.text == self.current_text() {
             let mut current = self.snapshot_draft();
             current.cursor = snapshot.cursor;
             if snapshot == current {

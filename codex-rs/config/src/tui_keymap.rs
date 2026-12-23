@@ -363,6 +363,8 @@ pub struct TuiVimNormalKeymap {
     pub delete_char: Option<KeybindingsSpec>,
     /// Replace the character under the cursor (`r`).
     pub replace_char: Option<KeybindingsSpec>,
+    /// Toggle the case of the character under the cursor and move right (`~`).
+    pub toggle_case: Option<KeybindingsSpec>,
     /// Repeat the last complete edit (`.`).
     pub repeat_last_change: Option<KeybindingsSpec>,
     /// Delete character under cursor and enter insert mode (`s`).

@@ -73,6 +73,10 @@ fn undo_and_redo_group_complete_vim_edits() {
         ("one two", "d/two\n", "two"),
         ("abc-def", "df-", "def"),
         ("abc-def", "cf-X", "Xdef"),
+        ("a1!Bz", "4~", "A1!bz"),
+        ("a12Z", "~~u", "A12Z"),
+        ("a1", "~.u", "A1"),
+        ("123", "3~", "123"),
     ] {
         let mut composer = vim_composer(original);
         keys(&mut composer, command);

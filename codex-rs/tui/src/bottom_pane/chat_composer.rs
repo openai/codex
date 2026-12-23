@@ -138,6 +138,7 @@
 //! Esc or Ctrl+C restores that prompt, including recovered answers and interrupted input.
 //! Enter accepts a matching preview and discards the saved prompt; without a match, search stays open.
 //! Vim undo/redo snapshots complete drafts and groups direct edits with active Vim transactions.
+//! A nonempty `~` command gets one undo step even when it only crosses digits or punctuation.
 //! An active edit keeps one separately capped snapshot; canceling does not evict committed history.
 //! Canceled history previews restore history and active commands; accepting another prompt resets them.
 //! Normal-mode Ctrl+R redoes an edit, or does nothing when redo is empty. Insert-mode Ctrl+R

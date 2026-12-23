@@ -17,6 +17,7 @@ use crate::vim_search::SearchQuery;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyModifiers;
+use itertools::Itertools;
 use unicode_segmentation::GraphemeCursor;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -77,6 +78,7 @@ pub(super) enum VimAction {
     Delete(VimEditTarget),
     Change(VimEditTarget),
     Replace(char),
+    ToggleCase,
     PasteAfter,
     PasteBefore,
     Yank(std::sync::Arc<super::register::RegisterSnapshot>),
@@ -307,8 +309,8 @@ impl TextArea {
             self.vim_commands.pending_change.clear();
             return false;
         }
-        self.vim_commands.changed =
-            self.text.len() != prior_len || matches!(action, VimAction::Replace(_));
+        self.vim_commands.changed = self.text.len() != prior_len
+            || matches!(action, VimAction::Replace(_) | VimAction::ToggleCase);
         if self.vim_mode == VimMode::Normal {
             self.finish_pending_vim_change();
         }
@@ -324,9 +326,23 @@ impl TextArea {
         self.vim_commands.changed = false;
     }
 
+    fn vim_case_target(&self) -> Option<(char, usize)> {
+        let pos = self.cursor_pos;
+        let cell = self.text[pos..].graphemes(/*is_extended*/ true).next()?;
+        let end = self.adjust_pos_out_of_elements(pos + cell.len(), /*prefer_start*/ false);
+        (!self.text[pos..end].contains(['\r', '\n'])).then_some((cell.chars().next()?, end))
+    }
+
     pub(crate) fn begin_vim_repeat(&mut self) -> Option<Vec<VimEdit>> {
-        if std::mem::take(&mut self.vim_commands.counts).active() {
-            return None;
+        let prefix = std::mem::take(&mut self.vim_commands.counts);
+        if prefix.active() {
+            self.vim_case_target()?;
+            match self.vim_commands.last_change.as_mut_slice() {
+                [VimEdit::Editor(edit)] if matches!(edit.action, VimAction::ToggleCase) => {
+                    edit.count = prefix.value();
+                }
+                _ => return None,
+            }
         }
         let edits = self.vim_repeat_actions()?;
         self.vim_commands.replaying = true;
@@ -474,6 +490,49 @@ impl TextArea {
                 self.replace_range(start..end, &ch.to_string());
                 self.set_cursor(start + usize::from(ch == '\n'));
             }
+            VimAction::ToggleCase => {
+                let mut last = None;
+                for _ in 0..count {
+                    let Some((ch, end)) = self.vim_case_target() else {
+                        break;
+                    };
+                    let pos = self.cursor_pos;
+                    last = Some(pos);
+                    self.set_cursor(end);
+                    if !self.is_vim_command_target(pos) {
+                        continue;
+                    }
+                    // Vim switches one character, even when full case conversion expands it.
+                    let toggled = match ch {
+                        'ß' => 'ẞ',
+                        // Full uppercase adds a separate iota. In UnicodeData.txt each of
+                        // these three groups of eight is followed by its simple capitals.
+                        '\u{1f80}'..='\u{1f87}'
+                        | '\u{1f90}'..='\u{1f97}'
+                        | '\u{1fa0}'..='\u{1fa7}' => {
+                            char::from_u32(u32::from(ch) + 8).unwrap_or(ch)
+                        }
+                        'ᾳ' => 'ᾼ',
+                        'ῃ' => 'ῌ',
+                        'ῳ' => 'ῼ',
+                        _ => match ch.to_uppercase().exactly_one() {
+                            Ok(upper) if upper != ch => upper,
+                            _ => ch.to_lowercase().next().unwrap_or(ch),
+                        },
+                    };
+                    if toggled != ch {
+                        let range = pos..pos + ch.len_utf8();
+                        self.replace_range(range, toggled.encode_utf8(&mut [0; 4]));
+                    }
+                }
+                let Some(last) = last else {
+                    return false;
+                };
+                self.keep_vim_undo_step = true;
+                if self.vim_case_target().is_none() {
+                    self.set_cursor(last);
+                }
+            }
             VimAction::PasteBefore => {
                 if self.kill_buffer.is_empty() {
                     return false;
@@ -548,6 +607,10 @@ impl TextArea {
     }
 
     pub(super) fn handle_vim_extra_command(&mut self, event: KeyEvent) -> bool {
+        if self.keymap.vim_normal.toggle_case.is_pressed(event) {
+            self.start_vim_edit(VimAction::ToggleCase);
+            return true;
+        }
         if self.keymap.vim_normal.enter_replace_mode.is_pressed(event) {
             self.start_vim_edit(VimAction::EnterReplaceMode);
             return true;
