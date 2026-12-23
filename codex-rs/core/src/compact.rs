@@ -327,7 +327,7 @@ async fn run_compact_task_inner_impl(
                 sess.services.image_store.as_ref(),
             )
             .await;
-        if budget_audio {
+        if budget_audio && crate::compact_audio::proactive_trimming_enabled(&turn_context) {
             crate::compact_audio::trim_request(&mut turn_input, &history.file_audio_durations);
         }
         let (mut turn_input, mut metadata): (Vec<_>, Vec<_>) = turn_input

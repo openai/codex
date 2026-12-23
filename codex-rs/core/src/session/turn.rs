@@ -2253,6 +2253,9 @@ async fn run_sampling_request(
             {
                 break (prompt, false);
             }
+            if !crate::compact_audio::proactive_trimming_enabled(&turn_context) {
+                break (prompt, true);
+            }
             let Some(plan) = crate::compact_audio::AudioTrim::plan(
                 &input.history,
                 &prompt,

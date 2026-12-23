@@ -476,6 +476,8 @@ pub enum Feature {
     OmitAppServerNotificationMedia,
     /// Allow this host's attachment store to prepare fresh tool audio before persistence.
     FileBackedToolAudio,
+    /// Trim older audio proactively before sending a request.
+    ProactiveAudioHistoryTrimming,
     /// Tell the model when a prompt image was resized and include its dimensions.
     ImageResizeNotice,
     /// Normalize prompt images with the reviewed image sanitizer.
@@ -2567,6 +2569,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "file_backed_tool_audio",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ProactiveAudioHistoryTrimming,
+        audience: Audience::General,
+        key: "proactive_audio_history_trimming",
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::ImageResizeNotice,

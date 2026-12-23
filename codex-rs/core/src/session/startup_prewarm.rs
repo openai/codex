@@ -537,10 +537,12 @@ async fn schedule_startup_prewarm_inner(
                 session.services.image_store.as_ref(),
             )
             .await;
-        if crate::compact_audio::applies(
-            &step_context.turn,
-            &step_context.settings.model_info.input_modalities,
-        ) && crate::compact_audio::request_exceeds_budget(&history, &durations)
+        if crate::compact_audio::proactive_trimming_enabled(&step_context.turn)
+            && crate::compact_audio::applies(
+                &step_context.turn,
+                &step_context.settings.model_info.input_modalities,
+            )
+            && crate::compact_audio::request_exceeds_budget(&history, &durations)
         {
             record_after_preconnect(Instant::now(), "skipped");
             return Ok(client_session);

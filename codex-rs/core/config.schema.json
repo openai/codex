@@ -1381,6 +1381,9 @@
             "prevent_idle_sleep": {
               "type": "boolean"
             },
+            "proactive_audio_history_trimming": {
+              "type": "boolean"
+            },
             "psp": {
               "type": "boolean"
             },
@@ -9269,6 +9272,9 @@
           "type": "boolean"
         },
         "prevent_idle_sleep": {
+          "type": "boolean"
+        },
+        "proactive_audio_history_trimming": {
           "type": "boolean"
         },
         "psp": {
