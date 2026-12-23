@@ -1,0 +1,8 @@
+---
+source: tui/src/app/tests/daybreak_selection_tests.rs
+assertion_line: 338
+expression: warning
+---
+⚠ Daybreak is unavailable for standard-only. You can continue with standard
+  safeguards. Daybreak will resume automatically when you switch to a compatible
+  model.

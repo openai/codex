@@ -113,6 +113,8 @@ pub(crate) enum AppCommand {
     UserTurn {
         turn_trigger: &'static str,
         cloud_submission: CloudSubmissionIntent,
+        /// A faster-model retry must preserve Standard access across the fork.
+        daybreak_paused: bool,
         client_user_message_id: String,
         /// TUI-only picker selections. Never reconstructed from app-server input.
         selected_cloud_threads: Vec<ThreadId>,
@@ -248,6 +250,7 @@ impl AppCommand {
         Self::UserTurn {
             turn_trigger,
             cloud_submission,
+            daybreak_paused: false,
             client_user_message_id,
             selected_cloud_threads,
             items,

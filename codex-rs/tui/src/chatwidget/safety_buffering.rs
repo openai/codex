@@ -4,6 +4,7 @@
 use super::*;
 use crate::wrapping::word_wrap_lines;
 use codex_app_server_protocol::ModelSafetyBufferingUpdatedNotification;
+use codex_protocol::turn_input::CyberAccessProgram;
 
 const SAFETY_BUFFERING_PROMPT_VIEW_ID: &str = "safety-buffering-prompt";
 const SAFETY_BUFFERING_LEARN_MORE_URL: &str = "https://help.openai.com/en/articles/20001326";
@@ -43,7 +44,20 @@ pub(super) struct SafetyBufferingState {
 
 impl ChatWidget {
     pub(crate) fn record_safety_buffering_turn(&mut self, turn_id: String, turn: &AppCommand) {
-        self.safety_buffering.submitted_turn = Some((turn_id, turn.clone()));
+        self.safety_buffering.submitted_turn = Some((turn_id, self.safety_retry_turn(turn)));
+    }
+
+    pub(crate) fn safety_retry_turn(&self, turn: &AppCommand) -> AppCommand {
+        let mut retry = turn.clone();
+        if let AppCommand::UserTurn {
+            model,
+            daybreak_paused,
+            ..
+        } = &mut retry
+        {
+            *daybreak_paused |= self.paused_daybreak_model().as_ref() == Some(model);
+        }
+        retry
     }
 
     pub(super) fn reset_safety_buffering_for_turn_start(&mut self) {
@@ -74,6 +88,29 @@ impl ChatWidget {
             .active
             .as_ref()
             .is_some_and(|active| !active.agent_message_started)
+    }
+
+    pub(crate) fn standard_retry_program(&self, model: &str) -> Result<CyberAccessProgram, String> {
+        crate::daybreak::program_for_turn(
+            self.model_catalog.models(),
+            model,
+            self.daybreak_account_eligible(),
+            Some(false),
+        )?
+        .ok_or_else(|| format!("Couldn’t verify Standard access for {model}."))
+    }
+
+    pub(crate) fn can_retry_turn_with_model(&self, model: &str, turn: &AppCommand) -> bool {
+        if matches!(
+            turn,
+            AppCommand::UserTurn {
+                daybreak_paused: true,
+                ..
+            }
+        ) {
+            return self.standard_retry_program(model).is_ok();
+        }
+        self.can_retry_with_model(model)
     }
 
     // A faster-model retry is not consent to turn on Daybreak.
@@ -150,7 +187,6 @@ impl ChatWidget {
             return;
         }
 
-        let faster_model = faster_model.filter(|model| self.can_retry_with_model(model));
         let retry_turn = if self.side_conversation_active() {
             None
         } else {
@@ -163,11 +199,11 @@ impl ChatWidget {
                 .map(|(_, turn)| turn.clone())
         };
         let thread_id = self.thread_id;
+        let retry = faster_model
+            .zip(retry_turn)
+            .filter(|(model, turn)| self.can_retry_turn_with_model(model, turn));
         let retry_prompt = self.safety_buffering_prompt.clone();
-        let can_offer_retry = faster_model.is_some()
-            && retry_turn.is_some()
-            && retry_prompt.is_some()
-            && thread_id.is_some();
+        let can_offer_retry = retry.is_some() && retry_prompt.is_some() && thread_id.is_some();
         let previous_active = self
             .safety_buffering
             .active
@@ -205,8 +241,8 @@ impl ChatWidget {
             header.push(Line::from(SAFETY_BUFFERING_MESSAGE_WITH_RETRY).dim());
         }
         let mut items = Vec::new();
-        if let (Some(faster_model), Some(turn), Some(prompt), Some(thread_id)) =
-            (faster_model, retry_turn, retry_prompt, thread_id)
+        if let (Some((faster_model, turn)), Some(prompt), Some(thread_id)) =
+            (retry, retry_prompt, thread_id)
         {
             items.push(SelectionItem {
                 name: "Retry with a faster model".to_string(),
@@ -259,7 +295,7 @@ impl ChatWidget {
     ) {
         if self.thread_id != Some(thread_id)
             || !self.can_retry_safety_buffered_turn(&turn_id)
-            || !self.can_retry_with_model(&model)
+            || !self.can_retry_turn_with_model(&model, &turn)
         {
             return;
         }

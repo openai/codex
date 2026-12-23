@@ -153,6 +153,10 @@ impl App {
         thread_id: ThreadId,
         enabled: bool,
     ) -> bool {
+        if enabled && let Some(message) = self.chat_widget.daybreak_enable_error() {
+            self.chat_widget.add_error_message(message);
+            return false;
+        }
         if !self
             .set_thread_daybreak(app_server, thread_id, enabled)
             .await

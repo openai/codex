@@ -117,14 +117,36 @@ pub(crate) fn notice_for_setting(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DaybreakSupport {
+    Optional,
+    Required,
+    StandardOnly,
+    Unknown,
+}
+
+impl DaybreakSupport {
+    pub(crate) fn for_model(model: &ModelPreset) -> Self {
+        let Some(programs) = &model.available_access_programs else {
+            return Self::Unknown;
+        };
+        match (programs.daybreak(), programs.standard()) {
+            (Some(_), Some(_)) => Self::Optional,
+            (Some(_), None) => Self::Required,
+            (None, Some(_)) => Self::StandardOnly,
+            (None, None) => Self::Unknown,
+        }
+    }
+
+    pub(crate) fn supported(self) -> bool {
+        matches!(self, Self::Optional | Self::Required)
+    }
+}
+
 pub(crate) fn available(models: &[ModelPreset]) -> bool {
-    models.iter().any(|model| {
-        model
-            .available_access_programs
-            .as_ref()
-            .and_then(codex_protocol::openai_models::ModelAccessPrograms::daybreak)
-            .is_some()
-    })
+    models
+        .iter()
+        .any(|model| DaybreakSupport::for_model(model).supported())
 }
 
 /// Missing or empty program lists do not establish that the account lacks access.
@@ -132,18 +154,11 @@ pub(crate) fn availability(models: &[ModelPreset]) -> Option<bool> {
     if available(models) {
         return Some(true);
     }
-    if models.is_empty() {
-        return None;
-    }
-    models
-        .iter()
-        .all(|model| {
-            model
-                .available_access_programs
-                .as_ref()
-                .is_some_and(|programs| !programs.cyber.is_empty())
-        })
-        .then_some(false)
+    (!models.is_empty()
+        && models
+            .iter()
+            .all(|model| DaybreakSupport::for_model(model) == DaybreakSupport::StandardOnly))
+    .then_some(false)
 }
 
 #[cfg(test)]

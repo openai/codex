@@ -1830,11 +1830,6 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
         model: String,
     },
-    /// Disable Daybreak after explicit account-scoped metadata excludes it for the selected model.
-    DisableUnavailableDaybreak {
-        thread_id: ThreadId,
-        model: String,
-    },
 
     /// Adopt the widget's active catalog without requesting another model list.
     SyncModelCatalog,

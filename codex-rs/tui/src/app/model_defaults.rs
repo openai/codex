@@ -356,6 +356,7 @@ impl App {
                             )),
                         }
                     }
+                    self.chat_widget.refresh_daybreak_command();
                     self.chat_widget.sync_model_commands();
                     self.chat_widget.refresh_status_surfaces();
                     self.chat_widget.add_info_message(message, /*hint*/ None);

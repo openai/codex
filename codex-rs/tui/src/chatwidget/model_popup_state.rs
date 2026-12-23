@@ -128,6 +128,7 @@ impl ChatWidget {
     }
 
     pub(crate) fn refresh_retained_model_catalog(&mut self, catalog: Arc<ModelCatalog>) {
+        let was_paused = self.paused_daybreak_model().is_some();
         // Cloud and older servers have a single unscoped catalog. Adopt its latest
         // snapshot here because select_thread_catalog only handles named providers.
         if self.model_catalog.provider() == catalog.provider()
@@ -137,7 +138,7 @@ impl ChatWidget {
         }
         self.select_thread_catalog();
         self.set_daybreak_enabled(self.daybreak_enabled);
-        self.queue_unavailable_daybreak_disable(self.current_model());
+        self.notify_daybreak_change(was_paused);
         self.refresh_effective_service_tier();
         self.refresh_model_dependent_surfaces();
     }
@@ -236,13 +237,14 @@ impl ChatWidget {
         {
             return false;
         }
+        let was_paused = self.paused_daybreak_model().is_some();
         if self.daybreak_uses_api_key_auth() {
             Arc::make_mut(&mut self.model_catalog).set_scoped_models(presets);
         } else {
             Arc::make_mut(&mut self.model_catalog).set_models(presets);
         }
         self.set_daybreak_enabled(self.daybreak_enabled);
-        self.queue_unavailable_daybreak_disable(self.current_model());
+        self.notify_daybreak_change(was_paused);
         self.refresh_effective_service_tier();
         self.refresh_model_dependent_surfaces();
         true

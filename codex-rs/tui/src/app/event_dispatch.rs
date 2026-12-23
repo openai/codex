@@ -2447,7 +2447,6 @@ impl App {
             | AppEvent::PersistModelSelection { .. }
             | AppEvent::PersistDaybreakSelection { .. }
             | AppEvent::SwitchToDaybreakModel { .. }
-            | AppEvent::DisableUnavailableDaybreak { .. }
             | AppEvent::SelectSessionModel { .. }
             | AppEvent::SaveQuickDial { .. }
             | AppEvent::OpenRealtimeSettings

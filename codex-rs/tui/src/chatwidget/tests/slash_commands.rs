@@ -2780,6 +2780,7 @@ async fn assert_daybreak_catalog_and_account_gates(provider_id: &str) {
     assert!(!chat.daybreak_account_eligible());
     chat.config.model_provider_id = provider_id.into();
     let mut model = crate::test_support::TEST_MODEL_PRESETS[0].clone();
+    model.model = chat.current_model().to_owned();
     model.available_access_programs = Some(codex_protocol::openai_models::ModelAccessPrograms {
         daybreak_availability: Default::default(),
         has_unknown_cyber_programs: false,
