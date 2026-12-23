@@ -420,6 +420,7 @@ impl App {
                     params.proposed_network_policy_amendments.clone();
                 let approval = ExecApprovalRequest {
                     kind: params.kind,
+                    has_command_row: false,
                     thread_id,
                     thread_label,
                     id: params

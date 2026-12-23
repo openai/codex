@@ -72,13 +72,13 @@ impl ExecCell {
         if call.is_unified_exec_interaction()
             && !self.is_active()
             && call.output.as_ref().is_some_and(|output| {
-                output.exit_code == 0 && output.lines().all(|line| line.trim().is_empty())
+                output.exit_code == Some(0) && output.lines().all(|line| line.trim().is_empty())
             })
         {
             return Vec::new();
         }
-        let nonzero_exit = call.output.as_ref().filter(|output| output.exit_code != 0);
-        let marker = if nonzero_exit.is_some() {
+        let nonzero_exit = call.nonzero_exit();
+        let marker = if nonzero_exit.is_some() || call.is_declined() {
             "•".bold()
         } else if self.is_active() {
             activity_indicator(
@@ -90,8 +90,10 @@ impl ExecCell {
         } else {
             "•".green().bold()
         };
-        let title = if let Some(output) = nonzero_exit {
-            format!("Exited (status {})", output.exit_code)
+        let title = if call.is_declined() {
+            "Declined".to_owned()
+        } else if let Some(code) = nonzero_exit {
+            format!("Exited (status {code})")
         } else if self.is_active() {
             "Running".to_owned()
         } else if call.is_unified_exec_interaction() {
@@ -123,7 +125,7 @@ impl ExecCell {
                 });
                 lines.push(clipped_line(line, width));
             }
-            if lines.len() == 1 && !call.is_unified_exec_interaction() {
+            if lines.len() == 1 && !call.is_declined() && !call.is_unified_exec_interaction() {
                 lines.push(clipped_line(Line::from("  └ (no output)".dim()), width));
             }
         }

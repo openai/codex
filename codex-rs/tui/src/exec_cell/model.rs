@@ -15,41 +15,55 @@ use super::command_output_line;
 use super::live_output::LiveCommandOutput;
 use crate::history_cell::ActivityGroup;
 use codex_app_server_protocol::CommandExecutionSource as ExecCommandSource;
+use codex_app_server_protocol::CommandExecutionStatus;
 use codex_protocol::parse_command::ParsedCommand;
 use itertools::Either;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(crate) struct CommandOutput {
-    pub(crate) exit_code: i32,
+    /// A declined command has no process exit, even if the server supplied a sentinel.
+    pub(crate) exit_code: Option<i32>,
     /// The finalized, interleaved stderr and stdout that replaces any streamed preview.
     aggregated_output: String,
     /// The live preview while command-output deltas are still arriving.
     live_output: Option<LiveCommandOutput>,
 }
 
+impl Default for CommandOutput {
+    fn default() -> Self {
+        Self::new(/*exit_code*/ 0, String::new())
+    }
+}
+
 impl CommandOutput {
     pub(crate) fn from_execution(
-        status: codex_app_server_protocol::CommandExecutionStatus,
+        status: CommandExecutionStatus,
         exit_code: Option<i32>,
         source: ExecCommandSource,
         output: Option<String>,
     ) -> Self {
-        let exit_code = if status == codex_app_server_protocol::CommandExecutionStatus::Completed {
-            exit_code.unwrap_or_default()
-        } else {
-            exit_code.filter(|code| *code != 0).unwrap_or(1)
+        let exit_code = match status {
+            CommandExecutionStatus::Declined => None,
+            CommandExecutionStatus::Completed => Some(exit_code.unwrap_or_default()),
+            CommandExecutionStatus::Failed | CommandExecutionStatus::InProgress => {
+                Some(exit_code.filter(|code| *code != 0).unwrap_or(1))
+            }
         };
         let output = if source == ExecCommandSource::UnifiedExecInteraction {
             String::new()
         } else {
             output.unwrap_or_default()
         };
-        Self::new(exit_code, output)
+        Self {
+            exit_code,
+            aggregated_output: output,
+            live_output: None,
+        }
     }
 
     pub(crate) fn new(exit_code: i32, aggregated_output: String) -> Self {
         Self {
-            exit_code,
+            exit_code: Some(exit_code),
             aggregated_output,
             live_output: None,
         }
@@ -197,7 +211,7 @@ impl ExecCell {
                 call.duration = Some(elapsed);
                 call.output
                     .get_or_insert_with(CommandOutput::default)
-                    .exit_code = 1;
+                    .exit_code = Some(1);
             }
         }
     }
@@ -224,6 +238,10 @@ impl ExecCell {
 
     pub(crate) fn freeze_snapshot(&mut self) {
         self.animations_enabled = false;
+    }
+
+    pub(crate) fn declined_count(&self) -> usize {
+        self.iter_calls().filter(|call| call.is_declined()).count()
     }
 
     pub(crate) fn iter_calls(&self) -> impl Iterator<Item = &ExecCall> {
@@ -266,6 +284,16 @@ impl ExecCell {
 }
 
 impl ExecCall {
+    pub(super) fn is_declined(&self) -> bool {
+        self.output
+            .as_ref()
+            .is_some_and(|output| output.exit_code.is_none())
+    }
+
+    pub(super) fn nonzero_exit(&self) -> Option<i32> {
+        self.output.as_ref()?.exit_code.filter(|code| *code != 0)
+    }
+
     pub(crate) fn is_user_shell_command(&self) -> bool {
         matches!(self.source, ExecCommandSource::UserShell)
     }

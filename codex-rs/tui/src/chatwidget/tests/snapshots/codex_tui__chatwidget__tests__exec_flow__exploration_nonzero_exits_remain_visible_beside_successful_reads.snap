@@ -10,3 +10,4 @@ expression: active_blob(&chat)
     Search text in missing.txt (exit 2)
     Read existing.txt
     Search absent in . (command exit 1)
+    Declined cat private.txt

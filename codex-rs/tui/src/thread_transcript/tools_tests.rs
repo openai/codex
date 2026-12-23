@@ -106,7 +106,10 @@ fn failed_commands_keep_failure_when_exit_code_is_missing_or_zero() {
             *exit_code = exit;
         }
         let command = CommandHistory::from_item(item).unwrap();
-        assert_eq!((command.exit_code, command.duration), (1, Duration::ZERO));
+        assert_eq!(
+            (command.output.exit_code, command.duration),
+            (Some(1), Duration::ZERO)
+        );
     }
 }
 
@@ -215,7 +218,9 @@ fn historical_command_fallbacks_preserve_status_output_and_group_boundaries() {
         } = &mut item
         {
             *item_source = source;
-            if label == "opaque command" {
+            if label == "declined" {
+                *command = r#"cargo "check""#.to_owned();
+            } else if label == "opaque command" {
                 *command = r#"C:\Program Files\Git\bin\bash.exe -lc "echo hi""#.to_owned();
             } else if label == "UNC command" {
                 *command = r"\\server\share\tool.exe -arg".to_owned();
@@ -234,7 +239,7 @@ fn historical_command_fallbacks_preserve_status_output_and_group_boundaries() {
         );
         assert_eq!(cells.len(), 3);
         if label == "declined" {
-            assert_eq!(cells[1].tool_call_labels(), ["Declined · cargo check"]);
+            assert_eq!(cells[1].tool_call_labels(), [r#"Declined · cargo "check""#]);
         }
         for cell in [&cells[0], &cells[2]] {
             assert!(

@@ -27,7 +27,7 @@ use ratatui::style::Stylize as _;
 use ratatui::text::Line;
 
 /// Preserve status and output when replay cannot reconstruct a rich completed tool cell.
-/// Declined commands never ran, and historical terminal interactions do not carry stdin details.
+/// Historical terminal interactions do not carry stdin details.
 /// Pending items retain their last known state without starting a running clock.
 pub(crate) fn historical_tool_fallback(
     item: &ThreadItemPayload,
@@ -40,10 +40,8 @@ pub(crate) fn historical_tool_fallback(
             aggregated_output,
             exit_code,
             ..
-        } if matches!(
-            status,
-            CommandExecutionStatus::InProgress | CommandExecutionStatus::Declined
-        ) || *source == CommandExecutionSource::UnifiedExecInteraction
+        } if *status == CommandExecutionStatus::InProgress
+            || *source == CommandExecutionSource::UnifiedExecInteraction
             || replay_command_args(command).is_none() =>
         {
             let status_label = match status {
@@ -139,8 +137,7 @@ pub(crate) struct CommandHistory {
     pub(crate) command: Vec<String>,
     pub(crate) parsed: Vec<ParsedCommand>,
     pub(crate) source: CommandExecutionSource,
-    pub(crate) aggregated_output: String,
-    pub(crate) exit_code: i32,
+    pub(crate) output: CommandOutput,
     pub(crate) duration: Duration,
 }
 
@@ -161,16 +158,11 @@ impl CommandHistory {
             return None;
         };
         // Thread snapshots omit stdin, so `None` would falsely classify these as waits.
-        if source == CommandExecutionSource::UnifiedExecInteraction {
+        if source == CommandExecutionSource::UnifiedExecInteraction
+            || status == CommandExecutionStatus::InProgress
+        {
             return None;
         }
-        let exit_code = match status {
-            CommandExecutionStatus::InProgress | CommandExecutionStatus::Declined => return None,
-            CommandExecutionStatus::Completed => exit_code.unwrap_or_default(),
-            CommandExecutionStatus::Failed => {
-                exit_code.filter(|code| *code != 0).unwrap_or(/*default*/ 1)
-            }
-        };
         Some(Self {
             id,
             command: replay_command_args(&command)?,
@@ -179,14 +171,12 @@ impl CommandHistory {
                 .map(codex_app_server_protocol::CommandAction::into_core)
                 .collect(),
             source,
-            aggregated_output: aggregated_output.unwrap_or_default(),
-            exit_code,
+            output: CommandOutput::from_execution(status, exit_code, source, aggregated_output),
             duration: Duration::from_millis(duration_ms.unwrap_or_default().max(/*other*/ 0) as u64),
         })
     }
 
     pub(crate) fn into_cell(self) -> ExecCell {
-        let output = CommandOutput::new(self.exit_code, self.aggregated_output);
         let mut cell = new_active_exec_command(
             self.id.clone(),
             self.command,
@@ -195,7 +185,7 @@ impl CommandHistory {
             /*interaction_input*/ None,
             /*animations_enabled*/ false,
         );
-        let completed = cell.complete_call(&self.id, output, self.duration);
+        let completed = cell.complete_call(&self.id, self.output, self.duration);
         debug_assert!(completed, "new exec cell should contain {}", self.id);
         cell
     }

@@ -48,14 +48,15 @@ impl ExecCell {
                         ));
                     }
                 }
-                if call.duration.is_some() || output.exit_code != 0 {
-                    let mut result: Line = if output.exit_code == 0 {
+                if call.is_declined() {
+                    lines.push("Declined".into());
+                } else if let Some(code) = output.exit_code
+                    && (call.duration.is_some() || code != 0)
+                {
+                    let mut result: Line = if code == 0 {
                         Line::from("✓".green().bold())
                     } else {
-                        Line::from(vec![
-                            "✗".red().bold(),
-                            format!(" ({})", output.exit_code).into(),
-                        ])
+                        Line::from(vec!["✗".red().bold(), format!(" ({code})").into()])
                     };
                     if let Some(duration) = call.duration {
                         let duration = format_duration(duration);

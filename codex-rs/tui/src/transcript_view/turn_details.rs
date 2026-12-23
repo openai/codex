@@ -2,6 +2,7 @@
 //! and scrollback retain their original cells, including command output.
 
 use super::*;
+use crate::exec_cell::ExecCell;
 use crate::history_cell::AgentMarkdownCell;
 use crate::history_cell::AgentMessageCell;
 use crate::history_cell::FinalMessageSeparator;
@@ -113,7 +114,7 @@ pub(super) struct TurnDetails {
     rows: Vec<Entry>,
     start: usize,
     source: Option<(usize, Option<EntryKey>)>,
-    live: (Vec<String>, Vec<String>, bool),
+    live: (Vec<String>, Vec<String>, bool, usize),
     pending: Vec<(usize, Vec<String>)>,
     indexed_snapshot: bool,
     // Counts before the mutable tail, which is rebuilt whenever live activity changes.
@@ -135,13 +136,14 @@ pub(crate) struct ToolGroup {
     ids: Vec<String>,
     call_count: usize,
     last_call: Option<String>,
+    declined: usize,
     explored: usize,
     ran: usize,
 }
 
 pub(super) fn is_command(cell: &dyn HistoryCell) -> bool {
     cell.as_any()
-        .downcast_ref::<crate::exec_cell::ExecCell>()
+        .downcast_ref::<ExecCell>()
         .is_some_and(|exec| !exec.is_exploring_cell())
 }
 
@@ -203,6 +205,9 @@ impl ToolGroup {
                 _ => format!("Explored files · ran {ran} {noun}"),
             };
         }
+        if count > 1 && self.declined == count {
+            return format!("Declined {count} commands");
+        }
         let mut lines = self.last_call.as_deref().unwrap_or_default().lines();
         let mut label = lines
             .next()
@@ -210,6 +215,9 @@ impl ToolGroup {
             .replace(char::is_control, " ");
         if lines.next().is_some() {
             label.push_str(" …");
+        }
+        if count > 1 && self.declined > 0 {
+            label = format!("{} declined · {label}", self.declined);
         }
         if count > 1 {
             return format!("{count} tool calls · {label}");
@@ -253,6 +261,7 @@ impl TurnDetails {
         let rows = &mut rows[start..];
         let mut group = ToolGroup::default();
         if latest && !self.live.0.is_empty() {
+            group.declined = self.live.3;
             group.push(rows, cells.len(), self.live.1.clone(), self.live.0.clone());
         }
         let mut completion = None;
@@ -331,12 +340,14 @@ impl TurnDetails {
             if calls.is_empty() || any.is::<crate::history_cell::PatchHistoryCell>() {
                 group.finish(rows, cells);
             } else {
-                if let Some(exec) = any.downcast_ref::<crate::exec_cell::ExecCell>()
+                let exec = any.downcast_ref::<ExecCell>();
+                group.declined += exec.map_or(0, ExecCell::declined_count);
+                if let Some(exec) = exec
                     && !exec.is_active()
                     && exec.iter_calls().all(|call| {
                         call.output
                             .as_ref()
-                            .is_some_and(|output| output.exit_code == 0)
+                            .is_some_and(|output| output.exit_code == Some(0))
                     })
                 {
                     if exec.is_exploring_cell() {
@@ -493,7 +504,18 @@ impl TranscriptView {
         let cells = replaced_history.unwrap_or(cells);
         let source = (cells.len(), cells.last().map(EntryKey::cell));
         let live = active
-            .map(|cell| (cell.tool_call_labels(), summary_ids(cell), is_command(cell)))
+            .map(|cell| {
+                let declined = cell
+                    .as_any()
+                    .downcast_ref::<ExecCell>()
+                    .map_or(0, ExecCell::declined_count);
+                (
+                    cell.tool_call_labels(),
+                    summary_ids(cell),
+                    is_command(cell),
+                    declined,
+                )
+            })
             .unwrap_or_default();
         let changed_tool = details.pending.iter().any(|(index, labels)| {
             cells

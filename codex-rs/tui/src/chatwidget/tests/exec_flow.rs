@@ -235,6 +235,11 @@ async fn exploration_nonzero_exits_remain_visible_beside_successful_reads() {
         let item = begin_exec(&mut chat, id, command);
         end_exec(&mut chat, item, "", "", exit_code);
     }
+    let mut declined = begin_exec(&mut chat, "call-declined", "cat private.txt");
+    if let AppServerThreadItemPayload::CommandExecution { status, .. } = &mut declined {
+        *status = AppServerCommandExecutionStatus::Declined;
+    }
+    handle_exec_end(&mut chat, declined);
     insta::assert_snapshot!(active_blob(&chat));
     insta::assert_snapshot!(
         "compact_exploration_with_failures",
@@ -430,11 +435,17 @@ async fn replayed_commands_preserve_individual_output_and_failure_status() {
         *exit_code = Some(7);
     }
     if let AppServerThreadItemPayload::CommandExecution {
-        status, exit_code, ..
+        status,
+        exit_code,
+        aggregated_output,
+        duration_ms,
+        ..
     } = &mut declined
     {
         *status = AppServerCommandExecutionStatus::Declined;
-        *exit_code = None;
+        *exit_code = Some(-1);
+        *aggregated_output = Some("exec command rejected by user".into());
+        *duration_ms = Some(0);
     }
     let turn = AppServerTurn {
         items: vec![
@@ -487,8 +498,8 @@ failure
 ✗ (7) • 5ms
 
 $ printf declined
-declined
-✗ (1) • 5ms
+exec command rejected by user
+Declined
 ");
 }
 

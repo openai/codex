@@ -2292,6 +2292,7 @@ fn live_search_group_keeps_its_summary_in_the_parked_pane() {
         CommandExecutionSource::Agent,
         /*interaction_input*/ None
     ));
+    let mut declined = command.clone();
     let summary = view.sync_live_tool_summary(&[], /*enabled*/ true, Some(&command));
     view.sync_tool_tail(
         /*width*/ 40,
@@ -2336,5 +2337,24 @@ fn live_search_group_keeps_its_summary_in_the_parked_pane() {
         ▾ 2 tool calls · Searching for FIXME
           Searching for TODO in src
           Searching for FIXME in src
+    ");
+
+    let mut view = TranscriptView::default();
+    let refusal = crate::exec_cell::CommandOutput::from_execution(
+        codex_app_server_protocol::CommandExecutionStatus::Declined,
+        /*exit_code*/ None,
+        CommandExecutionSource::Agent,
+        /*output*/ None,
+    );
+    declined.complete_call("first", refusal.clone(), std::time::Duration::ZERO);
+    let mixed = parked_screen(&mut view, &[], Some(&declined));
+    declined.complete_call("second", refusal, std::time::Duration::ZERO);
+    let heading = declined.display_lines(/*width*/ 80)[0].to_string();
+    let cells: &[Arc<dyn HistoryCell>] = &[Arc::new(declined)];
+    let summary = parked_screen(&mut view, cells, /*active*/ None);
+    insta::assert_snapshot!(format!("{}\n{}\n{heading}", mixed.trim(), summary.trim()), @r"
+        ⌕ 2 tool calls · 1 declined · Search
+        ▸ Declined 2 commands
+        • Declined
     ");
 }

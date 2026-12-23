@@ -295,6 +295,10 @@ impl ChatWidget {
         let available_decisions = ev.effective_available_decisions();
         let request = ApprovalRequest::Exec(ExecApprovalRequest {
             kind: ev.kind,
+            has_command_row: ev.kind == CommandExecutionApprovalKind::Command
+                && ev.network_approval_context.is_none()
+                && ev.approval_id.is_none()
+                && self.running_commands.contains_key(&ev.call_id),
             thread_id: self.thread_id.unwrap_or_default(),
             thread_label: None,
             id: ev.effective_approval_id(),

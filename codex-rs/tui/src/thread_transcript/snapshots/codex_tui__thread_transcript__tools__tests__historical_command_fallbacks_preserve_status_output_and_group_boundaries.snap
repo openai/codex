@@ -3,7 +3,7 @@ source: tui/src/thread_transcript/tools_tests.rs
 expression: "snapshots.join(\"\\n\\n\")"
 ---
 declined
-$ cargo check
+$ cargo "check"
 Declined
   first line
     indented output

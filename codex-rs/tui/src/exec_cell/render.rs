@@ -126,7 +126,7 @@ pub(crate) fn output_lines(
         include_prefix,
     } = params;
     let output = match output {
-        Some(output) if only_err && output.exit_code == 0 => {
+        Some(output) if only_err && output.exit_code == Some(0) => {
             return OutputLines {
                 lines: Vec::new(),
                 omitted: None,
@@ -220,7 +220,7 @@ impl HistoryCell for ExecCell {
     }
 
     fn activity_disclosure(&self, width: u16) -> Option<ActivityDisclosure> {
-        if self.is_exploring_cell() {
+        if self.show_exploration_summary() {
             return Some(ActivityDisclosure::Generic);
         }
         if self.group.calls.iter().any(ExecCall::is_user_shell_command) {
@@ -238,18 +238,23 @@ impl HistoryCell for ExecCell {
         if self.group.calls.iter().any(ExecCall::is_user_shell_command) {
             return self.display_hyperlink_lines(width);
         }
-        if self.is_exploring_cell() {
+        if self.show_exploration_summary() {
             let mut lines = self.exploring_display_lines(width);
-            lines.truncate(1 + crate::history_cell::activity_preview::DETAIL_PREVIEW_LINES);
+            let limit = 1 + crate::history_cell::activity_preview::DETAIL_PREVIEW_LINES;
+            let declined = self.declined_count();
+            let show_declines =
+                lines.len() > limit && declined > 0 && declined < self.group.calls.len();
+            if show_declines {
+                lines[0]
+                    .line
+                    .push_span(format!(" · {declined} declined").bold());
+            }
+            lines.truncate(limit);
             let nonzero_exits = self
                 .group
                 .calls
                 .iter()
-                .filter(|call| {
-                    call.output
-                        .as_ref()
-                        .is_some_and(|output| output.exit_code != 0)
-                })
+                .filter_map(ExecCall::nonzero_exit)
                 .count();
             if nonzero_exits > 0
                 && let Some(header) = lines.first_mut()
@@ -262,6 +267,13 @@ impl HistoryCell for ExecCell {
                 header
                     .line
                     .push_span(format!(" · {nonzero_exits} {exit_label}").bold());
+                if show_declines && header.line.width() > usize::from(width) {
+                    // Keep the activity marker and both counts on narrow screens.
+                    header.line.spans.truncate(1);
+                    header.line.push_span(
+                        format!(" {nonzero_exits} nonzero · {declined} declined").bold(),
+                    );
+                }
             }
             lines
                 .into_iter()
@@ -277,7 +289,7 @@ impl HistoryCell for ExecCell {
     }
 
     fn display_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
-        if self.is_exploring_cell() {
+        if self.show_exploration_summary() {
             self.exploring_display_lines(width)
         } else {
             self.command_display(width, "Running").lines
@@ -306,6 +318,9 @@ impl HistoryCell for ExecCell {
         self.iter_calls()
             .filter(|call| !call.is_user_shell_command())
             .map(|call| {
+                if call.is_declined() {
+                    return format!("Declined {}", strip_bash_lc_and_escape(&call.command));
+                }
                 let active = call.duration.is_none();
                 let (running, finished, target) = match call.parsed.as_slice() {
                     [ParsedCommand::Read { name, .. }] => ("Reading", "Read", name.clone()),
@@ -336,10 +351,8 @@ impl HistoryCell for ExecCell {
                 };
                 let verb = if active { running } else { finished };
                 let mut label = format!("{verb} {target}");
-                if let Some(output) = &call.output
-                    && output.exit_code != 0
-                {
-                    label.push_str(&format!(" (exit {})", output.exit_code));
+                if let Some(code) = call.nonzero_exit() {
+                    label.push_str(&format!(" (exit {code})"));
                 }
                 label
             })
@@ -369,6 +382,11 @@ impl ExecCell {
         Line::from(vec![Self::output_ellipsis_text(omitted).dim()])
     }
 
+    fn show_exploration_summary(&self) -> bool {
+        self.is_exploring_cell()
+            && !matches!(self.group.calls.as_slice(), [call] if call.is_declined())
+    }
+
     fn exploring_display_lines(&self, width: u16) -> Vec<HyperlinkLine> {
         let mut out: Vec<HyperlinkLine> = Vec::new();
         out.push(
@@ -381,6 +399,8 @@ impl ExecCell {
                 " ".into(),
                 if self.is_active() {
                     "Exploring".bold()
+                } else if self.iter_calls().all(ExecCall::is_declined) {
+                    "Declined".bold()
                 } else {
                     "Explored".bold()
                 },
@@ -390,23 +410,18 @@ impl ExecCell {
 
         let mut calls = self.group.calls.as_slice();
         let mut out_indented = Vec::new();
-        let nonzero_exit = |call: &ExecCall| {
-            call.duration
-                .and(call.output.as_ref())
-                .map(|output| output.exit_code)
-                .filter(|code| *code != 0)
-        };
         while let Some((call, remaining)) = calls.split_first() {
-            let exit_code = nonzero_exit(call);
+            let exit_code = call.nonzero_exit();
             let reads_only = call
                 .parsed
                 .iter()
                 .all(|parsed| matches!(parsed, ParsedCommand::Read { .. }));
-            let group_len = if reads_only && exit_code.is_none() {
+            let group_len = if reads_only && !call.is_declined() && exit_code.is_none() {
                 1 + remaining
                     .iter()
                     .take_while(|next| {
-                        nonzero_exit(next).is_none()
+                        !next.is_declined()
+                            && next.nonzero_exit().is_none()
                             && next
                                 .parsed
                                 .iter()
@@ -419,7 +434,12 @@ impl ExecCell {
             let (group, remaining) = calls.split_at(group_len);
             calls = remaining;
 
-            let call_lines: Vec<(&str, Vec<Span<'static>>)> = if reads_only {
+            let call_lines: Vec<(&str, Vec<Span<'static>>)> = if call.is_declined() {
+                vec![(
+                    "Declined",
+                    vec![strip_bash_lc_and_escape(&call.command).into()],
+                )]
+            } else if reads_only {
                 let names = group
                     .iter()
                     .flat_map(|call| &call.parsed)
@@ -511,16 +531,20 @@ impl ExecCell {
             panic!("Expected exactly one call in a command display cell");
         };
         let layout = EXEC_DISPLAY_LAYOUT;
-        let success = call
+        let exit_code = call
             .duration
-            .and_then(|_| call.output.as_ref().map(|o| o.exit_code == 0));
-        let bullet = match success {
-            Some(true) => "•".green().bold(),
-            Some(false) => "•".red().bold(),
+            .and(call.output.as_ref())
+            .and_then(|o| o.exit_code);
+        let bullet = match exit_code {
+            Some(0) => "•".green().bold(),
+            Some(_) => "•".red().bold(),
+            None if call.is_declined() => "•".bold(),
             None => activity_marker(call.start_time, self.animations_enabled()),
         };
         let is_interaction = call.is_unified_exec_interaction();
-        let title = if is_interaction {
+        let title = if call.is_declined() {
+            "Declined"
+        } else if is_interaction {
             ""
         } else if self.is_active() {
             running_title
@@ -610,7 +634,10 @@ impl ExecCell {
         if let Some(output) = call.output.as_ref() {
             if !call.is_user_shell_command() {
                 let preview = output_preview_lines(output, layout.output_block.wrap_width(width));
-                let preview = if preview.is_empty() && !call.is_unified_exec_interaction() {
+                let preview = if preview.is_empty()
+                    && !call.is_declined()
+                    && !call.is_unified_exec_interaction()
+                {
                     vec![Line::from("(no output)".dim()).into()]
                 } else {
                     preview

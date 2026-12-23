@@ -440,6 +440,62 @@ async fn exec_approval_uses_approval_id_when_present() {
 }
 
 #[tokio::test]
+async fn canceling_command_approval_only_shows_an_exit_for_an_attempt_that_ran() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.on_task_started();
+    let mut history = String::new();
+    for (id, approval_id) in [("initial", None), ("retry", Some("sandbox-retry:1"))] {
+        let script = "printf demo";
+        let mut item = begin_exec(&mut chat, id, script);
+        let request = ExecApprovalRequestEvent {
+            kind: Default::default(),
+            call_id: id.into(),
+            approval_id: approval_id.map(str::to_owned),
+            turn_id: "turn-1".into(),
+            environment_id: None,
+            command: vec!["bash".into(), "-lc".into(), script.into()],
+            cwd: chat.config.cwd.clone(),
+            reason: None,
+            network_approval_context: None,
+            proposed_execpolicy_amendment: None,
+            proposed_network_policy_amendments: None,
+            additional_permissions: None,
+            available_decisions: None,
+        };
+        handle_exec_approval_request(&mut chat, id, request);
+        chat.handle_key_event(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        if approval_id.is_some() {
+            end_exec(
+                &mut chat,
+                item,
+                "",
+                "Command denied by sandbox",
+                /*exit_code*/ 7,
+            );
+        } else {
+            if let AppServerThreadItemPayload::CommandExecution { status, .. } = &mut item {
+                *status = AppServerCommandExecutionStatus::Declined;
+            }
+            handle_exec_end(&mut chat, item);
+        }
+        while let Ok(event) = rx.try_recv() {
+            if let AppEvent::InsertHistoryCell(cell) = event {
+                let lines = crate::terminal_hyperlinks::visible_lines(
+                    cell.compact_hyperlink_lines(/*width*/ 80),
+                );
+                history.push_str(&lines_to_single_string(&lines));
+            }
+        }
+    }
+    insta::assert_snapshot!(history, @r"
+• Declined printf demo
+✗ You canceled the request to run printf demo
+• Exited (status 7) printf demo
+  └ Command denied by sandbox
+");
+}
+
+#[tokio::test]
 async fn exec_approval_decision_truncates_multiline_and_long_commands() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 
