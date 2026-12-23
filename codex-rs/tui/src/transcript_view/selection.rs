@@ -453,11 +453,22 @@ impl TranscriptView {
     }
 
     pub(super) fn extend_selection(&mut self, column: u16, row: u16) {
-        let Some(selection) = &self.selection else {
+        let Some(selection) = &mut self.selection else {
             return;
         };
-        let Some((end, layout, layout_row, range)) = self.hit_test(column, row, selection.unit)
-        else {
+        if selection.dragging && selection.pressed_link.is_some() {
+            // A same-cell motion report still needs a final hit test on release,
+            // but must not select a glyph or cancel the link until the pointer leaves.
+            if selection.pointer == Some(ScreenPosition::new(column, row)) {
+                selection.moved = true;
+                return;
+            }
+            selection.pressed_link = None;
+        }
+        // A real drag ends the click sequence even if it returns to the press cell.
+        self.last_click = None;
+        let unit = selection.unit;
+        let Some((end, layout, layout_row, range)) = self.hit_test(column, row, unit) else {
             return;
         };
         if self.has_dot_focus()

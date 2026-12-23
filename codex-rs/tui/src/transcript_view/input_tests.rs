@@ -825,6 +825,33 @@ fn ordinary_click_opens_bare_and_markdown_links_on_release() {
 }
 
 #[test]
+fn same_cell_motion_on_a_table_link_does_not_select_a_glyph() {
+    let (mut view, cells) = transcript(
+        "| Name | Link |\n|---|---|\n| Manual | [guide](https://example.org) |",
+        /*width*/ 40,
+    );
+    let area = view.area;
+    let hit = area
+        .positions()
+        .find(|p| view.link_at(p.x, p.y).is_some())
+        .expect("table link");
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Drag(MouseButton::Left),
+    ] {
+        view.handle_mouse(mouse(kind, hit.x, hit.y), &cells);
+        view.render(area, &mut Buffer::empty(area), &cells);
+        assert_eq!(view.selected_text(&cells), None);
+    }
+    let up = mouse(MouseEventKind::Up(MouseButton::Left), hit.x, hit.y);
+    assert!(matches!(
+        view.handle_mouse(up, &cells),
+        Some(ViewAction::OpenLink(_))
+    ));
+    assert!(view.is_following());
+}
+
+#[test]
 fn selection_mouse_does_not_open_links() {
     for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
         let (mut view, cells) = transcript("[docs](https://example.com/docs)", /*width*/ 60);

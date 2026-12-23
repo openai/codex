@@ -512,22 +512,24 @@ impl TranscriptView {
                 return self.pointer_down(event, cells, mode);
             }
             MouseEventKind::Drag(MouseButton::Left) if dragging => {
-                // A drag ends the click sequence even when the next press is at the same spot.
-                self.last_click = None;
                 self.extend_selection(event.column, event.row);
             }
             MouseEventKind::Up(MouseButton::Left) if dragging => {
+                if let Some(selection) = &self.selection {
+                    if selection.moved && selection.pointer.is_some() {
+                        self.extend_selection(event.column, event.row);
+                    } else if selection.pressed_link.is_some() && selection.pointer != Some(point) {
+                        // The release can be the first report outside the press cell.
+                        self.last_click = None;
+                    }
+                }
                 // Open only a stationary click. Dragging back to the origin is still selection,
                 // and wheel scrolling clears the pointer even when it cannot move the viewport.
                 let link = if mode == MouseMode::Interactive {
                     self.selection.as_mut().and_then(|selection| {
-                        (inside
-                            && !selection.moved
-                            && selection.pointer
-                                == Some(ScreenPosition::new(event.column, event.row))
-                            && event.modifiers.is_empty())
-                        .then(|| selection.pressed_link.take())
-                        .flatten()
+                        (inside && selection.pointer == Some(point) && event.modifiers.is_empty())
+                            .then(|| selection.pressed_link.take())
+                            .flatten()
                     })
                 } else {
                     None
@@ -535,13 +537,6 @@ impl TranscriptView {
                 let link = link.filter(|destination| {
                     self.reader_link_at(event.column, event.row).as_ref() == Some(destination)
                 });
-                if self
-                    .selection
-                    .as_ref()
-                    .is_some_and(|selection| selection.moved && selection.pointer.is_some())
-                {
-                    self.extend_selection(event.column, event.row);
-                }
                 self.end_drag();
                 let selected = self.selected_text(cells);
                 if selected.is_none() {

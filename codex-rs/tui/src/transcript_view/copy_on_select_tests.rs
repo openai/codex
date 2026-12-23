@@ -181,7 +181,15 @@ fn copy_on_select_preserves_link_activation_and_ignores_empty_drags() {
         "[example.com](https://example.com/docs)".into(),
         std::path::Path::new("/"),
     ))];
-    for (drag, release) in [(None, 2), (Some(5), 5), (Some(5), 2)] {
+    for (drags, release) in [
+        (&[][..], 2),
+        (&[2], 2),
+        (&[], 5),
+        (&[2], 5),
+        (&[5], 5),
+        (&[5], 2),
+        (&[5, 2], 2),
+    ] {
         let mut view = TranscriptView {
             copy_on_select: true,
             ..Default::default()
@@ -192,7 +200,7 @@ fn copy_on_select_preserves_link_activation_and_ignores_empty_drags() {
             view.handle_mouse(down, &cells),
             Some(ViewAction::Changed)
         ));
-        if let Some(column) = drag {
+        for &column in drags {
             assert!(matches!(
                 view.handle_mouse(
                     mouse(MouseEventKind::Drag(MouseButton::Left), column),
@@ -205,20 +213,33 @@ fn copy_on_select_preserves_link_activation_and_ignores_empty_drags() {
             mouse(MouseEventKind::Up(MouseButton::Left), release),
             &cells,
         );
-        match (drag, release, action) {
-            (None, _, Some(ViewAction::OpenLink(url))) => {
+        let opened_link = matches!(action, Some(ViewAction::OpenLink(_)));
+        match (drags, release, action) {
+            ([] | [2], 2, Some(ViewAction::OpenLink(url))) => {
                 assert_eq!(url, "https://example.com/docs");
                 assert_eq!(view.selected_text(&cells), None);
             }
-            (Some(_), 5, Some(ViewAction::CopyOnSelect(copied))) => {
+            (_, 5, Some(ViewAction::CopyOnSelect(copied))) => {
                 assert_eq!(copied, "exa");
                 assert_eq!(view.selected_text(&cells).as_deref(), Some("exa"));
             }
-            (Some(_), 2, Some(ViewAction::Changed)) => {
+            ([5, ..], 2, Some(ViewAction::Changed)) | ([], 5, Some(ViewAction::Changed)) => {
                 assert_eq!(view.selected_text(&cells), None);
             }
-            _ => panic!("only a nonempty link drag should copy"),
+            _ => panic!(
+                "unexpected action after dragging through {drags:?} and releasing at {release}"
+            ),
         }
+
+        // Only a stationary first click should make the next press select the word.
+        if let Some((at, ..)) = &mut view.last_click {
+            *at = Instant::now();
+        }
+        view.handle_mouse(down, &cells);
+        assert_eq!(
+            view.selected_text(&cells).as_deref(),
+            opened_link.then_some("example.com")
+        );
     }
 }
 
