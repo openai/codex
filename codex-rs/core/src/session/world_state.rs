@@ -21,6 +21,7 @@ use crate::context::world_state::EnvironmentsState;
 use crate::context::world_state::ManagedDeveloperInstructionsState;
 use crate::context::world_state::ModelCatalogChange;
 use crate::context::world_state::ModelCatalogState;
+use crate::context::world_state::ModelIds;
 use crate::context::world_state::ModelInstructionsState;
 use crate::context::world_state::MultiAgentModeState;
 use crate::context::world_state::MultiAgentUsageHintState;
@@ -244,6 +245,15 @@ impl Session {
             String::new()
         };
         let mut world_state = WorldState::default();
+        if let codex_environment_id::EnvironmentNames::Assigned(pairs) =
+            &step_context.environment_names
+        {
+            let state = self.state.lock().await;
+            world_state.model_ids = Some(ModelIds::for_step(
+                pairs,
+                state.history.world_state_baseline(),
+            )?);
+        }
         let sessions = if turn_context
             .config
             .features

@@ -3727,6 +3727,9 @@ pub struct SessionMeta {
     pub subagent_history_start_ordinal: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub multi_agent_version: Option<MultiAgentVersion>,
+    /// Whether this session uses short environment IDs. Older sessions keep registered IDs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short_environment_ids: bool,
     /// Initial context-window identity for consumers that tail rollout JSONL before compaction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<SessionContextWindow>,
@@ -3764,6 +3767,7 @@ impl Default for SessionMeta {
             history_base: None,
             subagent_history_start_ordinal: None,
             multi_agent_version: None,
+            short_environment_ids: false,
             context_window: None,
         }
     }

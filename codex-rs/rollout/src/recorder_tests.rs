@@ -245,6 +245,7 @@ async fn state_db_init_backfills_before_returning() -> anyhow::Result<()> {
             history_base: None,
             subagent_history_start_ordinal: None,
             multi_agent_version: None,
+            short_environment_ids: false,
             context_window: None,
         },
         git: None,

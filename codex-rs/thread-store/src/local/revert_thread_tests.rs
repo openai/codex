@@ -96,6 +96,7 @@ async fn revert_keeps_thread_id_and_hides_suffix_across_repeated_reverts() {
         .expect("read replacement metadata")
         .meta;
     assert_eq!(replacement_meta.id, thread_id);
+    assert!(replacement_meta.short_environment_ids);
     assert_eq!(
         (
             replacement_meta.account_scoped,
@@ -375,6 +376,7 @@ async fn create_paginated_thread(store: &LocalThreadStore, thread_id: ThreadId) 
             dynamic_tools: Vec::new(),
             selected_capability_roots: Vec::new(),
             multi_agent_version: None,
+            short_environment_ids: true,
             history_mode: ThreadHistoryMode::Paginated,
             history_base: None,
             last_inherited_turn_id: None,

@@ -56,6 +56,7 @@ pub(super) async fn create_thread(
                 .collect()
         }))
         .with_multi_agent_version(params.multi_agent_version)
+        .with_short_environment_ids(params.short_environment_ids)
         .with_history_mode(params.history_mode)
         .with_history_base(params.history_base)
         .with_forked_from_ordinal_exclusive(

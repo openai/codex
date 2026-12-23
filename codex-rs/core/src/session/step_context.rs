@@ -73,7 +73,8 @@ pub(crate) struct StepContext {
     /// Telemetry context tagged with this sampling request's model.
     pub(crate) session_telemetry: SessionTelemetry,
     pub(crate) environments: TurnEnvironmentSnapshot,
-    /// Retained with the issuing step even when a Code Mode cell yields.
+    /// Lookup retained by yielded cells. Parent names come first, then child-only names.
+    /// Use the corresponding snapshot to check which environments are selected.
     pub(crate) environment_names: EnvironmentNames,
     /// Child bindings captured with this step; configured-only when opted in.
     pub(crate) inherited_environments: TurnEnvironmentSnapshot,

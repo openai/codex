@@ -184,6 +184,7 @@ mod tests {
                     dynamic_tools: Vec::new(),
                     selected_capability_roots: Vec::new(),
                     multi_agent_version: None,
+                    short_environment_ids: false,
                     history_mode: ThreadHistoryMode::Legacy,
                     history_base: None,
                     last_inherited_turn_id: None,
@@ -480,6 +481,7 @@ mod tests {
             dynamic_tools: Vec::new(),
             selected_capability_roots: Vec::new(),
             multi_agent_version: None,
+            short_environment_ids: false,
             history_mode,
             history_base: None,
             last_inherited_turn_id: None,
@@ -650,6 +652,7 @@ impl InMemoryThreadStore {
             history_base: params.history_base,
             subagent_history_start_ordinal: params.subagent_history_start_ordinal,
             multi_agent_version: params.multi_agent_version,
+            short_environment_ids: params.short_environment_ids,
             context_window: Some(SessionContextWindow::new(params.initial_window_id.clone())),
             ..SessionMeta::default()
         };

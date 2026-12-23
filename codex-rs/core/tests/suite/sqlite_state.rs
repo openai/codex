@@ -4,8 +4,11 @@ use codex_config::types::McpServerTransportConfig;
 use codex_core::StartThreadOptions;
 use codex_core::TurnInputRequest;
 use codex_core::config::Config;
+use codex_environment_id::EnvironmentIdPair;
+use codex_environment_id::RegisteredEnvironmentId;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_features::Feature;
+use codex_history::InitialHistory;
 use codex_history::RolloutItem;
 use codex_history::RolloutLine;
 use codex_login::CodexAuth;
@@ -27,7 +30,9 @@ use codex_protocol::protocol::SessionMetaLine;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::protocol::UserMessageEvent;
+use codex_protocol::protocol::WorldStateItem;
 use codex_protocol::user_input::UserInput;
+use codex_state::SessionModelIdMapping;
 use codex_thread_store::ThreadMetadataPatch;
 use codex_web_search_extension::install as install_web_search_extension;
 use core_test_support::responses;
@@ -195,6 +200,91 @@ async fn thread_creator_survives_resume_and_forks_use_current_auth() -> Result<(
             expected_fork
         );
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fork_preserves_short_environment_ids_and_records_the_step_names() -> Result<()> {
+    let server = start_mock_server().await;
+    mount_sse_once(
+        &server,
+        responses::sse(vec![ev_response_created("resp"), ev_completed("resp")]),
+    )
+    .await;
+    let mut test = test_codex()
+        .with_config(|config| {
+            config.features.enable(Feature::Sqlite).unwrap();
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    // Simulate a saved session while new roots still default to registered names.
+    let source = SessionMeta {
+        short_environment_ids: true,
+        ..SessionMeta::default()
+    };
+    let mapping = SessionModelIdMapping::new(
+        source.session_id,
+        Ok(test.codex.state_db().expect("SQLite")),
+    )
+    .start_short_environment_ids()
+    .await?;
+    let registered = test.codex.environment_selections().await[0]
+        .environment_id
+        .clone();
+    let pair: EnvironmentIdPair = mapping
+        .get_or_assign(RegisteredEnvironmentId::new(&registered))
+        .await?;
+    let mut options = test.start_thread_options().await;
+    options.initial_history =
+        InitialHistory::Forked(vec![RolloutItem::SessionMeta(Box::new(SessionMetaLine {
+            meta: source,
+            git: None,
+        }))]);
+    test.codex = test.thread_manager.start_thread(options).await?.thread;
+    test.submit_turn("use the inherited environment").await?;
+    let path = test.codex.rollout_path().expect("fork rollout");
+    test.codex.shutdown_and_wait().await?;
+
+    let (mut items, _, _) = codex_rollout::RolloutRecorder::load_rollout_items(&path).await?;
+    assert!(
+        matches!(items.first(), Some(RolloutItem::SessionMeta(line)) if line.meta.short_environment_ids)
+    );
+    // An older client can remove the unknown checkpoint with a merge patch. Earlier
+    // assignments must still be checked, even after the deletion.
+    items.push(RolloutItem::WorldState(WorldStateItem::patch(
+        [("model_ids".to_string(), json!(null))]
+            .into_iter()
+            .collect(),
+    )));
+    let mut options = test.start_thread_options().await;
+    options.initial_history = InitialHistory::Forked(items.clone());
+    let fork = test.thread_manager.start_thread(options).await?;
+    fork.thread.shutdown_and_wait().await?;
+
+    let published = items
+        .iter_mut()
+        .find_map(|item| match item {
+            RolloutItem::WorldState(state) => state.state.get_mut("model_ids"),
+            _ => None,
+        })
+        .expect("saved environment names");
+    assert_eq!(
+        *published,
+        json!({"environments": { (registered): pair.model() }})
+    );
+
+    // A saved reference must never assign its alias to a different registration.
+    published["environments"] = json!({"other": pair.model()});
+    let mut options = test.start_thread_options().await;
+    options.initial_history = InitialHistory::Forked(items);
+    let Err(error) = test.thread_manager.start_thread(options).await else {
+        panic!("accepted conflicting saved names");
+    };
+    assert!(
+        error.to_string().contains("saved environment ID"),
+        "{error}"
+    );
     Ok(())
 }
 
@@ -586,6 +676,7 @@ async fn backfill_scans_existing_rollouts() -> Result<()> {
                     history_base: None,
                     subagent_history_start_ordinal: None,
                     multi_agent_version: None,
+                    short_environment_ids: false,
                     context_window: None,
                 },
                 git: None,

@@ -283,6 +283,43 @@ fn legacy_single_environment_snapshot_preserves_environment_and_refreshes_date(
     Ok(())
 }
 
+#[tokio::test]
+async fn assigned_environment_ids_survive_detach_and_full_render() -> Result<()> {
+    use super::super::ModelIds;
+
+    let (_, turn) = crate::session::tests::make_session_and_context().await;
+    let mapping = SessionModelIdMapping::new(
+        codex_protocol::SessionId::new(),
+        Ok(Arc::new(codex_state::MemoryModelIdStore::default())),
+    )
+    .start_short_environment_ids()
+    .await?;
+    let selected = &turn.initial_environments;
+    let pairs = selected.environment_ids(&mapping).await?;
+    let first = WorldState {
+        model_ids: Some(ModelIds::for_step(&pairs, /*baseline*/ None)?),
+        ..WorldState::default()
+    };
+    let (baseline, _) = first.render_full();
+
+    let compacted = WorldState {
+        model_ids: Some(ModelIds::for_step(&[], Some(&baseline))?),
+        ..WorldState::default()
+    };
+    let (snapshot, updates) = compacted.render_full();
+    assert_eq!(snapshot, baseline);
+    assert!(updates.is_empty());
+
+    let empty = TurnEnvironmentSnapshot::default();
+    let names = selected.environment_names(&mapping).await?;
+    assert!(empty.environment_names(&mapping).await?.is_assigned());
+    let alias = pairs[0].model().to_string();
+    assert!(empty.get_by_name(&names, &alias).is_none());
+    assert!(selected.get_by_name(&names, &alias).is_some());
+    assert_eq!(selected.environment_ids(&mapping).await?, pairs);
+    Ok(())
+}
+
 /// The two prompt modes project permissions with the configured grouping.
 #[tokio::test]
 async fn environment_info_preserves_the_configured_permission_layout() -> Result<()> {

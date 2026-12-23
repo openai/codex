@@ -263,6 +263,7 @@ async fn thread_unarchive_preserves_pathless_store_metadata() -> Result<()> {
             dynamic_tools: Vec::new(),
             selected_capability_roots: Vec::new(),
             multi_agent_version: None,
+            short_environment_ids: false,
             history_mode: Default::default(),
             history_base: None,
             last_inherited_turn_id: None,

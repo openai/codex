@@ -701,6 +701,7 @@ fn create_thread_params(thread_id: ThreadId) -> CreateThreadParams {
         dynamic_tools: Vec::new(),
         selected_capability_roots: Vec::new(),
         multi_agent_version: None,
+        short_environment_ids: false,
         history_mode: ThreadHistoryMode::Legacy,
         history_base: None,
         last_inherited_turn_id: None,

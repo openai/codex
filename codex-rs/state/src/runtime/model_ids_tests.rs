@@ -18,15 +18,17 @@ async fn concurrent_assignments_share_a_durable_alias() -> Result<()> {
         key: serde_json::to_string("first")?,
     };
     let (left, right) = tokio::try_join!(
-        a.get_or_assign(session, key.clone()),
-        b.get_or_assign(session, key.clone()),
+        a.get_or_assign(session, key.clone(), NamespacePolicy::CreateIfMissing),
+        b.get_or_assign(session, key.clone(), NamespacePolicy::CreateIfMissing),
     )?;
     assert_eq!(left, right);
     let second = ModelIdKey {
         kind: "env",
         key: serde_json::to_string("second")?,
     };
-    let next = b.get_or_assign(session, second.clone()).await?;
+    let next = b
+        .get_or_assign(session, second.clone(), NamespacePolicy::CreateIfMissing)
+        .await?;
     assert_ne!(left, next);
     assert_eq!(a.lookup(session, key.clone()).await?, Some(left));
     let maps = a.snapshot(session).await?;
@@ -44,7 +46,9 @@ async fn a_fork_inherits_every_namespace_and_assigns_independently() -> Result<(
             kind,
             key: serde_json::to_string("shared")?,
         };
-        store.get_or_assign(parent.session_id(), key).await?;
+        store
+            .get_or_assign(parent.session_id(), key, NamespacePolicy::CreateIfMissing)
+            .await?;
     }
     let inherited = store.snapshot(parent.session_id()).await?;
     let saved = serde_json::to_string(&inherited)?;
@@ -66,7 +70,45 @@ async fn a_fork_inherits_every_namespace_and_assigns_independently() -> Result<(
         kind: "file",
         key: serde_json::to_string("child-only")?,
     };
-    destination.get_or_assign(fork.session_id(), key).await?;
+    destination
+        .get_or_assign(fork.session_id(), key, NamespacePolicy::CreateIfMissing)
+        .await?;
     assert_eq!(store.snapshot(parent.session_id()).await?, inherited);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_lost_namespace_cannot_restart_even_before_the_first_environment() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = StateRuntime::init(
+        SqliteConfig::new_for_testing(home.path().abs()),
+        "test".into(),
+    )
+    .await?;
+    let session = SessionId::new();
+    let mapping = SessionModelIdMapping::new(session, Ok(store.clone()))
+        .start_short_environment_ids()
+        .await?;
+    let fork = mapping
+        .fork(SessionId::new(), Arc::new(MemoryModelIdStore::default()))
+        .await?;
+    assert!(fork.short_environment_ids());
+    fork.refresh_environment_ids().await?;
+
+    sqlx::query("DELETE FROM session_model_ids")
+        .execute(store.pool.as_ref())
+        .await?;
+    assert!(mapping.refresh_environment_ids().await.is_err());
+    let key = ModelIdKey {
+        kind: "env",
+        key: serde_json::to_string("new")?,
+    };
+    assert!(
+        store
+            .get_or_assign(session, key, NamespacePolicy::RequireExisting)
+            .await
+            .is_err()
+    );
+    assert!(store.snapshot(session).await?.is_empty());
     Ok(())
 }

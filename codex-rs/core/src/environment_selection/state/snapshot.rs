@@ -74,6 +74,19 @@ impl TurnEnvironmentSnapshot {
             .map(|state| RegisteredEnvironmentId::new(&state.selection().environment_id))
     }
 
+    /// Preserve the session's naming mode even for an empty selection.
+    pub(crate) async fn environment_names(
+        &self,
+        mapping: &SessionModelIdMapping,
+    ) -> CodexResult<EnvironmentNames> {
+        if !mapping.short_environment_ids() {
+            return Ok(EnvironmentNames::Registered);
+        }
+        Ok(EnvironmentNames::Assigned(
+            self.environment_ids(mapping).await?.into(),
+        ))
+    }
+
     /// Resolve aliases in captured selection order, including starting and failed executors.
     pub async fn environment_ids(
         &self,

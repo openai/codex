@@ -1067,30 +1067,22 @@ impl Session {
                 .runtime()
                 .root_thread_instructions_provider(thread_id, instructions.thread_provider);
         }
-        let fork_source = match &initial_history {
-            InitialHistory::Forked(items)
-                if !session_configuration.session_source.is_non_root_agent() =>
-            {
-                items.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta) => Some(meta.meta.session_id),
-                    _ => None,
-                })
-            }
-            InitialHistory::New
-            | InitialHistory::Cleared
-            | InitialHistory::Resumed(_)
-            | InitialHistory::Forked(_) => None,
-        };
+        let source_meta = initial_history
+            .get_rollout_items()
+            .iter()
+            .find_map(|item| match item {
+                RolloutItem::SessionMeta(meta) => Some(&meta.meta),
+                _ => None,
+            });
+        let fork_source = source_meta
+            .filter(|_| {
+                matches!(initial_history, InitialHistory::Forked(_))
+                    && !session_configuration.session_source.is_non_root_agent()
+            })
+            .map(|meta| meta.session_id);
         let ephemeral_fork_source = fork_source.filter(|_| config.ephemeral);
-        let resumed_meta = match &initial_history {
-            InitialHistory::Resumed(resumed) => {
-                resumed.history.iter().find_map(|item| match item {
-                    RolloutItem::SessionMeta(meta_line) => Some(&meta_line.meta),
-                    _ => None,
-                })
-            }
-            InitialHistory::New | InitialHistory::Cleared | InitialHistory::Forked(_) => None,
-        };
+        let resumed_meta =
+            source_meta.filter(|_| matches!(initial_history, InitialHistory::Resumed(_)));
         let required_resume_session_id = thread_extension_init
             .remove::<RequiredResumeSessionId>()
             .map(|required| required.0);
@@ -1138,11 +1130,12 @@ impl Session {
                     config.ephemeral && mapping_session_id == SessionId::from(thread_id);
                 super::model_id_mapping::for_session(
                     mapping_session_id,
+                    source_meta,
                     agent_control.runtime(),
                     thread_store.as_ref(),
                     ephemeral,
                 )
-                .await
+                .await?
             }
         };
         let inherited_items = agent_control
@@ -1287,6 +1280,7 @@ impl Session {
                             dynamic_tools: session_configuration.dynamic_tools.to_vec(),
                             selected_capability_roots: selected_capability_roots.clone(),
                             multi_agent_version: initial_multi_agent_version,
+                            short_environment_ids: model_id_mapping.short_environment_ids(),
                             history_mode: session_configuration.history_mode,
                             history_base,
                             last_inherited_turn_id,
@@ -1476,6 +1470,10 @@ impl Session {
                     }
                     resumed.history = history;
                     resumed.history_revision = None;
+                }
+                // Refresh after acquiring the writer, before startup prewarm can capture a step.
+                if model_id_mapping.short_environment_ids() {
+                    model_id_mapping.refresh_environment_ids().await?;
                 }
                 let version = initial_multi_agent_version
                     .unwrap_or_else(|| config.multi_agent_version_from_features());
@@ -1984,13 +1982,15 @@ impl Session {
                     RolloutItem::EventMsg { event, .. } => {
                         mcp_runtime.observe_event(event);
                     }
+                    RolloutItem::WorldState(state) => {
+                        crate::context::world_state::ModelIds::validate(state, &model_id_mapping)?;
+                    }
                     RolloutItem::DynamicToolsUpdated { .. }
                     | RolloutItem::SessionMeta(_)
                     | RolloutItem::ResponseItem(_)
                     | RolloutItem::InterAgentCommunication(_)
                     | RolloutItem::InterAgentCommunicationMetadata { .. }
                     | RolloutItem::TurnContext(_)
-                    | RolloutItem::WorldState(_)
                     | RolloutItem::RealtimeItem(_)
                     | RolloutItem::TokenUsageRecord(_)
                     | RolloutItem::RetainedContext(_)
