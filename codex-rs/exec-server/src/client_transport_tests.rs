@@ -301,6 +301,7 @@ async fn deferred_noise_connection(early_socket: EarlySocket, early_requests: us
         anyhow::Ok((websocket, transport, stream_id))
     };
 
+    let connected = tokio::sync::Notify::new();
     let server = async {
         if matches!(early_socket, EarlySocket::TransientFailures) {
             let (socket, _) = listener.accept().await?;
@@ -392,12 +393,24 @@ async fn deferred_noise_connection(early_socket: EarlySocket, early_requests: us
         websocket
             .send(Message::Binary(encode_relay_message_frame(&frame).into()))
             .await?;
-        if let Some(mut old_socket) = old_socket {
-            // Read through shutdown so even a queued initialize on the old socket fails the test.
-            assert!(matches!(
-                next_frame(&mut old_socket).await,
-                Err(_) | Ok(Message::Close(_))
-            ));
+        let done = async {
+            if let Some(mut old_socket) = old_socket {
+                // Read through shutdown so even a queued initialize on the old socket fails the test.
+                assert!(matches!(
+                    next_frame(&mut old_socket).await,
+                    Err(_) | Ok(Message::Close(_))
+                ));
+            }
+            connected.notified().await;
+        };
+        // Keep servicing Pings on the provisioned socket until both startup and
+        // old-peer shutdown finish. Otherwise the harness can spuriously reconnect.
+        tokio::select! {
+            () = done => {},
+            result = async {
+                while matches!(next_frame(&mut websocket).await?, Message::Binary(_)) {}
+                anyhow::bail!("unexpected frame on provisioned socket")
+            } => return result,
         }
         anyhow::Ok(websocket)
     };
@@ -408,6 +421,7 @@ async fn deferred_noise_connection(early_socket: EarlySocket, early_requests: us
                 /*provisioning_deadline*/ &mut None,
             )
             .await?;
+        connected.notify_one();
         anyhow::Ok(client)
     };
     let mut test_timeout = Duration::from_secs(10);
