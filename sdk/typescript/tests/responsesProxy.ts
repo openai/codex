@@ -119,6 +119,11 @@ export async function startResponsesTestProxy(
     });
   });
 
+  // Tell the built-in provider to fall back to HTTP for this SSE-only server.
+  server.on("upgrade", (_req, socket) => {
+    socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n");
+  });
+
   const url = await new Promise<string>((resolve, reject) => {
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
