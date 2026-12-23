@@ -43,6 +43,7 @@ EXPECTED_ROOT_EXPORTS = [
     "AsyncThread",
     "TurnHandle",
     "AsyncTurnHandle",
+    "ParsedTurnResult",
     "TurnResult",
     "Input",
     "InputItem",
@@ -55,6 +56,7 @@ EXPECTED_ROOT_EXPORTS = [
     "MentionInput",
     "retry_on_overload",
     "CodexError",
+    "OutputParseError",
     "TransportClosedError",
     "JsonRpcError",
     "CodexRpcError",
@@ -405,6 +407,7 @@ def test_generated_public_signatures_are_snake_case_and_typed() -> None:
             "source",
             "summary",
             "turn_service_tier",
+            "output_type",
         ],
         AsyncCodex.thread_start: [
             "approval_mode",
@@ -487,6 +490,7 @@ def test_generated_public_signatures_are_snake_case_and_typed() -> None:
             "source",
             "summary",
             "turn_service_tier",
+            "output_type",
         ],
     }
 

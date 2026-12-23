@@ -12,6 +12,7 @@ run a turn::
         print(result.final_response)
 """
 
+from ._output import OutputParseError, ParsedTurnResult
 from ._version import __version__
 from .api import (
     ApprovalMode,
@@ -69,6 +70,7 @@ __all__ = [
     "AsyncThread",
     "TurnHandle",
     "AsyncTurnHandle",
+    "ParsedTurnResult",
     "TurnResult",
     "Input",
     "InputItem",
@@ -81,6 +83,7 @@ __all__ = [
     "MentionInput",
     "retry_on_overload",
     "CodexError",
+    "OutputParseError",
     "TransportClosedError",
     "JsonRpcError",
     "CodexRpcError",

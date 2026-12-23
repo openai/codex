@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from typing import AsyncIterator, Iterator
+from typing import AsyncIterator, Iterator, overload
+
+from pydantic import BaseModel
 
 from ._approval_mode import (
     ApprovalMode as ApprovalMode,
@@ -35,6 +37,7 @@ from ._login import (
     start_device_code_login,
 )
 from ._message_router import _TurnSubscription
+from ._output import OutputT, ParsedTurnResult, output_schema_for_run, parse_turn_result
 from ._run import (
     TurnResult,
     _collect_async_turn_result,
@@ -578,6 +581,26 @@ class Thread:
     id: str
 
     # BEGIN GENERATED: Thread.flat_methods
+    @overload
+    def run(
+        self,
+        input: RunInput,
+        *,
+        approval_mode: ApprovalMode | None = None,
+        cwd: str | None = None,
+        effort: ReasoningEffort | None = None,
+        model: str | None = None,
+        personality: Personality | None = None,
+        sandbox: Sandbox | None = None,
+        service_tier: str | None = None,
+        source: str | None = None,
+        summary: ReasoningSummary | None = None,
+        turn_service_tier: str | None = None,
+        output_schema: None = None,
+        output_type: type[OutputT],
+    ) -> ParsedTurnResult[OutputT]: ...
+
+    @overload
     def run(
         self,
         input: RunInput,
@@ -593,12 +616,34 @@ class Thread:
         source: str | None = None,
         summary: ReasoningSummary | None = None,
         turn_service_tier: str | None = None,
+        output_type: None = None,
+    ) -> TurnResult: ...
+
+    def run(
+        self,
+        input: RunInput,
+        *,
+        approval_mode: ApprovalMode | None = None,
+        cwd: str | None = None,
+        effort: ReasoningEffort | None = None,
+        model: str | None = None,
+        output_schema: JsonObject | None = None,
+        personality: Personality | None = None,
+        sandbox: Sandbox | None = None,
+        service_tier: str | None = None,
+        source: str | None = None,
+        summary: ReasoningSummary | None = None,
+        turn_service_tier: str | None = None,
+        output_type: type[BaseModel] | None = None,
     ) -> TurnResult:
         """Run a complete turn and collect its final result.
 
         Accepts the same input and options as turn(), including ExternalMessage
         for untrusted external content with tool-level authority.
+        Pass a Pydantic model class as output_type to get a validated
+        result.parsed. This option is mutually exclusive with output_schema.
         """
+        output_schema = output_schema_for_run(output_schema, output_type)
         turn = self.turn(
             input,
             approval_mode=approval_mode,
@@ -613,7 +658,8 @@ class Thread:
             summary=summary,
             turn_service_tier=turn_service_tier,
         )
-        return turn.run()
+        result = turn.run()
+        return result if output_type is None else parse_turn_result(result, output_type)
 
     def turn(
         self,
@@ -684,6 +730,26 @@ class AsyncThread:
     id: str
 
     # BEGIN GENERATED: AsyncThread.flat_methods
+    @overload
+    async def run(
+        self,
+        input: RunInput,
+        *,
+        approval_mode: ApprovalMode | None = None,
+        cwd: str | None = None,
+        effort: ReasoningEffort | None = None,
+        model: str | None = None,
+        personality: Personality | None = None,
+        sandbox: Sandbox | None = None,
+        service_tier: str | None = None,
+        source: str | None = None,
+        summary: ReasoningSummary | None = None,
+        turn_service_tier: str | None = None,
+        output_schema: None = None,
+        output_type: type[OutputT],
+    ) -> ParsedTurnResult[OutputT]: ...
+
+    @overload
     async def run(
         self,
         input: RunInput,
@@ -699,12 +765,34 @@ class AsyncThread:
         source: str | None = None,
         summary: ReasoningSummary | None = None,
         turn_service_tier: str | None = None,
+        output_type: None = None,
+    ) -> TurnResult: ...
+
+    async def run(
+        self,
+        input: RunInput,
+        *,
+        approval_mode: ApprovalMode | None = None,
+        cwd: str | None = None,
+        effort: ReasoningEffort | None = None,
+        model: str | None = None,
+        output_schema: JsonObject | None = None,
+        personality: Personality | None = None,
+        sandbox: Sandbox | None = None,
+        service_tier: str | None = None,
+        source: str | None = None,
+        summary: ReasoningSummary | None = None,
+        turn_service_tier: str | None = None,
+        output_type: type[BaseModel] | None = None,
     ) -> TurnResult:
         """Run a complete turn and collect its final result.
 
         Accepts the same input and options as turn(), including ExternalMessage
         for untrusted external content with tool-level authority.
+        Pass a Pydantic model class as output_type to get a validated
+        result.parsed. This option is mutually exclusive with output_schema.
         """
+        output_schema = output_schema_for_run(output_schema, output_type)
         turn = await self.turn(
             input,
             approval_mode=approval_mode,
@@ -719,7 +807,8 @@ class AsyncThread:
             summary=summary,
             turn_service_tier=turn_service_tier,
         )
-        return await turn.run()
+        result = await turn.run()
+        return result if output_type is None else parse_turn_result(result, output_type)
 
     async def turn(
         self,

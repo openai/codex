@@ -95,3 +95,5 @@ python examples/01_quickstart_constructor/async.py
   - browser-login handle lifecycle, cancellation, and account inspection
 - `16_external_message/`
   - process an untrusted external notification within a user-authorized task
+- `17_structured_output/`
+  - validate a final response with a Pydantic model and inspect the original text

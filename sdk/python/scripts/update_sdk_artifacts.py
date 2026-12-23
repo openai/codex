@@ -1342,25 +1342,50 @@ def _render_thread_block(turn_fields: list[PublicFieldSpec], *, is_async: bool =
     client = "self._codex._client" if is_async else "self._client"
     handle_type = "AsyncTurnHandle" if is_async else "TurnHandle"
     handle_owner = "self._codex" if is_async else "self._client"
-    lines = [
+    run_header = [
         f"    {async_prefix}def run(",
         "        self,",
         "        input: RunInput,",
         "        *,",
         *_approval_mode_override_signature_lines(),
-        *_kw_signature_lines(turn_fields),
+    ]
+    run_options = _kw_signature_lines(turn_fields)
+    typed_options = _kw_signature_lines(
+        [field for field in turn_fields if field.py_name != "output_schema"]
+    )
+    lines = [
+        "    @overload",
+        *run_header,
+        *typed_options,
+        "        output_schema: None = None,",
+        "        output_type: type[OutputT],",
+        "    ) -> ParsedTurnResult[OutputT]: ...",
+        "",
+        "    @overload",
+        *run_header,
+        *run_options,
+        "        output_type: None = None,",
+        "    ) -> TurnResult: ...",
+        "",
+        *run_header,
+        *run_options,
+        "        output_type: type[BaseModel] | None = None,",
         "    ) -> TurnResult:",
         '        """Run a complete turn and collect its final result.',
         "",
         "        Accepts the same input and options as turn(), including ExternalMessage",
         "        for untrusted external content with tool-level authority.",
+        "        Pass a Pydantic model class as output_type to get a validated",
+        "        result.parsed. This option is mutually exclusive with output_schema.",
         '        """',
+        "        output_schema = output_schema_for_run(output_schema, output_type)",
         f"        turn = {await_prefix}self.turn(",
         "            input,",
         "            approval_mode=approval_mode,",
         *[f"            {field.py_name}={field.py_name}," for field in turn_fields],
         "        )",
-        f"        return {await_prefix}turn.run()",
+        f"        result = {await_prefix}turn.run()",
+        "        return result if output_type is None else parse_turn_result(result, output_type)",
         "",
         f"    {async_prefix}def turn(",
         "        self,",

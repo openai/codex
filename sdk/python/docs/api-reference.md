@@ -22,7 +22,9 @@ from openai_codex import (
     AsyncThread,
     TurnHandle,
     AsyncTurnHandle,
+    ParsedTurnResult,
     TurnResult,
+    OutputParseError,
     Input,
     InputItem,
     RunInput,
@@ -183,7 +185,7 @@ attempt. API-key login completes synchronously and does not return a handle.
 
 ### Thread
 
-- `run(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None) -> TurnResult`
+- `run(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None, output_type=None) -> TurnResult`
 - `turn(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None) -> TurnHandle`
 - `read(*, include_turns: bool = False) -> ThreadReadResponse`
 - `set_name(name: str) -> ThreadSetNameResponse`
@@ -191,7 +193,7 @@ attempt. API-key login completes synchronously and does not return a handle.
 
 ### AsyncThread
 
-- `run(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None) -> Awaitable[TurnResult]`
+- `run(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None, output_type=None) -> Awaitable[TurnResult]`
 - `turn(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None) -> Awaitable[AsyncTurnHandle]`
 - `read(*, include_turns: bool = False) -> Awaitable[ThreadReadResponse]`
 - `set_name(name: str) -> Awaitable[ThreadSetNameResponse]`
@@ -216,6 +218,53 @@ phase-less assistant message item.
 
 Use `turn(...)` when you need low-level turn control (`stream()`, `steer()`,
 `interrupt()`) before collecting the turn result.
+
+### Structured output
+
+On both `Thread.run()` and `AsyncThread.run()`, pass a Pydantic `BaseModel`
+subclass as `output_type`. A successful call returns a `ParsedTurnResult[Review]`
+for `output_type=Review`. It has every field of `TurnResult`, including the
+original `final_response`, plus `parsed` of type `Review`.
+
+```python
+from pydantic import BaseModel
+
+from openai_codex import OutputParseError
+
+
+class Review(BaseModel):
+    summary: str
+    issues: list[str]
+
+
+try:
+    result = await thread.run("Review the current diff.", output_type=Review)
+except OutputParseError as exc:
+    print(exc.result.id, exc.result.status, str(exc))
+else:
+    print(result.parsed.summary)
+```
+
+Use a model with a fixed set of fields and an object at the root. The SDK
+requests [strict structured output](https://platform.openai.com/docs/guides/structured-outputs#supported-schemas).
+It marks every field as required, removes defaults from the schema and forbids
+extra keys, including in nested objects. Use a nullable type such as
+`str | None` when a value can be absent. The API only supports a subset of
+JSON Schema. For example, arbitrary dictionary keys are unsupported.
+
+The schema and parser both use Python field names, even for fields with aliases.
+The SDK checks JSON syntax, including invalid numbers such as `NaN`, then runs
+Pydantic's strict JSON validation. Local validation applies model defaults for
+omitted fields and rejects extra keys.
+An interrupted turn, missing final response or invalid output raises
+`OutputParseError`. Its `result` contains the original turn. For invalid JSON
+or model values, `validation_error` contains the underlying error and may include
+response text. Turn failures and async cancellation propagate unchanged.
+The SDK never starts another turn to repair output.
+
+Omit `output_type` to keep receiving a plain `TurnResult`. You can still pass
+`output_schema` to `run()` or `turn()` to supply your own JSON Schema without
+local parsing. Passing both options raises `ValueError` before the turn starts.
 
 ### Turn options
 
