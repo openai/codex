@@ -104,10 +104,6 @@ impl GatewayAuthManager {
         }
     }
 
-    pub fn oauth_session(&self) -> Option<Arc<OAuthSessionManager>> {
-        self.oauth_sessions().next().cloned()
-    }
-
     /// Interactive sessions required for this provider. Exporters have no sign-in.
     pub fn oauth_sessions(&self) -> impl Iterator<Item = &Arc<OAuthSessionManager>> {
         let credentials = match &self.source {

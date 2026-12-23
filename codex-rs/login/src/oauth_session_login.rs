@@ -167,6 +167,22 @@ impl OAuthSessionManager {
         self.try_start_login().map(Some)
     }
 
+    /// Check whether to prompt after trying to reuse or refresh the saved grant.
+    /// Return storage and network errors to the caller so they don't trigger a login.
+    pub async fn needs_login(&self) -> io::Result<bool> {
+        let session = self.clone().without_interactive_login();
+        match session.resolve_access_token().await {
+            // A canceled or denied reconnect can leave the old token in storage.
+            // It may still be unexpired even though the gateway rejected it.
+            Ok(_) => Ok(matches!(
+                session.snapshot_status(),
+                OAuthSessionStatus::Failed { .. } | OAuthSessionStatus::NotReady
+            )),
+            Err(error) if login_required(&error) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Reserve reauthentication only if the issuer rejected the saved grant.
     pub async fn start_reauth_if_required(&self) -> io::Result<Option<OAuthLoginAttempt<'_>>> {
         let session = self.clone().without_interactive_login();
@@ -367,7 +383,9 @@ impl OAuthSessionManager {
         Ok(OAuthSessionStatus::NotReady)
     }
 
-    fn snapshot_status(&self) -> OAuthSessionStatus {
+    /// Check readiness without reading storage. Unseen sessions return `NotReady`.
+    /// If a previously usable token expired, also notify listeners of that change.
+    pub fn snapshot_status(&self) -> OAuthSessionStatus {
         let mut status = OAuthSessionStatus::NotReady;
         // Check and downgrade atomically so an expired observation cannot overwrite
         // a completed refresh or newly started login.

@@ -231,6 +231,7 @@ async fn gateway_oauth_model_list_checks_requirements_before_refreshing_token() 
     let home = TempDir::new()?;
     let mut config = ConfigBuilder::default()
         .codex_home(home.path().to_path_buf())
+        .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
         .build()
         .await?;
     config.model_provider_id = "gateway".into();
@@ -317,6 +318,23 @@ delivery = {{ kind = "header", name = "X-Gateway-Authorization" }}
     Ok(())
 }
 
+#[test]
+fn provider_status_requires_all_sign_ins_to_succeed() {
+    use crate::gateway_oauth_notifications::provider_status;
+    use codex_login::GatewayAuthStatus::Failed;
+    use codex_login::GatewayAuthStatus::NotReady;
+    use codex_login::GatewayAuthStatus::Started;
+    use codex_login::GatewayAuthStatus::Succeeded;
+
+    let denied = Failed {
+        message: "Access denied".into(),
+    };
+    assert_eq!(provider_status([denied.clone(), Started]), Some(Started));
+    assert_eq!(provider_status([denied.clone(), NotReady]), Some(denied));
+    assert_eq!(provider_status([Succeeded, NotReady]), Some(NotReady));
+    assert_eq!(provider_status([Succeeded, Succeeded]), Some(Succeeded));
+}
+
 /// Checking another provider must not recreate the first provider's readiness state.
 #[tokio::test]
 async fn gateway_oauth_read_retains_each_provider_status() -> Result<()> {
@@ -341,6 +359,7 @@ delivery = {{ kind = "header", name = "X-Gateway-Authorization" }}
     let config = Arc::new(
         ConfigBuilder::default()
             .codex_home(home.path().to_path_buf())
+            .loader_overrides(LoaderOverrides::without_managed_config_for_tests())
             .build()
             .await?,
     );
