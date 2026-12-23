@@ -1786,6 +1786,8 @@ impl ThreadRequestProcessor {
             (!config.ephemeral && thread_store.supports_paginated_history_lists())
                 .then_some(ThreadHistoryMode::Paginated)
         });
+        let plugin_scan = Arc::default();
+        config.config_layer_stack.startup_plugin_scan = Arc::downgrade(&plugin_scan);
         let mut start_options = StartThreadOptions::new(config);
         if let Some(instructions) = explicit_instructions {
             start_options.set_explicit_isolation(instructions);
@@ -1947,6 +1949,7 @@ impl ThreadRequestProcessor {
             thread_response_active_permission_profile(config_snapshot.active_permission_profile);
         let thread_originator = config_snapshot.originator.clone();
 
+        drop(plugin_scan);
         let response = ThreadStartResponse {
             isolated_dynamic_tools,
             thread: thread.clone(),

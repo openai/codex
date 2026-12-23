@@ -27,6 +27,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::Weak;
 use toml::Value as TomlValue;
 
 /// Selects which project layers to combine with retained session flags and current policy.
@@ -278,6 +280,8 @@ pub struct ConfigLayerStack {
     /// Host reload generation captured before reading the user layer. An MCP-only
     /// refresh retains this value along with the previous user settings.
     pub user_config_generation: u64,
+    /// The thread/start request owns the checked plugin entry ID. Its config clones only borrow it.
+    pub startup_plugin_scan: Weak<OnceLock<Arc<()>>>,
     /// Runtime-only EMA authority; it does not change the configuration's contents.
     cloud_config_binding: Option<crate::CloudConfigBundleBinding>,
     /// Runtime-only cancellation inherited by config snapshots and pending EMA startups.
@@ -332,6 +336,7 @@ impl PartialEq for ConfigLayerStack {
         let Self {
             feature_policy,
             user_config_generation: _,
+            startup_plugin_scan: _,
             cloud_config_binding: _,
             mcp_ema_cancellation: _,
             applied_config_server,
@@ -411,6 +416,7 @@ impl ConfigLayerStack {
         let mut stack = Self {
             feature_policy,
             user_config_generation: 0,
+            startup_plugin_scan: Weak::new(),
             cloud_config_binding: None,
             mcp_ema_cancellation: crate::McpEmaCancellation::default(),
             applied_config_server: None,

@@ -156,6 +156,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::RwLock;
+use std::sync::Weak;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -741,6 +742,7 @@ pub struct PluginsManager {
 
 #[derive(Clone)]
 struct LoadedPluginsCacheEntry {
+    id: Arc<()>,
     key: PluginLoadCacheKey,
     plugins: Vec<LoadedPlugin>,
     plugin_skill_snapshots: SkillRootSnapshots<PluginSkillRoot>,
@@ -753,10 +755,19 @@ struct LoadedPluginsCache {
     entries: VecDeque<Arc<LoadedPluginsCacheEntry>>,
 }
 
+type StartupPluginScan = Weak<OnceLock<Arc<()>>>;
+type PluginLookup = (PluginLoadCacheKey, StartupPluginScan);
+
+fn record_scan(scan: &StartupPluginScan, id: &Arc<()>) {
+    if let Some(scan) = scan.upgrade() {
+        scan.get_or_init(|| Arc::clone(id));
+    }
+}
+
 impl LoadedPluginsCache {
     fn get(
         cache: &Mutex<Self>,
-        key: &PluginLoadCacheKey,
+        (key, scan): &PluginLookup,
         store: &PluginStore,
     ) -> Option<Arc<LoadedPluginsCacheEntry>> {
         let (generation, entry) = {
@@ -769,7 +780,14 @@ impl LoadedPluginsCache {
         // Another process can replace installed versions without invalidating this manager.
         // Keep the parsed skills paired with the installation whose paths they advertise.
         // Validate outside the cache lock so filesystem work does not block other cache keys.
+        let checked_id = scan.upgrade().and_then(|scan| scan.get().cloned());
+        let checked = checked_id.is_some_and(|id| Arc::ptr_eq(&id, &entry.id));
         let stale = entry.plugins.iter().any(|plugin| {
+            // A background upgrade may have removed the active directory since the first scan.
+            if checked && plugin.error.is_none() {
+                let root = plugin.root.as_path();
+                return plugin.enabled && !root.symlink_metadata().is_ok_and(|meta| meta.is_dir());
+            }
             let Ok(plugin_id) = PluginId::parse(&plugin.config_name) else {
                 return false;
             };
@@ -793,6 +811,7 @@ impl LoadedPluginsCache {
         if stale {
             return None;
         }
+        record_scan(scan, &entry.id);
         cache.entries.push_front(current);
         Some(entry)
     }
@@ -1142,6 +1161,7 @@ impl PluginsManager {
             self.remote_global_catalog_active(config),
             RemoteInstalledPluginsAuthIdentity::from_auth(auth.as_ref()),
         );
+        let key = (key, config.config_layer_stack.startup_plugin_scan.clone());
         LoadedPluginsCache::get(&self.loaded_plugins_cache, &key, &self.store)
             .map(|cached| cached.plugin_skill_snapshots.clone())
     }
@@ -1166,6 +1186,7 @@ impl PluginsManager {
         // is wrong, so retry those instead.
         let auth_change_receiver = self.auth_manager.auth_change_receiver();
         let mut cache_outcome = RequestOutcome::Hit;
+        let scan = &config.config_layer_stack.startup_plugin_scan;
 
         loop {
             let auth_revision = *auth_change_receiver.borrow();
@@ -1179,6 +1200,7 @@ impl PluginsManager {
                 remote_global_catalog_active,
                 auth_identity.clone(),
             );
+            let cache_key = (cache_key, scan.clone());
             if let Some(plugins) = self.cached_loaded_plugins(&cache_key) {
                 let outcome = self
                     .resolve_loaded_plugins_for_auth(plugins, auth_mode, config)
@@ -1386,7 +1408,7 @@ impl PluginsManager {
         .await
     }
 
-    fn cached_loaded_plugins(&self, key: &PluginLoadCacheKey) -> Option<Vec<LoadedPlugin>> {
+    fn cached_loaded_plugins(&self, key: &PluginLookup) -> Option<Vec<LoadedPlugin>> {
         LoadedPluginsCache::get(&self.loaded_plugins_cache, key, &self.store)
             .map(|cached| cached.plugins.clone())
     }
@@ -1401,7 +1423,7 @@ impl PluginsManager {
     fn cache_loaded_plugins_if_current(
         &self,
         generation: u64,
-        key: PluginLoadCacheKey,
+        (key, scan): PluginLookup,
         plugins: Vec<LoadedPlugin>,
         plugin_skill_snapshots: SkillRootSnapshots<PluginSkillRoot>,
     ) {
@@ -1413,7 +1435,10 @@ impl PluginsManager {
             return;
         }
         cache.entries.retain(|entry| entry.key != key);
+        let id = Arc::new(());
+        record_scan(&scan, &id);
         cache.entries.push_front(Arc::new(LoadedPluginsCacheEntry {
+            id,
             key,
             plugins,
             plugin_skill_snapshots,

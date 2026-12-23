@@ -63,6 +63,30 @@ url = "https://github.com/example/other.git"
 }
 
 #[tokio::test]
+async fn startup_reuses_installed_versions_only_until_the_request_ends() {
+    let home = TempDir::new().unwrap();
+    let manager = test_plugins_manager(home.path().to_path_buf());
+    let root = home.path().join("plugins/cache/test/sample");
+    write_plugin(&root, "1.0.0", "sample");
+    write_file(&home.path().join(CONFIG_TOML_FILE), SAMPLE_PLUGIN_CONFIG);
+    let mut config = load_config(home.path(), home.path()).await;
+    let scan = Arc::default();
+    config.config_layer_stack.startup_plugin_scan = Arc::downgrade(&scan);
+    let initial = manager.plugins_for_config(&config).await;
+
+    write_plugin(&root, "2.0.0", "sample");
+    assert_eq!(manager.plugins_for_config(&config).await, initial);
+    drop(scan);
+
+    let next = Arc::default();
+    config.config_layer_stack.startup_plugin_scan = Arc::downgrade(&next);
+    let refreshed = manager.plugins_for_config(&config).await;
+    assert_eq!(refreshed.plugins()[0].root, root.join("2.0.0").abs());
+    fs::remove_dir_all(root.join("2.0.0")).unwrap();
+    assert_eq!(manager.plugins_for_config(&config).await, initial);
+}
+
+#[tokio::test]
 async fn plugin_cache_reuses_effective_configurations() {
     let codex_home = TempDir::new().unwrap();
     let plugin_root = codex_home
@@ -448,6 +472,7 @@ fn loaded_plugins_cache_evicts_least_recently_used_configuration() {
             remote_global_catalog_active: false,
             auth_identity: None,
         })
+        .map(|key| (key, Weak::new()))
         .collect::<Vec<_>>();
     let generation = manager.loaded_plugins_cache_generation();
     for key in keys.iter().take(LOADED_PLUGINS_CACHE_CAPACITY) {
@@ -493,6 +518,7 @@ fn loaded_plugins_cache_invalidation_rejects_stale_load_completion() {
         remote_global_catalog_active: false,
         auth_identity: None,
     };
+    let cache_key = (cache_key, Weak::new());
     let stale_generation = manager.loaded_plugins_cache_generation();
 
     manager.clear_loaded_plugins_cache();
