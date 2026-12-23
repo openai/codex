@@ -22,14 +22,18 @@ fn runtime_internal_metadata_opt_in_is_not_serialized_or_configurable() {
 }
 
 #[test]
-fn tool_search_fallback_is_only_configurable_by_the_host() {
+fn runtime_capabilities_are_only_configurable_by_the_host() {
     let capabilities = ModelProviderCapabilities {
         tool_search_fallback: true,
+        trusted_guardian_catalog: true,
         ..Default::default()
     };
     assert_eq!(toml::to_string(&capabilities).unwrap(), "");
     assert_eq!(
-        toml::from_str::<ModelProviderCapabilities>("tool_search_fallback = true").unwrap(),
+        toml::from_str::<ModelProviderCapabilities>(
+            "tool_search_fallback = true\ntrusted_guardian_catalog = true"
+        )
+        .unwrap(),
         ModelProviderCapabilities::default(),
     );
 }

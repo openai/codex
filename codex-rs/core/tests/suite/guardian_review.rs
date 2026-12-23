@@ -8,6 +8,7 @@ use anyhow::Result;
 use chrono::DateTime;
 use chrono::Local;
 use chrono::Utc;
+use codex_config::test_support::CloudConfigBundleFixture;
 use codex_config::types::McpServerConfig;
 use codex_config::types::OtelExporterKind;
 use codex_core::SleepFuture;
@@ -34,6 +35,7 @@ use codex_models_manager::ModelOrigin;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
+use codex_prompts::TENANT_POLICY_CONFIG_PLACEHOLDER;
 use codex_protocol::ThreadId;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::config_types::WindowsSandboxLevel;
@@ -1671,16 +1673,21 @@ async fn guardian_node_repl_policy_follows_production_approval_path(
     Ok(())
 }
 
-#[test_case("recovered", &["codex-auto-review"; 2], 1; "refresh_restores_reviewer")]
-#[test_case("cache_write_error", &["codex-auto-review"; 2], 1; "failed_cache_write_keeps_recovered_reviewer")]
+const EXPECTED_AUTO_REVIEWS: &[&str] = &["codex-auto-review"; 2];
+
+#[test_case("recovered", EXPECTED_AUTO_REVIEWS, 1; "refresh_restores_reviewer")]
+#[test_case("cache_write_error", EXPECTED_AUTO_REVIEWS, 1; "failed_cache_write_keeps_recovered_reviewer")]
 #[test_case("still_missing", &["guardian-parent-a"; 2], 1; "missing_reviewer_keeps_fallback")]
 #[test_case("fetch_error", &["guardian-parent-a"; 2], 1; "failed_refresh_keeps_fallback")]
 #[test_case("static_catalog", &["guardian-parent-a"; 2], 0; "custom_file_is_authoritative")]
 #[test_case("provider_catalog", &["guardian-parent-a"; 2], 0; "custom_url_is_authoritative")]
-#[test_case("already_available", &["codex-auto-review"; 2], 0; "available_reviewer_needs_no_refresh")]
+#[test_case("already_available", EXPECTED_AUTO_REVIEWS, 0; "available_reviewer_needs_no_refresh")]
+#[test_case("host_catalog", EXPECTED_AUTO_REVIEWS, 1; "host_refreshes_cached_managed_reviewer")]
+#[test_case("host_fetch_error", EXPECTED_AUTO_REVIEWS, 1; "failed_refresh_cannot_authorize_cached_template")]
+#[test_case("custom_route", EXPECTED_AUTO_REVIEWS, 0; "custom_route_cannot_supply_managed_template")]
 #[test_case("override", &["guardian-parent-b"; 2], 0; "explicit_override_needs_no_refresh")]
-#[test_case("resumed", &["codex-auto-review"; 2], 1; "refresh_precedes_checkpoint_compatibility")]
-#[test_case("cancel_prewarm", &["codex-auto-review"; 2], 1; "refresh_survives_cancelled_prewarm")]
+#[test_case("resumed", EXPECTED_AUTO_REVIEWS, 1; "refresh_precedes_checkpoint_compatibility")]
+#[test_case("cancel_prewarm", EXPECTED_AUTO_REVIEWS, 1; "refresh_survives_cancelled_prewarm")]
 #[test_case("deadline", &[], 1; "catalog_wait_honors_review_deadline")]
 #[test_case("cancel_review", &[], 1; "catalog_wait_honors_interruption")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1704,18 +1711,29 @@ async fn guardian_refreshes_missing_default_reviewer_once(
     let mut preferred = initial_catalog.models[0].clone();
     preferred.slug = "codex-auto-review".to_string();
     preferred.comp_hash = Some("reviewer-checkpoint".to_owned());
-    refreshed_catalog.models.push(preferred);
-    if scenario == "already_available" {
-        initial_catalog = refreshed_catalog.clone();
+    let trusted_host = matches!(scenario, "host_catalog" | "host_fetch_error");
+    let managed_route = trusted_host || scenario == "custom_route";
+    if managed_route || scenario == "already_available" {
+        initial_catalog.models.push(preferred.clone());
     } else if scenario == "override" {
         initial_catalog.models[0].auto_review_model_override =
             Some("guardian-parent-b".to_string());
     }
+    if trusted_host {
+        let reviewer = preferred
+            .model_messages
+            .as_mut()
+            .and_then(|messages| messages.auto_review.as_mut())
+            .context("reviewer messages")?;
+        reviewer.policy_template =
+            Some(format!("live template: {TENANT_POLICY_CONFIG_PLACEHOLDER}").into());
+    }
+    refreshed_catalog.models.push(preferred);
     let initial_fetch = mount_models_once(&server, initial_catalog.clone()).await;
     // Install both responses before startup can prewarm Guardian. The one-shot
     // initial catalog wins first; subsequent fetches see the recovery response.
     let catalog_response = match scenario {
-        "fetch_error" => ResponseTemplate::new(400),
+        "fetch_error" | "host_fetch_error" => ResponseTemplate::new(http::StatusCode::BAD_REQUEST),
         "still_missing" => ResponseTemplate::new(200).set_body_json(&initial_catalog),
         "deadline" | "cancel_review" => ResponseTemplate::new(200)
             .set_body_json(&refreshed_catalog)
@@ -1744,10 +1762,25 @@ async fn guardian_refreshes_missing_default_reviewer_once(
     let release_response = release_response.drop_guard();
     let catalog_url = format!("{}/v1/models", server.uri());
     let configured_catalog = initial_catalog.clone();
+    let auth = || {
+        if managed_route {
+            CodexAuth::Headers(AuthHeaders::new(http::HeaderMap::new()))
+        } else {
+            CodexAuth::create_dummy_chatgpt_auth_for_testing()
+        }
+    };
     let mut builder = test_codex()
-        .with_auth(CodexAuth::create_dummy_chatgpt_auth_for_testing())
+        .with_auth(auth())
         .with_model("guardian-parent-a")
         .with_config(move |config| {
+            if managed_route {
+                config.model_provider_id = "custom".to_string();
+                config
+                    .model_provider
+                    .capabilities
+                    .get_or_insert_default()
+                    .trusted_guardian_catalog = trusted_host;
+            }
             config.permissions.approval_policy = Constrained::allow_any(AskForApproval::OnRequest);
             config.approvals_reviewer =
                 if matches!(scenario, "resumed" | "cancel_prewarm" | "cache_write_error") {
@@ -1764,6 +1797,23 @@ async fn guardian_refreshes_missing_default_reviewer_once(
                 config.model_provider.model_catalog_url = Some(catalog_url.into());
             }
         });
+    if managed_route {
+        builder = builder.with_cloud_config_bundle(
+            CloudConfigBundleFixture::loader_with_enterprise_requirement(
+                "guardian_policy_config = 'Workspace policy.'",
+            ),
+        );
+    }
+    if trusted_host {
+        // A different manager warmed only the disk cache for this session.
+        let seed = test_codex()
+            .with_auth(auth())
+            .with_model("guardian-parent-a")
+            .build_with_auto_env(&server)
+            .await?;
+        seed.codex.shutdown_and_wait().await?;
+        builder = builder.with_home(Arc::clone(&seed.home));
+    }
     if scenario == "resumed" {
         builder = builder.with_history_mode(codex_protocol::protocol::ThreadHistoryMode::Paginated);
     }
@@ -1905,7 +1955,18 @@ async fn guardian_refreshes_missing_default_reviewer_once(
     let review_models = requests
         .iter()
         .filter(|request| request.body_json()["client_metadata"]["x-openai-subagent"] == "guardian")
-        .map(|request| request.body_json()["model"].clone())
+        .map(|request| {
+            if managed_route {
+                let instructions = request.instructions_text();
+                assert!(instructions.contains("Workspace policy."));
+                assert!(!instructions.contains("captured template:"));
+                assert_eq!(
+                    instructions.starts_with("live template: Workspace policy."),
+                    scenario == "host_catalog"
+                );
+            }
+            request.body_json()["model"].clone()
+        })
         .collect::<Vec<_>>();
     assert_eq!(json!(review_models), json!(expected_review_models));
     if scenario == "deadline" {

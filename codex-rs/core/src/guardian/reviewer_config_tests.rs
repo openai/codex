@@ -17,7 +17,9 @@ use codex_login::CodexAuth;
 use codex_models_manager::cache::ModelsCacheEntry;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::model_info::model_info_from_slug;
+use codex_prompts::EXTRA_POLICY_PLACEHOLDER as EXTRA;
 use codex_prompts::ResolvedModelMessages;
+use codex_prompts::TENANT_POLICY_CONFIG_PLACEHOLDER as TENANT;
 use codex_protocol::openai_models::CatalogModel;
 use codex_protocol::openai_models::ModelOrigin;
 use codex_protocol::openai_models::ModelsResponse;
@@ -30,8 +32,6 @@ const PARENT: &str = "guardian-parent-a";
 const FIRST: &str = "reviewer-A";
 const SECOND: &str = "reviewer-B";
 const TEMPLATE: &str = "A template\n{{ tenant_policy_config }}\n{{ extra_policy }}";
-const ALTERNATE: &str = "B template\n{{ tenant_policy_config }}";
-const REPEATED: &str = "Policy: {{ tenant_policy_config }}\nAgain: {{ tenant_policy_config }}";
 const HOST: &str = "Host template\n{{ tenant_policy_config }}\n{{ extra_policy }}";
 const CACHED_THRESHOLD: u16 = 9_000;
 
@@ -61,19 +61,17 @@ async fn managed_reviewer_uses_live_template_and_independent_policy() -> anyhow:
         .models_manager = Arc::clone(&manager);
     let preferred = turn.provider.approval_review_preferred_model();
     let model_override = |slug: &str| (slug != preferred).then(|| slug.to_owned());
+    let alternate = format!("B template\n{TENANT}\n{EXTRA}");
+    let repeated = format!("Policy: {TENANT}\nAgain: {TENANT}\n{EXTRA}");
     let mut assigned_key = None;
     for (selected, live, template, expected) in [
         (FIRST, FIRST, Some(TEMPLATE), Some(TEMPLATE)),
-        (SECOND, SECOND, Some(ALTERNATE), Some(ALTERNATE)),
+        (SECOND, SECOND, Some(&alternate), Some(&alternate)),
         (preferred, preferred, Some(TEMPLATE), Some(TEMPLATE)),
         (FIRST, FIRST, None, None),
-        (
-            FIRST,
-            FIRST,
-            Some("Missing tenant {{ extra_policy }}"),
-            None,
-        ),
-        (FIRST, FIRST, Some(REPEATED), Some(REPEATED)),
+        (FIRST, FIRST, Some(TENANT), None),
+        (FIRST, FIRST, Some(EXTRA), None),
+        (FIRST, FIRST, Some(&repeated), Some(&repeated)),
         (FIRST, preferred, Some(TEMPLATE), None),
     ] {
         let mut parent = model_info_from_slug(PARENT);
@@ -199,8 +197,8 @@ async fn managed_reviewer_uses_live_template_and_independent_policy() -> anyhow:
                         .policy_template
                 })
                 .trim_end()
-                .replace("{{ tenant_policy_config }}", policy)
-                .replace("{{ extra_policy }}", "Workspace rules.");
+                .replace(TENANT, policy)
+                .replace(EXTRA, "Workspace rules.");
             assert!(prompt.starts_with(&rendered));
             if selected == SECOND {
                 assert!(prompt.contains(&guardian_output_contract_prompt(

@@ -1,6 +1,6 @@
 //! Resolves reviewer models and adds policy context and live network state to reviewer configuration.
 //! Both prewarming and reviews finish this setup before context preparation and reuse checks.
-//! Inherited routing refreshes a missing default reviewer once per parent session.
+//! Inherited routing can refresh a missing reviewer or cache-only host catalog once per session.
 //! Refresh work survives cancelled waiters and precedes checkpoint compatibility decisions.
 //! Both review paths use the host's Guardian catalog when the host selects a provider.
 
@@ -18,7 +18,9 @@ use codex_models_manager::ModelsManagerConfig;
 use codex_models_manager::manager::ModelsManager;
 use codex_models_manager::manager::RefreshStrategy;
 use codex_models_manager::model_info::with_config_overrides;
+use codex_prompts::EXTRA_POLICY_PLACEHOLDER;
 use codex_prompts::ResolvedModelMessages;
+use codex_prompts::TENANT_POLICY_CONFIG_PLACEHOLDER;
 use codex_protocol::models::BaseInstructionsProvenance;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ReasoningEffort;
@@ -72,7 +74,11 @@ pub fn build_guardian_review_session_config(
         None if let Some(template) = managed_reviewer
             .map(ResolvedModelMessages::from_model)
             .map(|messages| messages.auto_review().policy_template)
-            .filter(|template| template.contains("{{ tenant_policy_config }}")) =>
+            .filter(|template| {
+                template.contains(TENANT_POLICY_CONFIG_PLACEHOLDER)
+                    && (!guardian_config.has_guardian_extra_policy()
+                        || template.contains(EXTRA_POLICY_PLACEHOLDER))
+            }) =>
         {
             template
         }
@@ -140,6 +146,15 @@ pub fn build_guardian_review_session_config(
     Ok(guardian_config)
 }
 
+fn host_trusts_guardian_catalog(context: &super::GuardianReviewContext) -> bool {
+    context
+        .turn()
+        .provider
+        .info()
+        .capabilities
+        .is_some_and(|caps| caps.trusted_guardian_catalog)
+}
+
 /// Only a live first-party assignment can supply a managed reviewer's metadata.
 /// The header follows the assignment even when the host or bundled template wins.
 pub(super) fn managed_reviewer(
@@ -156,6 +171,8 @@ pub(super) fn managed_reviewer(
     let config = &turn.config;
     let parent = &context.model_info;
     let provider = turn.provider.info();
+    let built_in_route =
+        config.model_provider_id == OPENAI_PROVIDER_ID && provider.base_url.is_none();
     if config.guardian_model_provider.is_some()
         || !matches!(
             config
@@ -165,10 +182,9 @@ pub(super) fn managed_reviewer(
             Some(RequirementSource::EnterpriseManaged { .. })
         )
         || config.managed_guardian_policy()? != config.guardian_policy_config.as_deref()?
-        || config.model_provider_id != OPENAI_PROVIDER_ID
+        || !(built_in_route || host_trusts_guardian_catalog(context))
         || !provider.is_openai()
         || !provider_uses_first_party_auth_path(provider)
-        || provider.base_url.is_some()
         || provider.model_catalog_url.is_some()
         || config.model_catalog.is_some()
         || parent.origin != ModelOrigin::Provider
@@ -228,12 +244,22 @@ pub(crate) async fn resolve_review_model(
         .session_extension_data
         .get::<GuardianModelCatalogRefresh>()
         .is_some_and(|refresh| refresh.0.peek().is_some());
+    // A host can prewarm a different manager sharing only our cache. A cached
+    // reviewer alone cannot authorize a managed template for this session.
+    let needs_live_catalog = host_trusts_guardian_catalog(context)
+        && turn.config.managed_guardian_policy().is_some()
+        && session
+            .services
+            .models_manager
+            .refreshed_model_catalog()
+            .is_none();
     let resolved = resolve_review_model_from_catalog(session, context).await;
     let (review_model, _) = &resolved;
-    if !refresh_completed
-        && review_model.default_review_model_id == "codex-auto-review"
+    let missing_default = review_model.default_review_model_id == "codex-auto-review"
         && !review_model.model_overridden
-        && !review_model.catalog_contains_auto_review
+        && !review_model.catalog_contains_auto_review;
+    if !refresh_completed
+        && (missing_default || needs_live_catalog)
         && turn.config.model_catalog.is_none()
         && turn.provider.info().model_catalog_url.is_none()
         && !super::is_basic_session_source(&turn.session_source)

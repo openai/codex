@@ -12,11 +12,13 @@ use codex_protocol::openai_models::ModelOrigin;
 
 impl super::Config {
     pub(crate) fn requires_trusted_guardian_template(&self) -> bool {
-        self.managed_guardian_policy().is_some()
-            || self
-                .guardian_extra_policy
-                .as_deref()
-                .is_some_and(|policy| !policy.trim().is_empty())
+        self.managed_guardian_policy().is_some() || self.has_guardian_extra_policy()
+    }
+
+    pub(crate) fn has_guardian_extra_policy(&self) -> bool {
+        self.guardian_extra_policy
+            .as_deref()
+            .is_some_and(|policy| !policy.trim().is_empty())
     }
 
     /// Only an organization-pinned local catalog may tune a managed review.

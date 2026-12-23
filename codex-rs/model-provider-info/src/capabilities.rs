@@ -23,6 +23,10 @@ pub struct ModelProviderCapabilities {
     #[serde(skip)]
     #[schemars(skip)]
     pub tool_search_fallback: bool,
+    /// The host vouches for this provider's route to the first-party Guardian catalog.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub trusted_guardian_catalog: bool,
 }
 
 /// Remote context-compaction protocols supported by a model provider.
