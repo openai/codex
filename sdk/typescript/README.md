@@ -33,6 +33,61 @@ Call `run()` repeatedly on the same `Thread` instance to continue that conversat
 const nextTurn = await thread.run("Implement the fix");
 ```
 
+### Calling TypeScript functions (experimental)
+
+Pass `tools` on the first call to `run()` or `runStreamed()` to register your application's functions.
+The result still includes the assistant's final response, completed items and token usage when you
+use `run()`.
+
+```typescript
+import { Codex, type FunctionTool } from "@openai/codex-sdk";
+
+const quantity: FunctionTool = {
+  name: "quantity",
+  description: "Return the available quantity of an item as a decimal string.",
+  inputSchema: {
+    type: "object",
+    properties: { item: { type: "string" } },
+    required: ["item"],
+    additionalProperties: false,
+  },
+  execute(args) {
+    if (!args || typeof args !== "object" || !("item" in args) || args.item !== "bolts") {
+      throw new Error("Unknown item");
+    }
+    return "21";
+  },
+};
+
+const codex = new Codex({ config: { features: { code_mode: true } } });
+const thread = codex.startThread();
+const turn = await thread.run("Look up the quantity of bolts and double it.", {
+  tools: [quantity],
+  signal: AbortSignal.timeout(60_000),
+});
+console.log(turn.finalResponse);
+
+const resumed = codex.resumeThread(thread.id!);
+const { events } = await resumed.runStreamed("Check the quantity again.", { tools: [quantity] });
+for await (const event of events) {
+  if (event.type === "item.completed") console.log(event.item);
+}
+```
+
+Depending on the model's tool settings, Codex can call `quantity` directly or run
+`text(2 * Number(await tools.quantity({ item: "bolts" })))` in Code Mode. The script receives the
+string before it continues. A callback can also return a promise for a string.
+
+App Server saves the tool names, descriptions and schemas with the thread. Start a new thread to
+change them. On each later turn, including after `resumeThread()`, pass the definitions and callbacks
+you want to enable again. App Server restores the original definitions by name. It can still show an
+omitted tool to the model, but a call to that tool fails without running a previous callback.
+
+Callbacks run in your Node process with your application's permissions. Validate arguments and
+authorize side effects. Several calls can run concurrently. Use the second argument,
+`{ callId, signal }`, to identify a call and cancel pending work. If a callback throws, the model
+receives a generic tool failure and can continue the turn.
+
 ### Streaming responses
 
 `run()` buffers events until the turn finishes. To react to intermediate progress—tool calls, streaming responses, and file change notifications—use `runStreamed()` instead, which returns an async generator of structured events.

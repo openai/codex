@@ -14,6 +14,7 @@ import { appServerOptions, resumeOverrides } from "./appServerOptions";
 import { resolveThreadId } from "./appServerResume";
 import { abortError, type CodexCli } from "./cli";
 import type { ThreadEvent } from "./events";
+import type { TurnTools } from "./functionTools";
 import type { Input } from "./thread";
 import type { ThreadOptions } from "./threadOptions";
 import type { TurnOptions } from "./turnOptions";
@@ -79,6 +80,7 @@ export async function* runAppServerTurn(
   thread: ThreadOptions,
   input: Input,
   turn: TurnOptions,
+  tools: TurnTools,
 ): AsyncGenerator<ThreadEvent> {
   const { signal } = turn;
   if (signal?.aborted) throw abortError(signal);
@@ -113,8 +115,10 @@ export async function* runAppServerTurn(
     if (!events.push(event)) lines.pause();
   }
   const startupWarnings: ThreadEvent[] = [];
-  const beforeTurnReply: ServerNotification[] = [];
   const adapter = new AppServerEvents();
+  const callbacks = new Map<string, AbortController>();
+  type ToolCall = Extract<ServerRequest, { method: "item/tool/call" }>;
+  const beforeTurnReply: (ServerNotification | ToolCall)[] = [];
   let threadId: string | null = null;
   let turnId: string | undefined;
   let goals: AppServerGoals | undefined;
@@ -151,6 +155,11 @@ export async function* runAppServerTurn(
     finish(signal?.aborted ? abortError(signal) : undefined, true);
   }
 
+  function cancelCallbacks() {
+    for (const callback of callbacks.values()) callback.abort();
+    callbacks.clear();
+  }
+
   function finish(error?: Error, interrupt = false) {
     if (finished) return;
     signal?.removeEventListener("abort", cancel);
@@ -163,6 +172,7 @@ export async function* runAppServerTurn(
       });
     }
     finished = true;
+    cancelCallbacks();
     goals?.close();
     pending?.reject(error ?? new Error("App Server closed"));
     // Destroying a Readable drops unread items. Only the caller can discard
@@ -226,7 +236,11 @@ export async function* runAppServerTurn(
       send({
         id: "thread/start",
         method: "thread/start",
-        params: { ...startParams, experimentalRawEvents: true },
+        params: {
+          ...startParams,
+          experimentalRawEvents: true,
+          dynamicTools: tools.definitions.length ? tools.definitions : undefined,
+        },
       });
     }
   }
@@ -254,6 +268,29 @@ export async function* runAppServerTurn(
     child.stdin.write(line);
   }
 
+  function dispatchTool({ id, params }: ToolCall) {
+    if (!started || goals?.waiting || params.threadId !== threadId || params.turnId !== turnId) {
+      send({ id, error: { code: -32602, message: "Tool request outside the active turn" } });
+      return;
+    }
+    // Code Mode can be waiting for multiple calls. Reply to each by RPC ID,
+    // even when the callbacks finish in a different order.
+    if (callbacks.has(params.callId)) {
+      send({ id, error: { code: -32602, message: "Duplicate tool call ID" } });
+      return;
+    }
+    const callback = new AbortController();
+    callbacks.set(params.callId, callback);
+    // Finish replaying early notifications before entering host code. A later
+    // notification in that same batch may already have cancelled this call.
+    void Promise.resolve()
+      .then(() => tools.call(params, callback.signal))
+      .then((result) => {
+        if (!callback.signal.aborted) send({ id, result });
+      })
+      .catch(fail);
+  }
+
   function handle(message: Message) {
     if ("error" in message) throw new Error(`${message.id}: ${message.error.message}`);
     if ("result" in message) {
@@ -264,20 +301,26 @@ export async function* runAppServerTurn(
         !started &&
         message.id === (threadId !== null ? "thread/resume" : "thread/start")
       ) {
+        if (message.id === "thread/start") tools.registered = tools.definitions;
         startTurn(message.result as ThreadResponse);
       } else if (message.id === "turn/start" && !turnId) {
         turnId = (message.result as { turn: { id: string } }).turn.id;
         if (!turnId) throw new Error("Missing App Server turn ID");
-        for (const notification of beforeTurnReply) {
+        for (const early of beforeTurnReply) {
           if (finished) break;
-          handle(notification);
+          handle(early);
         }
         beforeTurnReply.length = 0;
       }
       return;
     }
     if ("id" in message) {
-      if (message.method === "mcpServer/elicitation/request") {
+      if (message.method === "item/tool/call") {
+        // A tool request cannot establish the identity of the current turn.
+        if (started && !turnId && message.params.threadId === threadId)
+          beforeTurnReply.push(message);
+        else dispatchTool(message);
+      } else if (message.method === "mcpServer/elicitation/request") {
         // Preserve exec's distinction between unavailable approval and a user's cancellation.
         const { mode, _meta } = message.params;
         const toolApproval =
@@ -328,12 +371,19 @@ export async function* runAppServerTurn(
     }
     if (!goals?.accept(message, turnId)) return;
     if (message.method === "turn/started") turnId = message.params.turn.id;
+    if (message.method === "item/completed" && message.params.item.type === "dynamicToolCall") {
+      // Code Mode can terminate a single cell while other calls are still running.
+      const callId = message.params.item.id;
+      callbacks.get(callId)?.abort();
+      callbacks.delete(callId);
+    }
     for (const event of adapter.handle(message)) {
       enqueue(event);
       // Like exec's nonzero exit, reject only after the reader receives turn.failed.
       if (event.type === "turn.failed") return finish(new Error(event.error.message));
     }
     if (message.method === "turn/completed") {
+      cancelCallbacks();
       if (message.params.turn.status === "interrupted") throw new Error("Turn interrupted");
       // Keep reading the next turn ID while the goal continuation timer is running.
       if (goals?.waiting) lines.resume();

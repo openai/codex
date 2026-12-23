@@ -475,3 +475,232 @@ it("collects automatic goal continuations under the original prompt", async () =
     items: [{ text: "t1" }, { text: "t2" }],
   });
 });
+
+it("routes concurrent tool replies by request ID and ignores late calls", async () => {
+  const { thread, requests, receive, child, delayTurnReply } = fakeServer();
+  delayTurnReply();
+  let finishFirst: (value: string) => void;
+  const first = new Promise<string>((resolve) => {
+    finishFirst = resolve;
+  });
+  const execute = jest.fn((args: unknown) => (args === "first" ? first : "second"));
+  const { events } = await thread.runStreamed("Hello", {
+    tools: [
+      { name: "lookup", description: "Look up a value", inputSchema: { type: "object" }, execute },
+    ],
+  });
+  await events.next();
+  const call = (id: number, value: string) => ({
+    id,
+    method: "item/tool/call",
+    params: {
+      threadId: "thread",
+      turnId: "t1",
+      tool: "lookup",
+      callId: "call_" + id,
+      arguments: value,
+    },
+  });
+  const stale = call(0, "stale");
+  stale.params.turnId = "previous";
+  receive(stale);
+  receive(call(1, "first"));
+  expect(execute).not.toHaveBeenCalled();
+  receive({ id: "turn/start", result: { turn } });
+  expect(requests.at(-1)).toMatchObject({ id: 0, error: { code: -32602 } });
+  receive(call(2, "second"));
+  await new Promise(setImmediate);
+  finishFirst!("first");
+  await new Promise(setImmediate);
+  expect(requests.slice(-2)).toMatchObject([
+    { id: 2, result: { success: true, contentItems: [{ text: "second" }] } },
+    { id: 1, result: { success: true, contentItems: [{ text: "first" }] } },
+  ]);
+  child.stdout.write(JSON.stringify(completed) + "\n" + JSON.stringify(call(3, "late")) + "\n");
+  expect((await events.next()).value.type).toBe("turn.completed");
+  await events.next();
+  expect(execute).toHaveBeenCalledTimes(2);
+});
+
+it("never invokes a tool cancelled before the turn/start reply", async () => {
+  const { thread, receive, delayTurnReply } = fakeServer();
+  delayTurnReply();
+  const execute = jest.fn(() => "ok");
+  const { events } = await thread.runStreamed("Hello", {
+    tools: [
+      { name: "lookup", description: "Look up a value", inputSchema: { type: "object" }, execute },
+    ],
+  });
+  await events.next();
+  const params = { threadId: "thread", turnId: turn.id };
+  for (const id of ["stopped", "active"]) {
+    receive({
+      method: "item/tool/call",
+      id,
+      params: { ...params, tool: "lookup", callId: id, arguments: id },
+    });
+  }
+  const item = { type: "dynamicToolCall", id: "stopped", tool: "lookup", status: "failed" };
+  receive({ method: "item/completed", params: { ...params, item } });
+  receive({ id: "turn/start", result: { turn } });
+  await new Promise(setImmediate);
+  await events.return(undefined);
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(execute).toHaveBeenCalledWith("active", expect.anything());
+});
+
+it("aborts only the host call that ended while the turn is still running", async () => {
+  const { thread, requests, receive } = fakeServer();
+  const calls = new Map<string, { signal: AbortSignal; finish: (value: string) => void }>();
+  const { events } = await thread.runStreamed("Hello", {
+    tools: [
+      {
+        name: "lookup",
+        description: "Look up a value",
+        inputSchema: { type: "object" },
+        execute(_, { callId, signal }) {
+          return new Promise<string>((finish) => calls.set(callId, { signal, finish }));
+        },
+      },
+    ],
+  });
+  await events.next();
+  for (const [id, callId] of ["stopped", "active"].entries()) {
+    receive({
+      id,
+      method: "item/tool/call",
+      params: { threadId: "thread", turnId: turn.id, callId, tool: "lookup", arguments: {} },
+    });
+  }
+  await new Promise(setImmediate);
+  const item = { type: "dynamicToolCall", id: "stopped", tool: "lookup", status: "failed" };
+  receive({
+    method: "item/completed",
+    params: { threadId: "thread", turnId: turn.id, item },
+  });
+  const stopped = calls.get("stopped")!;
+  const active = calls.get("active")!;
+  expect(stopped.signal.aborted).toBe(true);
+  expect(active.signal.aborted).toBe(false);
+  stopped.finish("late");
+  active.finish("ok");
+  await new Promise(setImmediate);
+  expect(requests.filter((r) => !r.method)).toMatchObject([
+    { id: 1, result: { success: true, contentItems: [{ text: "ok" }] } },
+  ]);
+  receive(completed);
+  for await (const event of events) expect(event.type).toMatch(/^(item|turn)\.completed$/);
+});
+
+it("cancels outstanding tool calls at each goal turn boundary", async () => {
+  const { thread, requests, receive } = fakeServer();
+  const signals: AbortSignal[] = [];
+  const { events } = await thread.runStreamed("Hello", {
+    tools: [
+      {
+        name: "lookup",
+        description: "Look up a value",
+        inputSchema: { type: "object" },
+        execute(_, { signal }) {
+          signals.push(signal);
+          return signals.length === 1
+            ? new Promise<string>((resolve) =>
+                signal.addEventListener("abort", () => resolve("late")),
+              )
+            : "current";
+        },
+      },
+    ],
+  });
+  await events.next();
+  for (const id of ["t1", "t2"]) {
+    const turn = { id, rootTurnId: "t1", status: "inProgress", items: [] };
+    receive({ method: "turn/started", params: { threadId: "thread", turn } });
+    receive({
+      id,
+      method: "item/tool/call",
+      params: { threadId: "thread", turnId: id, callId: id, tool: "lookup", arguments: {} },
+    });
+    receive({
+      method: "thread/goal/updated",
+      params: {
+        threadId: "thread",
+        turnId: id,
+        goal: { status: id === "t1" ? "active" : "complete" },
+      },
+    });
+    await new Promise(setImmediate);
+    receive({
+      method: "turn/completed",
+      params: { threadId: "thread", turn: { ...turn, status: "completed" } },
+    });
+  }
+  for await (const event of events) expect(event.type).toMatch(/^turn\./);
+  expect(signals).toHaveLength(2);
+  expect(signals[0]).not.toBe(signals[1]);
+  expect(signals.every((s) => s.aborted)).toBe(true);
+  expect(requests.filter((r) => !r.method)).toMatchObject([
+    { id: "t2", result: { contentItems: [{ text: "current" }] } },
+  ]);
+});
+
+class Lookup {
+  name = "lookup";
+  inputSchema = { type: "object" };
+
+  constructor(readonly description: string) {}
+
+  execute() {
+    return this.description;
+  }
+}
+
+it("calls execute with the registered tool as its receiver", async () => {
+  const { thread, requests, receive } = fakeServer();
+  const { events } = await thread.runStreamed("Hello", { tools: [new Lookup("original")] });
+  await events.next();
+  receive({
+    id: 1,
+    method: "item/tool/call",
+    params: { threadId: "thread", turnId: "t1", callId: "call", tool: "lookup", arguments: {} },
+  });
+  await new Promise(setImmediate);
+  await events.return(undefined);
+  expect(requests).toContainEqual({
+    id: 1,
+    result: { success: true, contentItems: [{ type: "inputText", text: "original" }] },
+  });
+});
+
+it("keeps the matching tools when overlapping starts reply out of order", async () => {
+  const { thread, start, requests } = fakeServer();
+  const slow = fakeServer();
+  const fast = fakeServer();
+  start
+    .mockImplementationOnce(slow.start.getMockImplementation()!)
+    .mockImplementationOnce(fast.start.getMockImplementation()!);
+  // Let the first server initialize, then hold back its thread/start reply.
+  slow.child.stdin.once("data", () => slow.child.stdin.pause());
+  const first = thread.run("First", { tools: [new Lookup("slow")] });
+  const second = thread.run("Second", { tools: [new Lookup("fast")] });
+  await new Promise(setImmediate);
+  fast.receive(completed);
+  await second;
+  expect(thread.id).toBe("thread");
+
+  const slowId = "01000000-0000-7000-8000-000000000001";
+  slow.receive({ id: "thread/start", result: { thread: { id: slowId } } });
+  slow.receive({ id: "turn/start", result: { turn } });
+  slow.receive({ method: "turn/completed", params: { threadId: slowId, turn } });
+  await first;
+  expect(thread.id).toBe(slowId);
+
+  const stale = await thread.runStreamed("Wrong tool", { tools: [new Lookup("fast")] });
+  await expect(stale.events.next()).rejects.toThrow("Start a new thread");
+  const { events } = await thread.runStreamed("Continue", { tools: [new Lookup("slow")] });
+  await events.next();
+  await events.return(undefined);
+  expect(requests.find((r) => r.method === "thread/resume")?.params).toMatchObject({
+    threadId: slowId,
+  });
+});

@@ -1,6 +1,7 @@
 import { runAppServerTurn } from "./appServer";
 import { ThreadEvent, Usage } from "./events";
 import type { CodexCli } from "./cli";
+import { TurnTools } from "./functionTools";
 import { ThreadItem } from "./items";
 import { ThreadOptions } from "./threadOptions";
 import { TurnOptions } from "./turnOptions";
@@ -40,6 +41,7 @@ export type Input = string | UserInput[];
 export class Thread {
   private readonly _cli: CodexCli;
   private _id: string | null;
+  private _registeredTools?: TurnTools["registered"];
   private _threadOptions: ThreadOptions;
 
   /** Returns the ID of the thread. Populated after the first turn starts. */
@@ -63,9 +65,24 @@ export class Thread {
     input: Input,
     turnOptions: TurnOptions = {},
   ): AsyncGenerator<ThreadEvent> {
-    const events = runAppServerTurn(this._cli, this._id, this._threadOptions, input, turnOptions);
+    // Another run can start a different thread while this one waits for a reply.
+    const resumeId = this._id;
+    const tools = new TurnTools(turnOptions.tools, this._registeredTools);
+    const events = runAppServerTurn(
+      this._cli,
+      resumeId,
+      this._threadOptions,
+      input,
+      turnOptions,
+      tools,
+    );
     for await (const event of events) {
-      if (event.type === "thread.started") this._id = event.thread_id;
+      if (event.type === "thread.started") {
+        // A resume response does not include the saved schemas. Only a new
+        // thread can validate future calls against its complete catalog.
+        this._registeredTools = tools.registered;
+        this._id = event.thread_id;
+      }
       yield event;
     }
   }
