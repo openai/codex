@@ -211,16 +211,43 @@ async fn exercise_cloud_navigation(navigation: CloudNavigation) -> Result<()> {
     app.chat_widget.handle_key_event(KeyCode::Esc.into());
     assert!(!app.chat_widget.cloud_submission_pending());
     assert_eq!(app.chat_widget.composer_draft_snapshot().cursor, 2);
-    let items = Arc::new(row.turns[0].items.clone());
+    // Cached previews contain items without turn metadata. A final answer
+    // closes the preceding progress, but the next task is still running.
+    app.local_settings.tui.collapse_turn_details = true;
+    let items = Arc::new(serde_json::from_value(json!([
+        {"type": "agentMessage", "id": "done", "phase": "commentary", "text": "Earlier progress"},
+        reply,
+        test_user_message("next", "Another task"),
+        {"type": "agentMessage", "id": "active", "phase": "commentary", "text": "Live progress"}
+    ]))?);
     let preview =
         crate::reactive::Resource::load(Some(items), tui.frame_requester(), std::future::pending());
     app.agents_overview.cloud_rows.preview(key).unwrap().preview = Some(preview);
     app.refresh_owned_transcript(tui)?;
     let frame = crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
+    assert!(!frame.contains("Earlier progress"), "{frame}");
     let mut lines = frame.lines().map(str::trim);
     insta::allow_duplicates! {
         insta::assert_snapshot!(lines.find(|l| l.contains(answers[0])).unwrap(), @"• saved response");
+        insta::assert_snapshot!(lines.find(|l| l.contains("progress")).unwrap(), @"• Live progress");
         insta::assert_snapshot!(lines.find(|l| l.contains(&draft.text)).unwrap(), @"› abc");
+    }
+
+    for (collapse, detailed, raw) in [
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+        (true, false, false),
+    ] {
+        app.local_settings.tui.collapse_turn_details = collapse;
+        app.chat_widget.set_raw_output_mode(raw);
+        let mode = app.chat_widget.history_render_mode();
+        app.transcript_view.set_presentation(detailed, mode);
+        app.refresh_owned_transcript(tui)?;
+        let frame =
+            crate::app::owned_transcript::tests::buffer_text(tui.terminal.previous_buffer());
+        let expanded = !collapse || detailed || raw;
+        assert_eq!(frame.contains("Earlier progress"), expanded, "{frame}");
     }
 
     let config = toml::from_str("[editor]\nmove_line_start = 'pagedown'")?;
@@ -535,5 +562,148 @@ async fn exercise_cloud_navigation(navigation: CloudNavigation) -> Result<()> {
     let no = codex_app_server_client::CloudRequestHandle::preview_login_is_current;
     app.focus_cloud(tui, hosts, &previous, no).await.unwrap();
     assert_eq!(app.thread_views.current_key(), Some(key));
+    Ok(())
+}
+
+#[tokio::test]
+async fn opening_a_preloaded_cloud_thread_fills_the_collapsed_viewport() -> Result<()> {
+    use crate::app::owned_transcript::tests::buffer_text;
+    use crate::app::owned_transcript::tests::mouse;
+    use codex_app_server_protocol::SortDirection::Asc;
+    use codex_app_server_protocol::ThreadItemsListCursor::Opaque;
+    use crossterm::event::MouseButton;
+    use crossterm::event::MouseEventKind;
+
+    // The same typed message can be either the first prompt or a steer after voice.
+    let voice = "<realtime_delegation><input>hi</input></realtime_delegation>";
+    for (oldest, text) in [("prompt", "Check CI"), ("voice", voice)] {
+        let (mut app, mut events, _ops) = make_test_app_with_channels().await;
+        let id = ThreadId::new();
+        let mut thread = overview_thread(id, /*parent_thread_id*/ None, "Cloud", Idle);
+        thread.history_mode = codex_app_server_protocol::ThreadHistoryMode::Paginated;
+        let (mut server, mut commands, _events) =
+            overview_session_stub(BackendId::new(), crate::ThreadParamsMode::Cloud);
+        app.bind_test_backend(server.backend_id());
+        app.app_server_target = AppServerTarget::Cloud;
+        app.local_settings.transcript_mode = crate::transcript_mode::TranscriptMode::Owned;
+        app.local_settings.tui.collapse_turn_details = true;
+        let tui = &mut crate::tui::test_support::make_test_tui()?;
+        tui.set_owned_screen(/*owned*/ true)?;
+        let (scroll, mut scrolled) = tokio::sync::oneshot::channel();
+        let service = tokio::spawn(async move {
+            let mut recent = test_turn("recent", TurnStatus::Completed, vec![]);
+            recent.items_view = codex_app_server_protocol::TurnItemsView::NotLoaded;
+            recent.duration_ms = Some(30_000);
+            let mut initial = Some(recent);
+            let (_, height) = crossterm::terminal::size().unwrap_or(/*default*/ (80, 24));
+            while let Some(command) = commands.recv().await {
+                let CloudOperation::Request(request) = command.operation else {
+                    panic!("expected a history request");
+                };
+                let response = match *request {
+                    ClientRequest::ThreadTurnsList { params, .. } if params.cursor.is_some() => {
+                        // An automatic fill must finish without fetching more metadata.
+                        assert_eq!(params.cursor.as_deref(), Some("metadata"));
+                        assert_eq!(scrolled.try_recv(), Ok(()));
+                        json!({"data": [{"id": "missing", "status": "completed", "items": []}]})
+                    }
+                    ClientRequest::ThreadTurnsList { .. } => {
+                        json!({"data": [initial.take().unwrap()], "nextCursor": "metadata"})
+                    }
+                    ClientRequest::ThreadItemsList { params, .. } if params.turn_id.is_some() => {
+                        assert_eq!(params.turn_id.as_deref(), Some("recent"));
+                        assert_eq!(params.sort_direction, Some(Asc));
+                        assert_eq!((params.cursor, params.limit), (None, Some(1)));
+                        json!({"data": [{"turnId": "recent", "item": test_user_message(oldest, text)}]})
+                    }
+                    ClientRequest::ThreadItemsList { params, .. } => match params.cursor {
+                        // The progress alone fills the preload's uncollapsed row budget.
+                        None => json!({"data": [
+                            {"turnId": "recent", "item": test_agent_message("answer", "All tests passed.")},
+                            {"turnId": "recent", "item": {"type": "agentMessage", "id": "step",
+                                "phase": "commentary", "text": "Checking the build.\n\n".repeat(3 * usize::from(height) + 1)}}
+                        ], "nextCursor": "prompt"}),
+                        Some(Opaque(cursor)) if cursor == "prompt" => json!({"data": [
+                            {"turnId": "recent", "item": {"type": "agentMessage", "id": "earlier",
+                                "phase": "commentary", "text": "Checking the build."}},
+                            {"turnId": "recent", "item": test_user_message("prompt", "Check CI")},
+                            {"turnId": "missing", "item": test_user_message("handoff", voice)}
+                        ], "nextCursor": "more"}),
+                        other => panic!("unexpected item cursor {other:?}"),
+                    },
+                    ClientRequest::PluginInstalled { .. } => json!({"marketplaces":[]}),
+                    ClientRequest::ThreadList { .. }
+                    | ClientRequest::ThreadBackgroundTerminalsList { .. } => json!({"data":[]}),
+                    other => panic!("unexpected request: {other:?}"),
+                };
+                let _ = command.response.send(Ok(Ok(response)));
+            }
+        });
+        server
+            .hydrate_initial_thread_history(
+                &mut thread,
+                /*turn_cursor*/ None,
+                /*item_cursor*/ None,
+                Some(&app.config),
+                Some(&app.local_settings),
+                crate::app_server_session::HistoryHydrationScope::VisibleCloud,
+            )
+            .await?;
+        let session = test_thread_session(id, app.config.cwd.to_path_buf());
+        app.enqueue_primary_thread_session(session, thread.turns)
+            .await?;
+        drain_app_events(&mut app, tui, &mut server, &mut events).await?;
+        for page in 0..2 {
+            app.handle_tui_event(tui, &mut server, TuiEvent::Draw)
+                .await?;
+            let first = buffer_text(tui.terminal.previous_buffer());
+            assert!(!first.contains("Checking the build."), "{first}");
+            // Selecting the answer while the page is in flight is not a scroll.
+            let answer = |l: &str| l.contains("All tests passed.");
+            let row = first.lines().position(answer).unwrap();
+            let click = |kind| mouse(kind, /*column*/ 4, row as u16);
+            let select = oldest == "prompt" && page == 0;
+            if select {
+                let press = click(MouseEventKind::Down(MouseButton::Left));
+                app.handle_tui_event(tui, &mut server, press).await?;
+                assert!(app.transcript_view.has_pending_latest_selection());
+            }
+            let cursor = server.pending_older_history_cursor(id).unwrap().to_owned();
+            while server.pending_older_history_cursor(id) == Some(cursor.as_str()) {
+                let event = events.recv().await.unwrap();
+                crate::boxed_future!(app.handle_event(tui, &mut server, event)).await?;
+            }
+            assert_eq!(server.pending_older_history_cursor(id), None);
+            if select {
+                app.handle_tui_event(tui, &mut server, TuiEvent::Draw)
+                    .await?;
+                assert_eq!(server.pending_older_history_cursor(id), None);
+                let release = click(MouseEventKind::Up(MouseButton::Left));
+                app.handle_tui_event(tui, &mut server, release).await?;
+            }
+        }
+        app.handle_tui_event(tui, &mut server, TuiEvent::Draw)
+            .await?;
+        let filled = buffer_text(tui.terminal.previous_buffer());
+        for text in ["Check CI", "▸ Worked for 30s"] {
+            assert_eq!(filled.contains(text), oldest == "prompt", "{filled}");
+        }
+        assert!(!filled.contains("Checking the build."));
+        assert!(app.transcript_view.is_following());
+        assert_eq!(server.pending_older_history_cursor(id), None);
+        scroll.send(()).unwrap();
+        let page_up = TuiEvent::Key(KeyCode::PageUp.into());
+        app.handle_tui_event(tui, &mut server, page_up).await?;
+        drain_app_events(&mut app, tui, &mut server, &mut events).await?;
+        assert_eq!(server.older_item_cursor(id), Some("more"));
+        {
+            let store = app.ensure_thread_channel(id).store.lock().await;
+            assert_eq!(store.turns[0].items[0].id(), "handoff");
+            assert_eq!(store.turns[1].items[0].id(), "prompt");
+        }
+        tui.set_owned_screen(/*owned*/ false)?;
+        drop((app, server));
+        service.await?;
+    }
     Ok(())
 }

@@ -35,6 +35,8 @@ pub(crate) const INITIAL_HISTORY_TURN_LIMIT: u32 = 5;
 const HISTORY_TURN_PAGE_LIMIT: u32 = 100;
 pub(crate) const HISTORY_ITEM_PAGE_LIMIT: u32 = 100;
 pub(crate) const HISTORY_ITEM_SCAN_LIMIT: usize = 4 * HISTORY_ITEM_PAGE_LIMIT as usize;
+const VIEWPORT_PAGE_LIMIT: usize =
+    HISTORY_ITEM_SCAN_LIMIT.div_ceil(HISTORY_ITEM_PAGE_LIMIT as usize);
 
 #[derive(Debug, thiserror::Error)]
 #[error("some messages may be missing. Try /export again.")]
@@ -217,7 +219,11 @@ pub(crate) struct ThreadHistoryPagination {
     next_turn_cursor: Option<String>,
     next_item_cursor: Option<String>,
     preloaded: bool,
-    /// Items beyond a preload's turn metadata window, for explicit paging only.
+    /// Bound automatic reads even when every item on the next page is filtered out.
+    viewport_pages: usize,
+    /// A viewport request may be deferred, but never waits for more metadata on the UI thread.
+    viewport_only: bool,
+    /// A suffix awaiting its turn metadata or the start of a possible voice handoff.
     held_items: Option<ThreadItemsListResponse>,
     seen_turn_cursors: HashSet<String>,
     seen_item_cursors: HashSet<String>,
@@ -225,6 +231,20 @@ pub(crate) struct ThreadHistoryPagination {
     /// Completed response for the current cursor awaiting projection in its conversation.
     deferred_page: Option<Result<ThreadItemsListResponse, String>>,
     incomplete: bool,
+}
+
+fn leading_prompt(page: &ThreadItemsListResponse) -> Option<&str> {
+    let id = &page.data.first()?.turn_id;
+    let mut turn = page.data.iter().filter(|e| e.turn_id == *id);
+    turn.any(|e| matches!(e.item.payload, ThreadItemPayload::UserMessage { .. }))
+        .then_some(id)
+}
+
+// A typed steer can follow a voice handoff. Read to the next turn
+// before spending a request to verify the first item.
+fn prompt_to_check(page: &ThreadItemsListResponse) -> Option<&str> {
+    let id = leading_prompt(page)?;
+    (page.next_cursor.is_none() || page.data.last()?.turn_id != id).then_some(id)
 }
 
 #[derive(Default)]
@@ -314,6 +334,7 @@ impl AppServerSession {
             );
         } else if let Some(page) = self.history_pagination.get_mut(&thread_id) {
             page.loading_older = false;
+            page.viewport_only = false;
             page.deferred_page = None;
         }
         Ok(())
@@ -351,6 +372,7 @@ impl AppServerSession {
     ) {
         if let Some(mut page) = page {
             page.loading_older = false;
+            page.viewport_only &= page.deferred_page.is_some();
             self.history_pagination.insert(thread_id, page);
         } else {
             self.history_pagination.remove(&thread_id);
@@ -415,6 +437,23 @@ impl AppServerSession {
         exhausted
     }
 
+    pub(crate) fn begin_viewport_fill(&mut self, id: ThreadId) -> Option<(String, Option<String>)> {
+        let page = self.history_pagination.get(&id)?;
+        let held = page.held_items.as_ref();
+        if page.viewport_pages >= VIEWPORT_PAGE_LIMIT
+            || page.deferred_page.is_some()
+            || held.is_some_and(|held| page.viewport_pages == 0 || held.data.is_empty())
+        {
+            return None;
+        }
+        let cursor = self.begin_older_history_page(id)?;
+        let page = self.history_pagination.get_mut(&id)?;
+        page.viewport_pages += 1;
+        page.viewport_only = true;
+        let turn = page.held_items.as_ref().and_then(prompt_to_check);
+        Some((cursor, turn.map(str::to_owned)))
+    }
+
     pub(crate) fn begin_older_history_page(&mut self, thread_id: ThreadId) -> Option<String> {
         let page = self.history_pagination.get_mut(&thread_id)?;
         if page.loading_older {
@@ -429,6 +468,7 @@ impl AppServerSession {
     pub(crate) fn stage_preloaded_items(&mut self, id: ThreadId) {
         if let Some(page) = self.history_pagination.get_mut(&id)
             && !page.loading_older
+            && page.deferred_page.is_none()
             && let Some(held) = &page.held_items
         {
             // A canceled projection cannot complete a later attempt.
@@ -474,6 +514,7 @@ impl AppServerSession {
             && page.next_item_cursor.as_deref() == Some(cursor)
         {
             page.loading_older = false;
+            page.viewport_only = false;
         }
     }
 
@@ -490,7 +531,9 @@ impl AppServerSession {
         let Some(mut state) = self.history_pagination.get(&thread_id).cloned() else {
             return Ok(Vec::new());
         };
-        if let Some(held) = state.held_items.take() {
+        if !state.viewport_only
+            && let Some(held) = state.held_items.take()
+        {
             if held.data.is_empty()
                 && let Some(cursor) = state.next_turn_cursor.take()
             {
@@ -499,10 +542,13 @@ impl AppServerSession {
             }
             state.next_item_cursor = None;
         }
+        // Never wait for more turn metadata on an automatic draw.
+        let max_pages = if state.viewport_only { 0 } else { usize::MAX };
         let items = self
-            .merge_thread_item_page(thread_id, page, &mut state, turns, usize::MAX)
+            .merge_thread_item_page(thread_id, page, &mut state, turns, max_pages)
             .await?;
         mark_loaded_notices(turns, &mut state);
+        state.viewport_only = false;
         state.loading_older = false;
         self.history_pagination.insert(thread_id, state);
         Ok(items)
@@ -640,6 +686,32 @@ impl AppServerSession {
         turns: &mut Vec<Turn>,
         max_pages: usize,
     ) -> Result<Vec<(String, ThreadItemPayload)>> {
+        let handoff = |item: &ThreadItemPayload| {
+            matches!(item, ThreadItemPayload::UserMessage { content, .. }
+                if crate::chatwidget::realtime_delegation_input(content).is_some())
+        };
+        let mut checked = None;
+        let mut page = page;
+        if state.viewport_only
+            && let Some(held) = state.held_items.take()
+        {
+            if let Some(turn) = prompt_to_check(&held) {
+                // The one-item lookup never advances the thread-wide cursor.
+                let mut entries = held.data.iter().filter(|e| e.turn_id == turn);
+                if let Some(first) = page.data.first()
+                    && first.turn_id == turn
+                    && entries.any(|e| e.item.id() == first.item.id())
+                {
+                    checked = Some(turn.to_owned());
+                } else {
+                    state.viewport_pages = VIEWPORT_PAGE_LIMIT;
+                }
+                state.next_item_cursor = None;
+                page = held;
+            } else {
+                page.data.splice(..0, held.data);
+            }
+        }
         state.next_item_cursor = recovery_cursor(
             state.next_item_cursor.as_deref(),
             page.next_cursor,
@@ -653,6 +725,10 @@ impl AppServerSession {
             .map(|entry| entry.turn_id.clone())
             .collect::<HashSet<_>>();
         let mut items = Vec::new();
+        let uncertain = state.viewport_only
+            && (state.next_item_cursor.is_some()
+                || page.data.iter().any(|e| handoff(&e.item.payload)));
+        let mut hold = false;
         for entry in page.data {
             while !turns.iter().any(|turn| turn.id == entry.turn_id)
                 && state.seen_turn_cursors.len() < max_pages
@@ -682,8 +758,24 @@ impl AppServerSession {
                 }
                 prepend_older_turns(turns, page.data);
             }
-            let Some(turn) = turns.iter_mut().find(|turn| turn.id == entry.turn_id) else {
-                if state.preloaded && state.next_turn_cursor.is_some() {
+            // A voice handoff can span pages, typed steers and interleaved turns.
+            // Stop at the first item we can't safely show, preserving the suffix.
+            let turn = turns.iter_mut().find(|turn| turn.id == entry.turn_id);
+            let held_prompt = || state.held_items.as_ref().and_then(leading_prompt);
+            if state.viewport_only
+                && (state.incomplete
+                    || (!hold && turn.is_none() && state.next_turn_cursor.is_some())
+                    || (handoff(&entry.item.payload)
+                        && held_prompt().is_none_or(|id| id == entry.turn_id)))
+            {
+                state.viewport_pages = VIEWPORT_PAGE_LIMIT;
+                hold = true;
+            }
+            hold |= uncertain
+                && checked.as_ref() != Some(&entry.turn_id)
+                && crate::chatwidget::is_private_realtime_agent_item(&entry.item.payload);
+            let Some(turn) = turn.filter(|_| !hold) else {
+                if hold || (state.preloaded && state.next_turn_cursor.is_some()) {
                     let held = state.held_items.get_or_insert_with(|| {
                         // Advertise older history locally. Resume the real cursor after these items.
                         let next_cursor = state.next_item_cursor.replace(String::new());
@@ -709,6 +801,14 @@ impl AppServerSession {
                 turn.items.insert(/*index*/ 0, item);
                 turn.items_view = TurnItemsView::Summary;
             }
+        }
+        if hold
+            && state.viewport_pages < VIEWPORT_PAGE_LIMIT
+            && let Some(held) = &state.held_items
+        {
+            state.next_item_cursor = prompt_to_check(held)
+                .map(|_| uuid::Uuid::new_v4().to_string())
+                .or_else(|| held.next_cursor.clone());
         }
         items.reverse();
         Ok(items)

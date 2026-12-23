@@ -2082,6 +2082,39 @@ fn tool_groups_expand_independently_inside_a_completed_turn() {
     • The fixture is missing.
     ");
 
+    // The initial page may include the completed work but omit the prompt
+    // that owns its disclosure. Keep the answers visible while paging.
+    let split = &cells[1..];
+    let mut paged = TranscriptView {
+        history: TranscriptHistoryState::Partial,
+        ..Default::default()
+    };
+    paged.sync_turn_details(split, /*enabled*/ true, /*active*/ None);
+    assert!(turn_screen(&mut paged, split).contains("Checking stderr."));
+    paged.preloaded_cloud = true;
+    insta::assert_snapshot!(turn_screen(&mut paged, split).trim(), @r"
+    • The path is valid.
+
+    • The fixture is missing.
+    ");
+    assert!(paged.begin_select_mode(split));
+    assert!(!paged.needs_history(split));
+    paged.handle_select_mode_key(KeyCode::PageUp.into(), split);
+    assert!(paged.needs_history(split));
+    paged.jump_to_latest();
+    paged.history = TranscriptHistoryState::LoadingOlder;
+    assert!(!turn_screen(&mut paged, split).contains("Checking stderr."));
+    paged.set_presentation(/*detailed*/ true, HistoryRenderMode::Rich);
+    assert!(turn_screen(&mut paged, split).contains("Checking stderr."));
+    paged.set_presentation(/*detailed*/ false, HistoryRenderMode::Rich);
+    for state in [
+        TranscriptHistoryState::Failed,
+        TranscriptHistoryState::Complete,
+    ] {
+        paged.history = state;
+        assert!(turn_screen(&mut paged, split).contains("Checking stderr."));
+    }
+
     // The wrapped prompt is taller than this viewport. Keyboard expansion keeps its control visible.
     let narrow = |view: &mut TranscriptView| {
         text(&render(view, &cells, /*width*/ 25, /*height*/ 3))

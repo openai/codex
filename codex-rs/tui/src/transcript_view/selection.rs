@@ -1142,6 +1142,12 @@ impl TranscriptView {
                     .row_for_offset(offset)
                     .saturating_add_signed(end.row_bias.saturating_neg());
                 let target = self.move_rows(cells, index, row, direction);
+                // Hidden progress can leave a separator before the first visible row.
+                if let Some(first) = self.visible.first()
+                    && target <= (first.index, first.row)
+                {
+                    self.prefetch_on_scroll(direction);
+                }
                 if target == (index, row) {
                     return Some(end);
                 }

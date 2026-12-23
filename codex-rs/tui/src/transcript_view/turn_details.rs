@@ -108,6 +108,7 @@ impl TurnRow {
 
 #[derive(Default)]
 pub(super) struct TurnDetails {
+    preview: bool,
     // Rows follow canonical cell order, followed by one slot for the live tail.
     rows: Vec<Entry>,
     start: usize,
@@ -122,6 +123,7 @@ pub(super) struct TurnDetails {
 struct Entry {
     key: EntryKey,
     parent: Option<usize>,
+    awaiting_prompt: bool,
     row: Option<TurnRow>,
 }
 
@@ -245,6 +247,7 @@ impl TurnDetails {
         rows.extend(keys.map(|key| Entry {
             key,
             parent: None,
+            awaiting_prompt: false,
             row: None,
         }));
         let rows = &mut rows[start..];
@@ -295,21 +298,30 @@ impl TurnDetails {
                     && ((markdown.is_some() && phase.is_none())
                         || any.is::<crate::history_cell::ProposedPlanCell>()))
             {
-                // An answer item can finish before its turn succeeds.
-                fold |= separator.is_some();
+                // The immutable preview has no turn metadata. Only there can
+                // an explicit final answer stand in for the completion marker.
+                fold |= self.preview || separator.is_some();
             } else if fold
                 && phase != Some(&MessagePhase::PartialAnswer)
-                && has_prompt
                 && (!calls.is_empty()
                     || markdown.is_some()
                     || any.is::<AgentMessageCell>()
                     || any.is::<ReasoningSummaryCell>())
             {
-                rows[index].parent = Some(start);
-                hidden_count += calls.len().max(1);
-                if let Some((at, done)) = separator.take() {
-                    rows[at].row = Some(TurnRow::Hidden);
-                    completion.get_or_insert(done);
+                if self.preview {
+                    rows[index].row = Some(TurnRow::Hidden);
+                    continue;
+                }
+                if has_prompt {
+                    rows[index].parent = Some(start);
+                    hidden_count += calls.len().max(1);
+                    if let Some((at, done)) = separator.take() {
+                        rows[at].row = Some(TurnRow::Hidden);
+                        completion.get_or_insert(done);
+                    }
+                } else {
+                    // Only the leading fragment can gain a prompt from an earlier page.
+                    rows[index].awaiting_prompt = start == 0;
                 }
             }
             if cell.is_pending_tool() {
@@ -404,6 +416,16 @@ impl TurnDetails {
 }
 
 impl TranscriptView {
+    pub(crate) fn sync_cloud_preview(&mut self, cells: &[Arc<dyn HistoryCell>], enabled: bool) {
+        if enabled && self.turn_details.is_none() {
+            self.turn_details = Some(TurnDetails {
+                preview: true,
+                ..Default::default()
+            });
+        }
+        self.sync_turn_details(cells, enabled, /*active*/ None);
+    }
+
     pub(crate) fn sync_live_tool_summary(
         &mut self,
         cells: &[Arc<dyn HistoryCell>],
@@ -528,6 +550,13 @@ impl TranscriptView {
         let details = self.turn_details.as_ref()?;
         let key = cells.get(index).map_or(EntryKey::Live, EntryKey::cell);
         let entry = details.rows.get(index).filter(|entry| entry.key == key)?;
+        // A failed or exhausted page can leave these cells without a prompt.
+        if self.preloaded_cloud
+            && entry.awaiting_prompt
+            && (self.history == TranscriptHistoryState::Partial || self.is_loading_history())
+        {
+            return Some(TurnRow::Hidden);
+        }
         if let Some(parent) = entry.parent
             && let Some(TurnRow::Prompt { id, .. }) = &details.rows[parent].row
             && !self.disclosure.expanded.contains(id)

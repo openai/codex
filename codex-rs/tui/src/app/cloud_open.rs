@@ -219,6 +219,15 @@ impl App {
             return Ok(());
         }
         opening.update_history(snapshot, &self.config, &self.keymap.pager);
+        if tui.is_owned_screen() {
+            let view = self.thread_views.current();
+            opening.reader.set_presentation(
+                view.transcript_view.is_detailed(),
+                view.chat_widget.history_render_mode(),
+            );
+            let collapse = self.local_settings.tui.collapse_turn_details;
+            opening.reader.sync_cloud_preview(collapse);
+        }
         tui.screen_size_for_event(&event)?;
         // Feed only reader navigation. Enter, paste, and live conversation actions have no destination.
         match event {

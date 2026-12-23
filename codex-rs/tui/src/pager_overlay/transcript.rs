@@ -76,6 +76,10 @@ impl TranscriptOverlay {
         self.view.is_detailed()
     }
 
+    pub(crate) fn sync_cloud_preview(&mut self, enabled: bool) {
+        self.view.sync_cloud_preview(&self.cells, enabled);
+    }
+
     pub(crate) fn new(cells: Vec<Arc<dyn HistoryCell>>, keymap: PagerKeymap) -> Self {
         let mut view = TranscriptView::default();
         view.set_presentation(/*detailed*/ true, HistoryRenderMode::Rich);

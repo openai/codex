@@ -16,6 +16,8 @@ pub(super) const LOADING_MESSAGE: &str = "Loading earlier messages…";
 #[derive(PartialEq, Eq)]
 pub(super) enum HistoryScroll {
     Idle,
+    /// Scrolling up can request a page before reaching the loading boundary.
+    Prefetch,
     Waiting,
     Revealing {
         started: Instant,

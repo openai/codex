@@ -96,6 +96,24 @@ async fn cloud_history_overlaps_initial_pages_only_during_prepared_navigation()
     assert!(older.await?.is_empty());
     assert_eq!(thread.turns[0].items_view, super::TurnItemsView::Summary);
     assert!(!session.has_older_history(id));
+
+    // Empty pages count toward the four automatic reads. Page Up may keep going.
+    let state = super::ThreadHistoryPagination {
+        preloaded: true,
+        next_item_cursor: Some("items".into()),
+        ..Default::default()
+    };
+    session.restore_history_pagination(id, Some(state));
+    for i in 1..=4 {
+        let (cursor, check) = session.begin_viewport_fill(id).unwrap();
+        assert_eq!(check, None);
+        let page = serde_json::from_value(json!({"data": [], "nextCursor": i.to_string()}))?;
+        session
+            .apply_older_history_page(id, &cursor, page, &mut thread.turns)
+            .await?;
+    }
+    assert_eq!(session.begin_viewport_fill(id), None);
+    assert_eq!(session.begin_older_history_page(id).as_deref(), Some("4"));
     Ok(())
 }
 
