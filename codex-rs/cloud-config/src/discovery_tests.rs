@@ -5,6 +5,8 @@
 use super::DISCOVERY_TIMEOUT;
 use super::resolve_config_server;
 use super::resolve_oauth;
+use crate::config_server_bundle_loader;
+use codex_config::CloudConfigBundleLoadErrorCode;
 use codex_config::ConfigServer;
 use codex_config::ConfigServerOAuth;
 use codex_config::OAuthDiscoveryOverrides;
@@ -20,6 +22,7 @@ use serde_json::json;
 use std::io;
 use std::net::TcpListener;
 use std::time::Duration;
+use tempfile::tempdir;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
@@ -189,7 +192,7 @@ async fn rejects_invalid_device_endpoint() {
 }
 
 #[tokio::test]
-async fn bounds_company_discovery_duration() {
+async fn bundle_load_reports_discovery_timeout() {
     let server = MockServer::start().await;
     Mock::given(path("/.well-known/oauth-authorization-server"))
         .respond_with(
@@ -200,14 +203,19 @@ async fn bounds_company_discovery_duration() {
         .expect(1)
         .mount(&server)
         .await;
-    let error = resolve_oauth(
-        &server.uri(),
+    let home = tempdir().unwrap();
+    let loader = config_server_bundle_loader(
+        ConfigServer {
+            base_url: server.uri(),
+            oauth: None,
+        },
+        home.path().to_path_buf(),
         &transport_default_auth_route_config(),
-        /*configured*/ None,
+        /*previous*/ None,
     )
-    .await
-    .unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    .await;
+    let error = loader.get().await.unwrap_err();
+    assert_eq!(error.code(), CloudConfigBundleLoadErrorCode::Timeout);
 }
 
 #[tokio::test]

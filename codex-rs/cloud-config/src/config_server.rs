@@ -196,7 +196,10 @@ async fn create_config_server_service(
         .await
         .map_err(|error| {
             CloudConfigBundleLoadError::new(
-                CloudConfigBundleLoadErrorCode::Internal,
+                match error.kind() {
+                    std::io::ErrorKind::TimedOut => CloudConfigBundleLoadErrorCode::Timeout,
+                    _ => CloudConfigBundleLoadErrorCode::Internal,
+                },
                 /*status_code*/ None,
                 error.to_string(),
             )
