@@ -143,7 +143,7 @@ impl ViewImageHandler {
             }
         };
 
-        let turn_environment = selected_executor(&environments, &step_context.environments)?;
+        let turn_environment = selected_executor(&environments, &step_context)?;
         let path_uri = turn_environment.cwd().join(&path).map_err(|err| {
             FunctionCallError::RespondToModel(format!(
                 "unable to resolve image path `{path}` against environment cwd `{}`: {err}",

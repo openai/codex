@@ -329,6 +329,7 @@ impl StepContext {
             },
             turn: Arc::clone(&turn),
             inherited_environments: environments.clone(),
+            environment_names: codex_environment_id::EnvironmentNames::Registered,
             environments,
             executor_hook_sources: Vec::new(),
             serving_assessment: None,

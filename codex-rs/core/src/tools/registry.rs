@@ -230,7 +230,7 @@ pub(super) fn with_updated_function_input(
                 preserve_hook_selector(
                     &mut updated_input,
                     field,
-                    serde_json::json!(environment.selection.environment_id),
+                    serde_json::json!(invocation.step_context.environment_name(environment)?),
                 )?;
             }
         }

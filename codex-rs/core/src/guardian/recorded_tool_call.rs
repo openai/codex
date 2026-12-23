@@ -222,9 +222,8 @@ pub(crate) async fn review_tool_call(
                 let name = invocation.tool_name.name.as_str();
                 let (requirement, action) = match (name, &invocation.payload) {
                     ("exec_command", ToolPayload::Function { arguments }) => {
-                        let environment =
-                            selected_executor(&invocation.environments, &step.environments)
-                                .map_err(tool_error)?;
+                        let environment = selected_executor(&invocation.environments, step)
+                            .map_err(tool_error)?;
                         let parsed =
                             ParsedExecCommand::parse(arguments, session, step, environment)
                                 .map_err(tool_error)?;
@@ -259,9 +258,8 @@ pub(crate) async fn review_tool_call(
                         }
                     }
                     ("apply_patch", ToolPayload::Custom { input }) => {
-                        let environment =
-                            selected_executor(&invocation.environments, &step.environments)
-                                .map_err(tool_error)?;
+                        let environment = selected_executor(&invocation.environments, step)
+                            .map_err(tool_error)?;
                         let prepared = prepare_patch_request(input, environment, step)
                             .await
                             .map_err(tool_error)?;
@@ -269,9 +267,8 @@ pub(crate) async fn review_tool_call(
                         (Some(prepared.exec_approval_requirement), action)
                     }
                     ("request_permissions", ToolPayload::Function { arguments }) => {
-                        let environment =
-                            selected_executor(&invocation.environments, &step.environments)
-                                .map_err(tool_error)?;
+                        let environment = selected_executor(&invocation.environments, step)
+                            .map_err(tool_error)?;
                         let prepared = PreparedPermissionRequest::parse(arguments, environment)
                             .map_err(tool_error)?;
                         let action =

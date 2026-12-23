@@ -105,10 +105,7 @@ impl CoreToolRuntime for ExtensionToolAdapter {
         arguments
             .into_iter()
             .map(|(field, id)| {
-                let env = invocation
-                    .step_context
-                    .environments
-                    .resolve_env(id.as_deref())?;
+                let env = invocation.step_context.resolve_env(id.as_deref())?;
                 Ok((field, Arc::new(env.clone())))
             })
             .collect::<Result<_, _>>()

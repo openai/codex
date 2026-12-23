@@ -54,7 +54,6 @@ use serde::Deserialize;
 use serde_json::Map;
 use serde_json::Value;
 
-use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::function_tool::FunctionCallError;
 use crate::sandboxing::SandboxPermissions;
 use crate::session::step_context::StepContext;
@@ -202,19 +201,18 @@ fn function_tool_environment<T: serde::de::DeserializeOwned>(
     let environment_id = environment_id(parse_arguments(arguments)?);
     let env = invocation
         .step_context
-        .environments
         .resolve_env(environment_id.as_deref())?;
     Ok(ToolEnvironments::single_executor(env))
 }
 
 pub(crate) fn selected_executor<'a>(
     environments: &'a ToolEnvironments,
-    snapshot: &'a TurnEnvironmentSnapshot,
+    step: &'a StepContext,
 ) -> Result<&'a TurnEnvironment, FunctionCallError> {
     match environments {
         ToolEnvironments::Arguments(args) if let [(_, env)] = args.as_slice() => Ok(env),
         // Direct handler callers may supply only the step context.
-        ToolEnvironments::All => Ok(snapshot.resolve_env(/*target*/ None)?),
+        ToolEnvironments::All => Ok(step.resolve_env(/*target*/ None)?),
         _ => Err(FunctionCallError::Fatal(
             "expected one executor for this call".to_string(),
         )),

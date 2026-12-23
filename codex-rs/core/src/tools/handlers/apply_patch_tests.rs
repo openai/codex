@@ -59,6 +59,71 @@ async fn invocation_for_payload(payload: ToolPayload) -> ToolInvocation {
 }
 
 #[tokio::test]
+async fn patch_and_hook_use_the_issuing_steps_environment_name() -> anyhow::Result<()> {
+    let mut call = invocation_for_payload(ToolPayload::Custom {
+        input: sample_patch().to_string(),
+    })
+    .await;
+    let step = Arc::make_mut(&mut call.step_context);
+    let mapping = &call.session.services.model_id_mapping;
+    let first = step.environments.environment_ids(mapping).await?.remove(0);
+    let name = first.model().to_string();
+    let registered = first.registered().to_string();
+
+    // Another executor is registered under the name the model saw for the first.
+    let mut other = step.environments.resolve_env(/*target*/ None)?.clone();
+    other.selection.environment_id.clone_from(&name);
+    step.environments.push_ready(other);
+    let pairs = step.environments.environment_ids(mapping).await?;
+    step.environment_names = codex_environment_id::EnvironmentNames::Assigned(pairs.into());
+    let other_name = step.environment_names.display(&name).unwrap();
+    assert!(matches!(
+        step.resolve_env(Some(&registered)),
+        Err(ResolveEnvError::NotSelected(_))
+    ));
+
+    let patch = |id: &str| {
+        sample_patch().replace(
+            "*** Begin Patch\n",
+            &format!("*** Begin Patch\n*** Environment ID: {id}\n"),
+        )
+    };
+    let handler = ApplyPatchHandler::default();
+    call.payload = ToolPayload::Custom {
+        input: patch(&name),
+    };
+    call.environments = handler.environments_for_input(&call)?;
+    assert_eq!(call.environments.single_id(), Some(registered.as_str()));
+    let rewrite = |id: &str| handler.with_updated_hook_input(&call, json!({"command": patch(id)}));
+    assert!(rewrite(&name).is_ok());
+    assert!(rewrite(&other_name).is_err());
+    assert!(rewrite(&registered).is_err());
+
+    let environment = selected_executor(&call.environments, &call.step_context)?;
+    let mut tool_ctx = ToolCtx {
+        session: call.session,
+        step_context: Arc::clone(&call.step_context),
+        cancellation_token: call.cancellation_token,
+        call_id: call.call_id.to_string(),
+        tool_name: ToolName::plain("exec_command"),
+    };
+    let prepared = prepare_intercepted_patch(
+        &["apply_patch".to_string(), patch(&name)],
+        environment.cwd(),
+        environment,
+        &mut tool_ctx,
+        PreToolUseContextPolicy::RecordedReview,
+    )
+    .await?
+    .expect("intercepted patch");
+    assert_eq!(
+        prepared.request.turn_environment.selection.environment_id,
+        registered
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn pre_tool_use_payload_uses_freeform_patch_input() {
     let patch = sample_patch();
     let payload = ToolPayload::Custom {

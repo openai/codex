@@ -5,12 +5,15 @@ use std::sync::OnceLock;
 
 use crate::agents_md::LoadedAgentsMd;
 use crate::config::TokenBudgetConfig;
+use crate::environment_selection::ResolveEnvError;
 use crate::environment_selection::TurnEnvironmentSnapshot;
+use crate::environment_selection::TurnEnvironmentState;
 use crate::realtime_conversation::RealtimeConversationSnapshot;
 use crate::session::step_settings::ResolvedStepSettings;
 use crate::session::turn_context::TurnContext;
 use crate::session::turn_context::TurnEnvironment;
 use crate::tools::router::ToolRouter;
+use codex_environment_id::EnvironmentNames;
 use codex_extension_api::AgentMessageRenderer;
 use codex_extension_api::ExtensionData;
 use codex_features::Feature;
@@ -70,6 +73,8 @@ pub(crate) struct StepContext {
     /// Telemetry context tagged with this sampling request's model.
     pub(crate) session_telemetry: SessionTelemetry,
     pub(crate) environments: TurnEnvironmentSnapshot,
+    /// Retained with the issuing step even when a Code Mode cell yields.
+    pub(crate) environment_names: EnvironmentNames,
     /// Child bindings captured with this step; configured-only when opted in.
     pub(crate) inherited_environments: TurnEnvironmentSnapshot,
     /// Admitted executor hooks bound to this step's discovery, plugin policy, and MCP routing.
@@ -87,6 +92,29 @@ pub(crate) struct StepContext {
 }
 
 impl StepContext {
+    /// Inspection and waiting also accept selected executors that are still starting.
+    pub(crate) fn selected_environment(&self, name: &str) -> Option<&TurnEnvironmentState> {
+        self.environments.get_by_name(&self.environment_names, name)
+    }
+
+    /// Only model input uses these names. Execution and grants keep registered IDs.
+    pub(crate) fn resolve_env(
+        &self,
+        target: Option<&str>,
+    ) -> Result<&TurnEnvironment, ResolveEnvError> {
+        self.environments
+            .resolve_model_env(&self.environment_names, target)
+    }
+
+    pub(crate) fn environment_name(
+        &self,
+        env: &TurnEnvironment,
+    ) -> Result<String, ResolveEnvError> {
+        self.environment_names
+            .display(&env.selection.environment_id)
+            .ok_or(ResolveEnvError::NoSelection)
+    }
+
     pub(super) fn token_budget_enabled(&self) -> bool {
         self.turn.config.features.enabled(Feature::TokenBudget)
             && self.settings.model_info.resolved_context_window().is_some()

@@ -13,7 +13,6 @@ use crate::tools::context::ToolPayload;
 use crate::tools::context::boxed_tool_output;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
-use codex_environment_id::RegisteredEnvironmentId;
 use codex_tools::JsonSchema;
 use codex_tools::JsonToolOutput;
 use codex_tools::ResponsesApiTool;
@@ -32,12 +31,12 @@ pub(crate) struct EnvironmentInfoHandler;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EnvironmentInfoArgs {
-    environment_id: RegisteredEnvironmentId,
+    environment_id: String,
 }
 
 fn selected_environment(
     invocation: &ToolInvocation,
-) -> Result<(RegisteredEnvironmentId, &TurnEnvironmentState), FunctionCallError> {
+) -> Result<(String, &TurnEnvironmentState), FunctionCallError> {
     let ToolPayload::Function { arguments } = &invocation.payload else {
         return Err(FunctionCallError::Fatal(
             "environment_info requires function arguments".to_string(),
@@ -46,9 +45,8 @@ fn selected_environment(
     let EnvironmentInfoArgs { environment_id } = parse_arguments(arguments)?;
     let selection = invocation
         .step_context
-        .environments
-        .get(environment_id.as_str())
-        .ok_or_else(|| ResolveEnvError::NotSelected(environment_id.to_string()))?;
+        .selected_environment(&environment_id)
+        .ok_or_else(|| ResolveEnvError::NotSelected(environment_id.clone()))?;
     Ok((environment_id, selection))
 }
 
@@ -89,7 +87,7 @@ impl ToolExecutor<ToolInvocation> for EnvironmentInfoHandler {
             let (id, selection) = selected_environment(&invocation)?;
             let state = EnvironmentState::for_lookup(selection);
             let domains = network_from_turn_context(&invocation.step_context.turn);
-            let value = serde_json::to_value(state.into_info(&id, domains)).map_err(|err| {
+            let value = serde_json::to_value(state.into_info(id, domains)).map_err(|err| {
                 FunctionCallError::Fatal(format!("failed to serialize environment info: {err}"))
             })?;
             Ok(boxed_tool_output(JsonToolOutput::new(value)))

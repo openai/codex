@@ -258,13 +258,13 @@ impl<'a> ParsedExecCommand<'a> {
             let Some(remote_shell) = turn_environment.shell.as_ref() else {
                 return Err(FunctionCallError::RespondToModel(format!(
                     "environment `{}` does not report a shell",
-                    turn_environment.selection.environment_id
+                    step.environment_name(turn_environment)?
                 )));
             };
             if detect_shell_type(Path::new(&requested_shell)) != Some(remote_shell.shell_type) {
                 return Err(FunctionCallError::RespondToModel(format!(
                     "environment `{}` only supports `{}`",
-                    turn_environment.selection.environment_id,
+                    step.environment_name(turn_environment)?,
                     remote_shell.name()
                 )));
             }

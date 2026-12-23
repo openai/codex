@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use codex_environment_id::EnvironmentNames;
 use codex_exec_server::Environment;
 use codex_exec_server::EnvironmentConnectionState;
 use codex_protocol::protocol::EnvironmentConfigState;
@@ -85,6 +86,24 @@ pub(crate) enum ResolveEnvError {
     NotSelected(String),
     #[error("Selected environment `{0}` is unavailable.")]
     Unavailable(String),
+}
+
+impl ResolveEnvError {
+    /// A detached terminal may reference an executor this step cannot name.
+    pub(crate) fn for_model(self, names: &EnvironmentNames) -> Self {
+        if !names.is_assigned() {
+            return self;
+        }
+        match self {
+            Self::NotSelected(id) => names
+                .display(&id)
+                .map_or(Self::NoSelection, Self::NotSelected),
+            Self::Unavailable(id) => names
+                .display(&id)
+                .map_or(Self::NoSelection, Self::Unavailable),
+            Self::NoSelection | Self::TargetRequired => self,
+        }
+    }
 }
 
 impl TurnEnvironmentState {

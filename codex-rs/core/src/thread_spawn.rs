@@ -111,10 +111,15 @@ pub(crate) async fn spawn(
     if let Some(ids) = environment_ids {
         let selected = step_context
             .inherited_environments
-            .select_for_child(&ids)
+            .select_for_child(&step_context.environment_names, &ids)
             .map_err(ThreadSpawnError::Preparation)?;
+        settings.config.spawn_environment_ids = Some(
+            selected
+                .registrations()
+                .map(|state| state.selection().environment_id.clone())
+                .collect(),
+        );
         settings.options.environments = Some(selected);
-        settings.config.spawn_environment_ids = Some(ids);
     }
     let request = SpawnRequest {
         caller: session.thread_id,

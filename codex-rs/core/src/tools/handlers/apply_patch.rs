@@ -122,16 +122,15 @@ impl ApplyPatchArgumentDiffConsumer {
             return None;
         }
         let changes = convert_apply_patch_hunks_to_protocol(&hunks);
-        let environment_cwd = step
-            .environments
-            .resolve_env(self.parser.environment_id())
-            .ok()
-            .map(|environment| {
-                RegisteredPath::new(
-                    environment.selection.environment_id.clone(),
-                    environment.cwd().clone(),
-                )
-            });
+        let environment_cwd =
+            step.resolve_env(self.parser.environment_id())
+                .ok()
+                .map(|environment| {
+                    RegisteredPath::new(
+                        environment.selection.environment_id.clone(),
+                        environment.cwd().clone(),
+                    )
+                });
         let event = PatchApplyUpdatedEvent {
             environment_cwd,
             call_id,
@@ -341,7 +340,7 @@ impl ApplyPatchHandler {
                 "apply_patch handler received unsupported payload".to_string(),
             ));
         };
-        let turn_environment = selected_executor(&environments, &step_context.environments)?;
+        let turn_environment = selected_executor(&environments, &step_context)?;
         let request = prepare_patch_request(&patch_input, turn_environment, &step_context).await?;
         let tool_ctx = ToolCtx {
             session,
@@ -370,7 +369,6 @@ impl CoreToolRuntime for ApplyPatchHandler {
         })?;
         let environment = invocation
             .step_context
-            .environments
             .resolve_env(args.environment_id.as_deref())
             .map_err(|err| match err {
                 ResolveEnvError::TargetRequired => FunctionCallError::RespondToModel(
@@ -405,9 +403,11 @@ impl CoreToolRuntime for ApplyPatchHandler {
         let args = codex_apply_patch::parse_patch(patch).map_err(|err| {
             FunctionCallError::RespondToModel(format!("apply_patch verification failed: {err}"))
         })?;
-        if let Some(id) = args.environment_id.as_deref()
-            && Some(id) != invocation.environments.single_id()
-        {
+        if !patch_targets_environment(
+            &args,
+            &invocation.step_context,
+            invocation.environments.single_id(),
+        ) {
             return Err(FunctionCallError::RespondToModel(
                 "PreToolUse hook cannot change the tool environment".to_string(),
             ));
@@ -503,6 +503,19 @@ pub(crate) async fn intercept_apply_patch(
     }))
 }
 
+/// Hooks and shell interception may omit the header, but cannot retarget a bound patch.
+fn patch_targets_environment(
+    args: &ApplyPatchArgs,
+    step: &StepContext,
+    registered: Option<&str>,
+) -> bool {
+    match (args.environment_id.as_deref(), registered) {
+        (None, _) => true,
+        (Some(name), Some(id)) => step.environment_names.resolve(name) == Some(id),
+        (Some(_), None) => false,
+    }
+}
+
 fn patch_verification_error(error: impl std::fmt::Display) -> FunctionCallError {
     FunctionCallError::RespondToModel(format!("apply_patch verification failed: {error}"))
 }
@@ -530,11 +543,8 @@ pub(crate) async fn prepare_intercepted_patch(
         }
         codex_apply_patch::MaybeApplyPatch::NotApplyPatch => return Ok(None),
     };
-    if args
-        .environment_id
-        .as_ref()
-        .is_some_and(|environment_id| environment_id != &turn_environment.selection.environment_id)
-    {
+    let target = turn_environment.selection.environment_id.as_str();
+    if !patch_targets_environment(&args, &tool_ctx.step_context, Some(target)) {
         return Err(FunctionCallError::RespondToModel(
             "apply_patch environment does not match the tool environment".to_string(),
         ));
@@ -551,7 +561,7 @@ pub(crate) async fn prepare_intercepted_patch(
             .map_err(patch_verification_error)?;
     let hook_use_id = uuid::Uuid::now_v7().to_string();
     let tool_cwd = Some(patch_cwd.clone());
-    let target_environments = [turn_environment.selection.environment_id.as_str()];
+    let target_environments = [target];
     // The outer command already passed Bash hooks. Interception performs only this patch.
     let pre_outcome = run_pre_tool_use_hooks(
         &tool_ctx.session,
@@ -582,13 +592,7 @@ pub(crate) async fn prepare_intercepted_patch(
             let updated_patch = updated_hook_command(&input)?;
             let updated_args =
                 codex_apply_patch::parse_patch(updated_patch).map_err(patch_verification_error)?;
-            if updated_args
-                .environment_id
-                .as_ref()
-                .is_some_and(|environment_id| {
-                    environment_id != &turn_environment.selection.environment_id
-                })
-            {
+            if !patch_targets_environment(&updated_args, &tool_ctx.step_context, Some(target)) {
                 return Err(FunctionCallError::RespondToModel(
                     "PreToolUse hook cannot change the tool environment".to_string(),
                 ));

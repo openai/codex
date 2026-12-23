@@ -747,8 +747,7 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
 
     // The same failure that didn't fit inline is still available on demand.
     let state = EnvironmentState::for_lookup(snapshot.get("remote-2").unwrap());
-    let id = RegisteredEnvironmentId::new("remote-2");
-    let info = state.into_info(&id, /*domains*/ None);
+    let info = state.into_info("remote-2".to_string(), /*domains*/ None);
     assert_eq!(
         serde_json::to_value(info).unwrap(),
         json!({

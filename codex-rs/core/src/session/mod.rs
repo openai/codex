@@ -5090,6 +5090,7 @@ impl Session {
         );
         let session_telemetry = settings.telemetry(&turn_context.session_telemetry);
         let environments = environments.or_cancel(cancellation_token).await?;
+        let environment_names = codex_environment_id::EnvironmentNames::Registered;
         let inherited_environments = inherited_environments.unwrap_or_else(|| environments.clone());
         // Keep both preparation futures off caller stacks while they are live together.
         let started = Instant::now();
@@ -5417,6 +5418,7 @@ impl Session {
             turn: turn_context,
             extension_data: Arc::new(extension_data),
             environments,
+            environment_names,
             inherited_environments,
             executor_hook_sources,
             mcp,

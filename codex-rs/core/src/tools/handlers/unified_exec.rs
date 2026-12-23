@@ -45,7 +45,7 @@ pub(crate) fn terminal_session_for_input(
         let args: TerminalSessionArgs = parse_arguments(arguments)?;
         let snapshot = &invocation.step_context.environments;
         if snapshot.registrations().len() <= 1 {
-            snapshot.resolve_env(/*target*/ None)?;
+            invocation.step_context.resolve_env(/*target*/ None)?;
         }
         let terminal = invocation
             .session
@@ -59,7 +59,10 @@ pub(crate) fn terminal_session_for_input(
                     invocation.tool_name.name
                 ))
             })?;
-        snapshot.resolve_env(Some(&terminal.environment_id))?;
+        // Terminals already carry registered IDs, even when a registration looks like an alias.
+        snapshot
+            .resolve_env(Some(&terminal.environment_id))
+            .map_err(|err| err.for_model(&invocation.step_context.environment_names))?;
         Ok(ToolEnvironments::Terminal(terminal))
     })
 }

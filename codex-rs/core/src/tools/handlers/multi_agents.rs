@@ -46,8 +46,7 @@ fn delegated_media_source<'a>(
     {
         return Err("Local attachments require exactly one selected environment.".to_string());
     }
-    let environment =
-        selected_executor(environments, &step.environments).map_err(|err| err.to_string())?;
+    let environment = selected_executor(environments, step).map_err(|err| err.to_string())?;
     Ok((environment.cwd(), step.fs_accessor(environment)))
 }
 

@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use codex_environment_id::EnvironmentIdPair;
+use codex_environment_id::EnvironmentNames;
 use codex_environment_id::RegisteredEnvironmentId;
 use codex_exec_server::Environment;
 use codex_protocol::capabilities::EnvironmentCapabilityRoots;
@@ -185,19 +186,36 @@ impl TurnEnvironmentSnapshot {
             .collect()
     }
 
+    pub(crate) fn get_by_name(
+        &self,
+        names: &EnvironmentNames,
+        name: &str,
+    ) -> Option<&TurnEnvironmentState> {
+        self.get(names.resolve(name)?)
+    }
+
     pub(crate) fn resolve_env(
         &self,
         target: Option<&str>,
     ) -> Result<&TurnEnvironment, ResolveEnvError> {
-        match (target, self.environments.as_slice()) {
-            (Some(id), _) => self
-                .get(id)
-                .ok_or_else(|| ResolveEnvError::NotSelected(id.to_owned()))?
-                .for_execution(),
-            (None, []) => Err(ResolveEnvError::NoSelection),
-            (None, [only]) => only.for_execution(),
-            (None, _) => Err(ResolveEnvError::TargetRequired),
-        }
+        self.resolve_model_env(&EnvironmentNames::Registered, target)
+    }
+
+    /// Select by the name the caller saw, then check readiness on that same binding.
+    pub(crate) fn resolve_model_env(
+        &self,
+        names: &EnvironmentNames,
+        target: Option<&str>,
+    ) -> Result<&TurnEnvironment, ResolveEnvError> {
+        let selected = match (target, self.environments.as_slice()) {
+            (Some(name), _) => self
+                .get_by_name(names, name)
+                .ok_or_else(|| ResolveEnvError::NotSelected(name.to_owned()))?,
+            (None, []) => return Err(ResolveEnvError::NoSelection),
+            (None, [only]) => only,
+            (None, _) => return Err(ResolveEnvError::TargetRequired),
+        };
+        selected.for_execution().map_err(|err| err.for_model(names))
     }
 
     /// Resolve file links against the environment that produced this message.
@@ -312,7 +330,11 @@ impl TurnEnvironmentSnapshot {
     }
 
     /// Select from the captured bindings, never the global executor registry.
-    pub(crate) fn select_for_child(&self, ids: &[String]) -> Result<Self, String> {
+    pub(crate) fn select_for_child(
+        &self,
+        names: &EnvironmentNames,
+        ids: &[String],
+    ) -> Result<Self, String> {
         let mut seen = HashSet::new();
         let ready = self.refresh_readiness();
         let mut environments = Vec::with_capacity(ids.len());
@@ -320,7 +342,9 @@ impl TurnEnvironmentSnapshot {
             if !seen.insert(id) {
                 return Err(format!("duplicate environment id `{id}`"));
             }
-            let environment = ready.resolve_env(Some(id)).map_err(|err| err.to_string())?;
+            let environment = ready
+                .resolve_model_env(names, Some(id))
+                .map_err(|err| err.to_string())?;
             environments.push(TurnEnvironmentState::ready(environment.clone()));
         }
         Ok(Self { environments })

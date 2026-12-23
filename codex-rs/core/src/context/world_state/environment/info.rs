@@ -5,7 +5,6 @@ use crate::context::environment_context::FileSystemInfo;
 use crate::context::environment_context::NetworkContext;
 use crate::context::environment_context::serialize_native_path;
 use crate::environment_selection::EnvironmentStatus;
-use codex_environment_id::RegisteredEnvironmentId;
 use codex_protocol::protocol::NetworkAccess;
 use codex_utils_path_uri::PathUri;
 use schemars::JsonSchema;
@@ -16,9 +15,8 @@ use serde_json::Value;
 use std::sync::Arc;
 
 #[derive(Serialize, JsonSchema)]
-pub(crate) struct EnvironmentInfo<'a> {
-    #[schemars(with = "String")]
-    id: &'a RegisteredEnvironmentId,
+pub(crate) struct EnvironmentInfo {
+    id: String,
     #[serde(serialize_with = "EnvironmentStatus::serialize_for_model")]
     #[schemars(with = "String")]
     status: EnvironmentStatus,
@@ -44,11 +42,7 @@ struct NetworkInfo {
 }
 
 impl EnvironmentState {
-    pub(crate) fn into_info(
-        self,
-        id: &RegisteredEnvironmentId,
-        domains: Option<NetworkContext>,
-    ) -> EnvironmentInfo<'_> {
+    pub(crate) fn into_info(self, id: String, domains: Option<NetworkContext>) -> EnvironmentInfo {
         EnvironmentInfo {
             id,
             status: self.status,

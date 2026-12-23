@@ -132,7 +132,7 @@ impl ToolExecutor<ToolInvocation> for WaitForEnvironmentHandler {
             };
             let args: WaitForEnvironmentArgs = parse_arguments(&arguments)?;
             let environment_id = args.environment_id;
-            let Some(selected) = step_context.environments.get(&environment_id) else {
+            let Some(selected) = step_context.selected_environment(&environment_id) else {
                 return Err(FunctionCallError::RespondToModel(format!(
                     "environment `{environment_id}` is neither ready nor starting"
                 )));

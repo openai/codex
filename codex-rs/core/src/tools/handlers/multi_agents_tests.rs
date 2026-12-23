@@ -985,6 +985,51 @@ async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
 }
 
 #[tokio::test]
+async fn spawn_agent_keeps_the_registered_id_for_an_assigned_name() -> anyhow::Result<()> {
+    let (mut session, mut turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let config = Arc::make_mut(&mut turn.config);
+    config.features.enable(Feature::MultiAgentV2)?;
+    config.multi_agent_v2.expose_spawn_agent_environment_ids = true;
+    let root = manager
+        .start_thread(StartThreadOptions::new(config.clone()))
+        .await?;
+    bind_session_to_thread(&mut session, &root.thread);
+    turn.multi_agent_version = codex_protocol::protocol::MultiAgentVersion::V2;
+    let pairs = turn
+        .initial_environments
+        .environment_ids(&session.services.model_id_mapping)
+        .await?;
+    let registered = pairs[0].registered().to_string();
+    let mut call = invocation(
+        Arc::new(session),
+        Arc::new(turn),
+        "spawn_agent",
+        function_payload(json!({
+            "message": "inspect this repo",
+            "task_name": "worker",
+            "fork_turns": "none",
+            "environment_ids": [pairs[0].model().to_string()],
+        })),
+    );
+    Arc::make_mut(&mut call.step_context).environment_names =
+        codex_environment_id::EnvironmentNames::Assigned(pairs.into());
+    SpawnAgentHandlerV2::default().handle(call).await?;
+    let child_id = manager
+        .captured_ops()
+        .into_iter()
+        .map(|(id, _)| id)
+        .find(|id| *id != root.thread_id)
+        .expect("spawned worker");
+    let child = manager.get_thread(child_id).await?;
+    assert_eq!(
+        child.thread_settings_snapshot().await.spawn_environment_ids,
+        Some(vec![registered])
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn multi_agent_v2_spawn_without_history_allows_agent_type_override() {
     let (mut session, mut turn) = make_session_and_context().await;
     let role_name = install_role_with_model_override(&mut turn).await;

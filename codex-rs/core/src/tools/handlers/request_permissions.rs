@@ -127,7 +127,7 @@ impl RequestPermissionsHandler {
             }
         };
 
-        let turn_environment = selected_executor(&environments, &step_context.environments)?;
+        let turn_environment = selected_executor(&environments, &step_context)?;
         let request = PreparedPermissionRequest::parse(&arguments, turn_environment)?;
         let response = session
             .request_permissions_for_environment(
