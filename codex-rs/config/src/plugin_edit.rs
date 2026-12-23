@@ -12,66 +12,36 @@ use toml_edit::value;
 
 use crate::CONFIG_TOML_FILE;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluginConfigEdit {
-    SetEnabled { plugin_key: String, enabled: bool },
-    Clear { plugin_key: String },
-}
-
 pub async fn set_user_plugin_enabled(
     codex_home: &Path,
     plugin_key: String,
     enabled: bool,
 ) -> std::io::Result<()> {
-    apply_user_plugin_config_edits(
-        codex_home,
-        vec![PluginConfigEdit::SetEnabled {
-            plugin_key,
-            enabled,
-        }],
-    )
+    edit_user_plugin(codex_home, move |doc| {
+        set_plugin_enabled(doc, &plugin_key, enabled)
+    })
     .await
 }
 
 pub async fn clear_user_plugin(codex_home: &Path, plugin_key: String) -> std::io::Result<()> {
-    apply_user_plugin_config_edits(codex_home, vec![PluginConfigEdit::Clear { plugin_key }]).await
+    edit_user_plugin(codex_home, move |doc| clear_plugin(doc, &plugin_key)).await
 }
 
-pub async fn apply_user_plugin_config_edits(
+async fn edit_user_plugin(
     codex_home: &Path,
-    edits: Vec<PluginConfigEdit>,
+    edit: impl FnOnce(&mut DocumentMut) -> bool + Send + 'static,
 ) -> std::io::Result<()> {
-    let codex_home = codex_home.to_path_buf();
-    task::spawn_blocking(move || apply_user_plugin_config_edits_blocking(&codex_home, edits))
-        .await
-        .map_err(|err| std::io::Error::other(format!("config persistence task panicked: {err}")))?
-}
-
-fn apply_user_plugin_config_edits_blocking(
-    codex_home: &Path,
-    edits: Vec<PluginConfigEdit>,
-) -> std::io::Result<()> {
-    if edits.is_empty() {
-        return Ok(());
-    }
-
     let config_path = codex_home.join(CONFIG_TOML_FILE);
-    let write_paths = resolve_symlink_write_paths(&config_path)?;
-    let mut doc = read_or_create_document(write_paths.read_path.as_deref())?;
-    let mut mutated = false;
-    for edit in edits {
-        mutated |= match edit {
-            PluginConfigEdit::SetEnabled {
-                plugin_key,
-                enabled,
-            } => set_plugin_enabled(&mut doc, &plugin_key, enabled),
-            PluginConfigEdit::Clear { plugin_key } => clear_plugin(&mut doc, &plugin_key),
-        };
-    }
-    if !mutated {
-        return Ok(());
-    }
-    write_atomically(&write_paths.write_path, &doc.to_string())
+    task::spawn_blocking(move || {
+        let paths = resolve_symlink_write_paths(&config_path)?;
+        let mut doc = read_or_create_document(paths.read_path.as_deref())?;
+        if edit(&mut doc) {
+            write_atomically(&paths.write_path, &doc.to_string())?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|err| std::io::Error::other(format!("config persistence task panicked: {err}")))?
 }
 
 fn read_or_create_document(config_path: Option<&Path>) -> std::io::Result<DocumentMut> {
@@ -213,7 +183,7 @@ enabled = true
             codex_home.path().join(CONFIG_TOML_FILE),
             r#"
 [plugins."demo@market"]
-enabled = false
+enabled = false # keep this comment
 source = "/tmp/plugin"
 "#,
         )
@@ -227,6 +197,8 @@ source = "/tmp/plugin"
         .await
         .unwrap();
 
+        let contents = fs::read_to_string(codex_home.path().join(CONFIG_TOML_FILE)).unwrap();
+        assert!(contents.contains("enabled = true # keep this comment"));
         let config = read_config(codex_home.path());
         let expected: toml::Value = toml::from_str(
             r#"

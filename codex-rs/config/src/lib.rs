@@ -226,8 +226,6 @@ pub use path_context::ConfigPathContext;
 pub use permission_config::PermissionConfig;
 pub use permission_config::resolve_permission_config;
 pub use permission_config::translate_legacy_permissions;
-pub use plugin_edit::PluginConfigEdit;
-pub use plugin_edit::apply_user_plugin_config_edits;
 pub use plugin_edit::clear_user_plugin;
 pub use plugin_edit::set_user_plugin_enabled;
 pub use project_root_markers::default_project_root_markers;
