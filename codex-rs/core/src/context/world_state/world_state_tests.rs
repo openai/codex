@@ -475,6 +475,68 @@ impl WorldStateSection for MixedOutputSection {
     }
 }
 
+#[tracing_test::traced_test]
+#[tokio::test]
+async fn trace_safe_coverage_only_counts_registered_sections_with_getter_off() {
+    let (session, turn) = crate::session::tests::make_session_and_context().await;
+    let mut model = turn.capture_current_model_info().model.as_ref().clone();
+    model.injected_additional_context_keys = Some(vec!["host_skills".to_string()]);
+    let submitted = [
+        "stable_input",
+        "5f1bae32-d284-4620-95a0-9959b11be59b",
+        "synthetic@example.invalid",
+    ];
+    let input = SubmittedAdditionalContext(BTreeMap::from(submitted.map(|key| {
+        (
+            key.to_string(),
+            AdditionalContextEntry::new("input_marker".into(), AdditionalContextKind::Untrusted),
+        )
+    })));
+    let mut state = WorldState::input_state(
+        &turn,
+        &model,
+        &input,
+        &session.context_ids,
+        /*extend*/ false,
+    );
+    state.add_extension_section(WorldStateSectionContribution::new("host_skills", |_| {
+        (
+            Some(json!("snapshot_marker")),
+            Some(RenderedWorldStateFragment::new(
+                "developer",
+                ("<", ">"),
+                input_text("π_marker".to_string()),
+            )),
+        )
+    }));
+    state.defer_unlisted(&turn, &model).await;
+    let _ = state.render_full();
+
+    logs_assert(|lines: &[&str]| {
+        let mut safe = lines.iter().filter(|line| {
+            line.contains("codex_otel.trace_safe") && line.contains("codex.additional_context_key")
+        });
+        let event = safe.next().expect("registered section coverage");
+        assert!(safe.next().is_none());
+        assert!(event.contains(r#"key="host_skills""#));
+        assert!(event.contains(r#"catalog_membership="listed""#));
+        assert!(event.contains("getter_enabled=false"));
+        assert!(event.contains("byte_count=11"));
+        for hidden in ["snapshot_marker", "π_marker", "input_marker"] {
+            assert!(!event.contains(hidden));
+        }
+        for key in submitted {
+            assert!(!event.contains(key));
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| { line.contains("codex_otel.log_only") && line.contains(key) })
+            );
+        }
+        Ok(())
+    });
+}
+
 #[tokio::test]
 async fn only_eligible_typed_sections_defer_and_extensions_keep_their_snapshots() {
     let (session, mut turn) = crate::session::tests::make_session_and_context().await;

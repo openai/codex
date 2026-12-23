@@ -7,6 +7,7 @@ use codex_otel::ADDITIONAL_CONTEXT_COUNT_METRIC;
 use codex_otel::ADDITIONAL_CONTEXT_VALUE_BYTES_METRIC;
 use codex_otel::MetricsClient;
 use codex_otel::MetricsConfig;
+use codex_otel::WORLD_STATE_BYTE_COUNT_METRIC;
 use codex_protocol::TranscriptFormat;
 use codex_protocol::config_types::ApprovalsReviewer;
 use codex_protocol::error::CodexErrorDetails;
@@ -1211,8 +1212,25 @@ async fn additional_context_metrics_record_submitted_sizes_and_truncation(
     let snapshot = metrics.snapshot()?;
     let mut counts = BTreeMap::new();
     let mut sizes = BTreeMap::new();
+    let mut saw_section = false;
     for metric in snapshot.scope_metrics().flat_map(ScopeMetrics::metrics) {
         match metric.name() {
+            WORLD_STATE_BYTE_COUNT_METRIC => {
+                let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data() else {
+                    panic!("world state size must be a histogram");
+                };
+                for point in histogram.data_points() {
+                    let tags = point
+                        .attributes()
+                        .filter_map(context_attribute)
+                        .collect::<BTreeMap<_, _>>();
+                    let key = &tags["key"];
+                    assert!(!values.contains_key(key));
+                    assert_eq!(tags["delivery"], "eager");
+                    assert!(point.count() > 0 && point.sum() > 0.0);
+                    saw_section = true;
+                }
+            }
             ADDITIONAL_CONTEXT_COUNT_METRIC => {
                 let AggregatedMetrics::U64(MetricData::Sum(sum)) = metric.data() else {
                     panic!("additional context count must be a counter");
@@ -1244,6 +1262,7 @@ async fn additional_context_metrics_record_submitted_sizes_and_truncation(
             _ => {}
         }
     }
+    assert!(saw_section);
     let mut expected_counts = BTreeMap::new();
     let mut expected_sizes = BTreeMap::new();
     for (_, kind, name, value, truncated) in cases {

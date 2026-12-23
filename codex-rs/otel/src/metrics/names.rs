@@ -98,6 +98,8 @@ pub const THREAD_STARTED_METRIC: &str = "codex.thread.started";
 /// Submitted additional-context entries, including unchanged entries, by kind and truncation status.
 /// The name tag is included only when explicitly supplied; opaque source keys are never tags.
 pub const ADDITIONAL_CONTEXT_COUNT_METRIC: &str = "codex.additional_context";
+/// Nonempty rendered payload sizes by registered section and delivery mode.
+pub const WORLD_STATE_BYTE_COUNT_METRIC: &str = "codex.world_state.byte_count";
 /// UTF-8 value bytes before/after truncation, excluding message wrappers; after includes the marker.
 pub const ADDITIONAL_CONTEXT_VALUE_BYTES_METRIC: &str = "codex.additional_context.value_bytes";
 /// Logarithmic byte buckets through 4 MiB, with boundaries near the previous and current truncation caps.

@@ -172,7 +172,7 @@ manager.user_prompt(&prompt_items);
 
 ### Additional context key logs
 
-`codex.additional_context_key` records one event per submitted key on each
+On `codex_otel.log_only`, `codex.additional_context_key` records one event per submitted key on each
 accepted request or steer (`key_source=additional_context`) and one per
 registered section on each WorldState build (`key_source=world_state`).
 Both paths log with the getter on or off. A submitted key and a section can
@@ -192,8 +192,14 @@ deferred when `getter_enabled=true`.
 truncation, including zero for an empty value. WorldState sections have no
 submitted value and omit the field. Logging never renders a section.
 The event includes the key, client and session metadata, and available user
-and account IDs. It omits values, entry names and emails. Keys stay out of
-metric labels.
+and account IDs. It omits values, entry names and emails. Submitted keys stay
+out of metric labels.
+
+On `codex_otel.trace_safe`, the event covers only registered WorldState sections.
+It records `thread_id`, `turn_id`, the session SKU when available, catalog
+membership and the rendered payload’s `byte_count`. The
+`codex.world_state.byte_count` histogram groups nonempty renders by section
+`key` and `delivery`. A retained section can report zero bytes in the log.
 
 ### Skill invocation logs
 

@@ -23,6 +23,7 @@ use serde::Serialize;
 use strum_macros::Display;
 
 pub use crate::additional_context::AdditionalContextKeyEvent;
+pub use crate::additional_context::WorldStateKeyEvent;
 pub use crate::agent_response::AgentResponseContext;
 pub use crate::agent_response::AgentResponseLogger;
 pub use crate::config::OtelExporter;

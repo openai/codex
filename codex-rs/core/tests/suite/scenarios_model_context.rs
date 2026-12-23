@@ -389,6 +389,7 @@ async fn additional_context_logs_catalog_coverage_without_values(
     let mock = mount_sse_once(&server, sse(vec![ev_completed("done")])).await;
     let test = model_context(keys, ToolMode::Direct)
         .with_config(move |config| {
+            config.apps_mcp_product_sku = Some("codex".into());
             config
                 .features
                 .set_enabled(Feature::AdditionalContextGetter, enabled)
@@ -405,12 +406,13 @@ async fn additional_context_logs_catalog_coverage_without_values(
         value: "é".repeat(20_001),
     };
     // A submitted key can have the same name as a protected section.
-    test.codex
-        .start_or_steer_turn(
-            TurnInputRequest::user_input(vec![text("Check the submitted permissions.")])
-                .with_additional_context(BTreeMap::from([("permissions".into(), entry)])),
-        )
-        .await?;
+    let input = TurnInputRequest::user_input(vec![text("Check the submitted permissions.")])
+        .with_additional_context(BTreeMap::from([("permissions".into(), entry)]));
+    let codex_core::TurnInputSubmission::Started { turn_id, .. } =
+        test.codex.start_or_steer_turn(input).await?
+    else {
+        panic!("expected a new turn");
+    };
     wait_for_event(&test.codex, |event| {
         matches!(event, EventMsg::TurnComplete(_))
     })
@@ -438,10 +440,42 @@ async fn additional_context_logs_catalog_coverage_without_values(
             .clone(),
     )?;
     let thread = test.session_configured.thread_id.to_string();
-    let events = logs
+    let (safe, events): (Vec<_>, Vec<_>) = logs
         .lines()
         .filter(|line| line.contains("codex.additional_context_key") && line.contains(&thread))
-        .collect::<Vec<_>>();
+        .partition(|line| line.contains("codex_otel.trace_safe:"));
+    // The submitted "permissions" key collides with a protected section. Only the section
+    // may cross the operational boundary, with its own rendered size.
+    assert!(safe.iter().any(|line| {
+        line.contains(&format!(r#"turn_id="{turn_id}""#))
+            && line.contains(r#"key="permissions""#)
+            && line.contains("can_defer=false")
+            && line.contains(&format!(r#"catalog_membership="{selection}""#))
+            && line.contains(r#"delivery="eager""#)
+    }));
+    for line in safe {
+        let (_, fields) = line
+            .split_once("codex_otel.trace_safe:")
+            .expect("trace-safe event");
+        assert!(fields.contains(r#"key_source="world_state""#));
+        assert!(fields.contains(&format!("getter_enabled={enabled}")));
+        assert!(fields.contains("byte_count="));
+        assert!(!fields.contains("byte_count=40002"));
+        assert!(fields.contains(&format!("thread_id={thread}")));
+        assert!(fields.contains(r#"product_sku="codex""#));
+        assert!(!fields.contains("user_id="));
+        assert!(!fields.contains("request_id="));
+        assert!(!fields.contains("private_name"));
+        assert!(!fields.contains('é'));
+        assert!(!fields.contains("conversation.id"));
+        assert!(!fields.contains("turn.id"));
+        assert!(!fields.contains("user."));
+    }
+    assert!(
+        events
+            .iter()
+            .all(|line| line.contains("codex_otel.log_only:"))
+    );
     let submitted = events
         .iter()
         .filter(|line| line.contains(r#"key_source="additional_context""#))
