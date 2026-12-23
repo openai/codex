@@ -2773,13 +2773,13 @@ async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
 
     let mut app = crate::app::test_support::make_test_app().await;
     let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
-    let mut tui = crate::tui::test_support::make_test_tui()?;
+    let size = Size::new(/*width*/ 80, /*height*/ 28);
+    let mut tui = crate::tui::test_support::make_test_tui_with_size(size)?;
     tui.set_owned_screen(/*owned*/ true)?;
-    let size = tui.terminal.size()?;
     app.transcript_cells = vec![
         user_cell("See https://prompt.example/ for context."),
         Arc::new(history_cell::AgentMarkdownCell::new(
-            "Plain text. [guide](https://example.com/docs) [日本語](https://example.com/ja).\n\n| Item |\n| --- |\n| [Table guide](https://example.com/table) |".into(),
+            "Plain text. [guide](https://example.com/docs) [日本語](https://example.com/ja).\n\na\u{200b}b [more](https://example.com/more)\n\n| Item |\n| --- |\n| [Table guide](https://example.com/table) |".into(),
             app.config.cwd.as_path(),
         )),
         Arc::new(history_cell::empty_mcp_output()),
@@ -2846,6 +2846,8 @@ async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
         ("https://prompt.example/", 1, KeyModifiers::NONE),
         ("guide", 1, KeyModifiers::NONE),
         ("日本語", 6, KeyModifiers::NONE),
+        // The zero-width space in the source keeps this row from getting a terminal marker.
+        ("more", 1, KeyModifiers::NONE),
         ("Table guide", 1, KeyModifiers::NONE),
         ("MCP docs", 1, KeyModifiers::NONE),
         ("Running", 1, KeyModifiers::NONE),
@@ -2876,16 +2878,22 @@ async fn clickable_transcript_foreground_follows_mouse_motion() -> Result<()> {
                 "Running" | "1 warning" => assert_eq!(footer(&hover), footer(&rest)),
                 _ => {}
             }
+            let is_control = matches!(label, "Running" | "1 warning");
             for target in area.positions() {
-                assert_ne!(hover[target], rest[target], "{name} at {pointer:?}");
-                let mut hovered_cell = hover[target].clone();
-                hovered_cell.fg = rest[target].fg;
-                hovered_cell.modifier.remove(Modifier::REVERSED);
-                assert_eq!(hovered_cell, rest[target]);
+                let mut expected = rest[target].clone();
+                if is_control {
+                    expected.fg = hover[target].fg;
+                } else {
+                    expected.modifier.remove(Modifier::UNDERLINED);
+                }
+                assert_eq!(hover[target], expected, "{name} at {pointer:?}");
             }
-            if pointer == start && hover[start].modifier.contains(Modifier::REVERSED) {
-                assert_eq!(hover[start].fg, rest[start].fg);
-                styles.push(format!("{name}: reversed"));
+            if pointer == start && !is_control {
+                styles.push(format!(
+                    "{name}: underline {} → {}",
+                    rest[start].modifier.contains(Modifier::UNDERLINED),
+                    hover[start].modifier.contains(Modifier::UNDERLINED),
+                ));
             } else if pointer == start {
                 styles.push(format!(
                     "{name}: {:?} → {:?}",

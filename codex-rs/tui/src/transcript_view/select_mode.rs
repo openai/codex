@@ -684,7 +684,7 @@ impl TranscriptView {
             if !self.is_search_editing() && self.select_cursor_link_in(&visible.layout).is_some() {
                 let point = area.as_position();
                 let areas = self.link_areas_at(point);
-                Self::paint_link_hover(buf, &areas);
+                Self::highlight_link(buf, &areas);
                 // The fallback cursor is itself reversed. Keep it opposite its neighbors.
                 if !matches!(areas.as_slice(), [only] if only.width == buf[point].cell_width()) {
                     cursor = buf[point].style().bold().not_dim().not_reversed();

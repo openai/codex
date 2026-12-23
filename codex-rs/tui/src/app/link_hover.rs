@@ -131,7 +131,10 @@ impl App {
             && painted_link(frame.buffer, point).is_none()
             && crate::thread_links::thread_id(url).is_none()
         {
-            // Internal actions such as “2 replies” have no painted URL to preview.
+            // Ordinary links can also lack a terminal marker. Only highlight reply controls.
+            if matches!(ViewAction::from(destination), ViewAction::Dot(_)) {
+                TranscriptView::highlight_link(frame.buffer, &areas);
+            }
             return;
         }
 

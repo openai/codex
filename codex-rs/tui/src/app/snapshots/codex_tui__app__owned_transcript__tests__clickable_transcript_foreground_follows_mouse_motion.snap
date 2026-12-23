@@ -2,12 +2,13 @@
 source: tui/src/app/owned_transcript_tests.rs
 expression: "styles.join(\"\\n\")"
 ---
-https://prompt.example/: reversed
-guide: reversed
-日本語: reversed
-Table guide: reversed
-MCP docs: reversed
+https://prompt.example/: underline false → false
+guide: underline true → false
+日本語: underline true → false
+more: underline true → false
+Table guide: underline true → false
+MCP docs: underline true → false
 Running: Reset → Rgb(99, 168, 248)
 1 warning: Rgb(196, 167, 103) → Rgb(99, 168, 248)
 1 warning (Ctrl): Rgb(196, 167, 103) → Rgb(99, 168, 248)
-PR #42: reversed
+PR #42: underline true → false

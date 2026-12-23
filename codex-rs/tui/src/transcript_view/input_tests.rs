@@ -677,8 +677,8 @@ fn workspace_file_links_show_the_title_with_subtle_hover_and_open_the_same_locat
     }
     insta::assert_snapshot!(observations.join("\n"), @"
     • Guide and ./guide.md:3:2
-    title: underline=true, hover reversed=true, background unchanged=true, Find hit=BOLD | REVERSED
-    filename: underline=false, hover reversed=true, background unchanged=true, Find hit=UNDERLINED | REVERSED
+    title: underline=false, hover reversed=false, background unchanged=true, Find hit=UNDERLINED | REVERSED
+    filename: underline=false, hover reversed=false, background unchanged=true, Find hit=UNDERLINED | REVERSED
     ");
     assert!(view.begin_select_mode(&cells));
     view.handle_key(KeyCode::Char('g').into(), &cells);

@@ -521,9 +521,10 @@ async fn dot_reply_history_404_rechecks_room_access_before_revoking() -> Result<
 #[tokio::test]
 async fn dot_reply_panel_keeps_room_and_draft_through_repeated_visits() -> Result<()> {
     use crate::app::owned_transcript::tests::buffer_text;
+    use crate::app::owned_transcript::tests::mouse;
     use crossterm::event::MouseButton::Left;
-    use crossterm::event::MouseEvent;
     use crossterm::event::MouseEventKind::Down;
+    use crossterm::event::MouseEventKind::Moved;
     use crossterm::event::MouseEventKind::Up;
     use serde_json::json;
 
@@ -563,20 +564,15 @@ async fn dot_reply_panel_keeps_room_and_draft_through_repeated_visits() -> Resul
             .trim_end()
             .to_owned()
     };
-    let click = |column, row| {
-        [Down(Left), Up(Left)].map(|kind| {
-            TuiEvent::Mouse(MouseEvent {
-                column,
-                row,
-                kind,
-                modifiers: crossterm::event::KeyModifiers::NONE,
-            })
-        })
-    };
+    let click = |column, row| [Down(Left), Up(Left)].map(|kind| mouse(kind, column, row));
     let esc = || TuiEvent::Key(KeyCode::Esc.into());
     Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)).await?;
     let before = frame(&tui);
     let (column, row) = locate(&before, "2 replies");
+    app.observe_pointer(&mut tui, &mouse(Moved, column, row));
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)).await?;
+    let label = &tui.terminal.previous_buffer()[(column, row)];
+    assert!(label.modifier.contains(ratatui::style::Modifier::REVERSED));
     let page = |app: &App| {
         let exchange = &app.threads.dots.room.as_ref().unwrap().reply_histories[0];
         Event::Replies(

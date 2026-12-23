@@ -60,7 +60,7 @@ async fn max_conversation_width_keeps_fullscreen_shell_links_on_continuation_row
     );
     cell.complete_call(
         "shell",
-        CommandOutput::new(/*exit_code*/ 0, url.into()),
+        CommandOutput::new(/*exit_code*/ 0, format!("\x1b[4m{url}\x1b[0m")),
         std::time::Duration::ZERO,
     );
 

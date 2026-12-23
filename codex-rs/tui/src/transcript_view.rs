@@ -682,6 +682,16 @@ impl TranscriptView {
     pub(crate) fn paint_link_hover(buf: &mut Buffer, areas: &[Rect]) {
         for point in areas.iter().copied().flat_map(Rect::positions) {
             let cell = &mut buf[point];
+            // Find uses reverse video without an underline to distinguish matches from code.
+            if !cell.modifier.contains(Modifier::REVERSED) {
+                cell.modifier.remove(Modifier::UNDERLINED);
+            }
+        }
+    }
+
+    pub(crate) fn highlight_link(buf: &mut Buffer, areas: &[Rect]) {
+        for point in areas.iter().copied().flat_map(Rect::positions) {
+            let cell = &mut buf[point];
             // A Find hit already uses reverse video. Keep the match visible within the link.
             if cell.modifier.contains(Modifier::REVERSED) {
                 cell.modifier.toggle(Modifier::BOLD);
