@@ -1039,6 +1039,43 @@ With explicit login enabled, app-server refreshes existing credentials, but only
 `account/gatewayOAuth/login` RPC starts browser authorization. Requests needing
 sign-in fail promptly so the client can offer that flow.
 
+A provider can require more than one OAuth sign-in. For example, a gateway can
+check the caller's work account and forward a separate inference credential.
+Give each sign-in a name and a distinct delivery header.
+
+```toml
+[model_providers.company]
+name = "Company gateway"
+base_url = "https://gateway.example.com/v1"
+model_catalog_url = "https://gateway.example.com/v1/models"
+
+[model_providers.company.gateway_oauth.gateway_sso]
+authorization_url = "https://login.example.com/authorize"
+token_url = "https://login.example.com/token"
+client_id = "codex"
+scopes = ["gateway.access"]
+delivery = { kind = "header", name = "X-Gateway-Authorization" }
+
+[model_providers.company.gateway_oauth.inference]
+authorization_url = "https://inference.example.com/authorize"
+token_url = "https://inference.example.com/token"
+client_id = "codex-inference"
+scopes = ["inference.access"]
+delivery = { kind = "header", name = "Authorization" }
+```
+
+In this example, the gateway checks the company SSO token in
+`X-Gateway-Authorization` and forwards only `Authorization` to the upstream.
+Only configure a gateway trusted to receive both access tokens. Model discovery
+and inference send both headers to the same origin and reject redirects.
+If you configure `usage_url`, name the gateway sign-in `gateway_sso`.
+Only that OAuth credential is used for usage requests.
+
+With multiple sign-ins, `succeeded` means all credentials are locally usable.
+Skip login in that state unless the user asks to reconnect. Reconnecting
+starts all browser sign-ins again. Retrying an incomplete login reuses or
+refreshes saved credentials and prompts only for the missing sign-ins.
+
 Configure `[model_providers.<id>.gateway_oauth.credential_export]` to obtain the
 gateway access token from a command on first use. Set `command`, optional `args`,
 and optional `timeout_ms` (default 30000). The command prints one access token to
@@ -1068,17 +1105,20 @@ terminal even when the shared daemon is headless.
   `providerName`, `required`, `supportsDeviceAuth`, `status`, and `error`. `required` indicates that this
   provider uses gateway OAuth, including when already signed in. With a credential
   exporter, `required` is false and `status` is null. This read does not refresh
-  tokens or open a browser. `supportsDeviceAuth` means a
-  device authorization endpoint is configured. Older servers omit this field.
+  tokens or open a browser. `supportsDeviceAuth` means a device endpoint is
+  configured. For multiple sign-ins, it is true only when exactly one sign-in
+  is outstanding and supports device authorization. Older servers omit this field.
   `notReady` means credentials are not ready. `succeeded` means saved credentials
   are locally usable, not that a gateway request has been verified. Reads observe
   usable replacement credentials saved by another process sharing the same home.
 - `account/gatewayOAuth/login` starts browser authorization and returns
-  `{"prompt": null}` after saving the credential. Providers requiring OpenAI
+  `{"prompt": null}` when all sign-ins complete. Providers requiring OpenAI
   authentication need a primary account first. A second login request fails
   while a login is active.
-  The initiating connection receives a `started` notification with `authUrl`; the
-  client must open that URL in a browser that can reach the server callback port.
+  While the request is pending, open each `authUrl` from
+  `account/gatewayOAuth/changed` in a browser that can reach the server callback
+  port. Only the initiating connection receives these URLs. One login can
+  prompt for company SSO and then for the upstream gateway.
   Pass `deviceAuth: true` to use device authorization. If the saved credential
   can be reused or refreshed, `prompt` is null. Otherwise it returns a
   `prompt` with `verificationUrl`, `userCode`, and `loginId` before approval.
@@ -1203,8 +1243,9 @@ provider, including any thread-specific provider definition. The returned
 limits are shared by the provider account across threads.
 
 For managed `[gateway]` configurations, Codex derives `<base_url>/v1/usage/me`.
-Custom providers with `requires_openai_auth = true` use the OpenAI API key
-or ChatGPT login for usage, alongside any configured gateway OAuth credentials.
+With named OAuth sign-ins, Codex sends only the `gateway_sso` credential to
+`usage_url`. Otherwise, custom providers with `requires_openai_auth = true`
+use the OpenAI API key or ChatGPT login alongside any Gateway credential.
 Only configure a trusted `usage_url` because it receives those credentials.
 Built-in OpenAI, GCP, and Bedrock providers do not support `usage_url`.
 

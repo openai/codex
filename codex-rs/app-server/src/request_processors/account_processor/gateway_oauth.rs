@@ -54,6 +54,26 @@ async fn pending_sign_ins(
     Ok(pending)
 }
 
+async fn browser_sign_ins(
+    sessions: &[Arc<OAuthSessionManager>],
+    cancel: &CancellationToken,
+) -> Result<Vec<Arc<OAuthSessionManager>>, JSONRPCErrorError> {
+    // If all sign-ins are ready, an explicit login means reconnect to both.
+    // Check saved credentials on startup before a refresh can hide an expired login.
+    if sessions.len() > 1 && !all_signed_in(sessions) {
+        for session in sessions {
+            let status = tokio::select! {
+                result = session.status() => result.map_err(|_| internal_error("Could not check saved Gateway sign-in"))?,
+                _ = cancel.cancelled() => return Err(invalid_request("Gateway sign-in cancelled")),
+            };
+            if status != GatewayAuthStatus::Succeeded {
+                return pending_sign_ins(sessions, cancel).await;
+            }
+        }
+    }
+    Ok(sessions.to_vec())
+}
+
 fn supports_device_code(session: &OAuthSessionManager) -> bool {
     session.config().device_authorization_url.is_some()
 }
@@ -262,17 +282,7 @@ impl AccountRequestProcessor {
                 .await;
         }
 
-        // Always prompt for a provider with one session. When all cached
-        // statuses are `Succeeded`, treat this as "sign in again". The RPC
-        // targets the whole provider, so we prompt for each session.
-        let pending = if sessions.len() == 1 || all_signed_in(&sessions) {
-            sessions.clone()
-        } else {
-            // We may not have loaded the saved credentials yet. Check them
-            // so a user who canceled the second prompt can skip the first.
-            pending_sign_ins(&sessions, &cancel).await?
-        };
-        for session in pending {
+        for session in browser_sign_ins(&sessions, &cancel).await? {
             self.prompt_in_browser(&session, &config.model_provider_id, owner, &cancel)
                 .await?;
         }

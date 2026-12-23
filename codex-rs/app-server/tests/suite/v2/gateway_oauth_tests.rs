@@ -22,6 +22,7 @@ use codex_app_server_protocol::TurnStartResponse;
 use codex_app_server_protocol::TurnStatus;
 use codex_app_server_protocol::UserInput;
 use core_test_support::oauth::mount_device_code_grant;
+use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use std::time::Duration;
 use tempfile::TempDir;
@@ -30,6 +31,7 @@ use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
 use wiremock::matchers::body_string_contains;
+use wiremock::matchers::header;
 use wiremock::matchers::method;
 use wiremock::matchers::path;
 
@@ -254,7 +256,12 @@ async fn login_to_gateway(server: &mut TestAppServer, oauth: &MockServer) -> Res
     let login = server
         .send_raw_request("account/gatewayOAuth/login", /*params*/ None)
         .await?;
-    let url = gateway_login_prompt(server).await?;
+    complete_browser_sign_in(gateway_login_prompt(server).await?).await?;
+    let _: GatewayOAuthLoginResponse = server.read_response(login).await?;
+    Ok(())
+}
+
+async fn complete_browser_sign_in(url: url::Url) -> Result<()> {
     let query = url
         .query_pairs()
         .collect::<std::collections::HashMap<_, _>>();
@@ -268,7 +275,278 @@ async fn login_to_gateway(server: &mut TestAppServer, oauth: &MockServer) -> Res
         .send()
         .await?
         .error_for_status()?;
+    Ok(())
+}
+
+fn usage_response() -> ResponseTemplate {
+    ResponseTemplate::new(/*s*/ 200).set_body_json(serde_json::json!({
+        "reached": false,
+        "usage_periods": [{
+            "period": "month",
+            "period_start": 1793491200,
+            "period_end": 1796083200,
+            "current_usage_amount": {"amount": "8.95", "unit": "usd"},
+            "effective_usage_limit": {"amount": "10.00", "unit": "usd"}
+        }]
+    }))
+}
+
+fn catalog_response() -> ResponseTemplate {
+    let model = codex_protocol::openai_models::ModelInfo {
+        visibility: codex_protocol::openai_models::ModelVisibility::List,
+        ..codex_models_manager::model_info::model_info_from_slug("gateway-coder")
+    };
+    ResponseTemplate::new(/*s*/ 200).set_body_json(codex_protocol::openai_models::ModelsResponse {
+        models: vec![model],
+    })
+}
+
+async fn chained_gateway(
+    home: &TempDir,
+    gateway: &MockServer,
+    expected_logins: u64,
+) -> Result<TestAppServer> {
+    let url = gateway.uri();
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            r#"
+model_provider = "gateway"
+model = "gateway-coder"
+[model_providers.gateway]
+name = "Test gateway"
+base_url = "{url}/v1"
+model_catalog_url = "{url}/v1/models"
+usage_url = "{url}/v1/usage/me"
+[model_providers.gateway.gateway_oauth.gateway_sso]
+authorization_url = "{url}/work/authorize"
+token_url = "{url}/work/token"
+client_id = "work"
+credentials_store = "file"
+delivery = {{ kind = "header", name = "X-Gateway-Authorization" }}
+[model_providers.gateway.gateway_oauth.backend]
+authorization_url = "{url}/inference/authorize"
+token_url = "{url}/inference/token"
+device_authorization_url = "{url}/inference/devicecode"
+client_id = "inference"
+credentials_store = "file"
+delivery = {{ kind = "header", name = "Authorization" }}
+"#
+        ),
+    )?;
+    for issuer in ["work", "inference"] {
+        Mock::given(method("POST"))
+            .and(path(format!("/{issuer}/token")))
+            .and(body_string_contains(format!("client_id={issuer}")))
+            .respond_with(
+                ResponseTemplate::new(/*s*/ 200).set_body_json(serde_json::json!({
+                    "access_token": format!("{issuer}-access"), "expires_in": 3600,
+                })),
+            )
+            .expect(expected_logins)
+            .mount(gateway)
+            .await;
+    }
+    gateway_server(home.path()).await
+}
+
+async fn mount_chained_endpoints(gateway: &MockServer) -> responses::ResponseMock {
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("x-gateway-authorization", "Bearer work-access"))
+        .and(header("authorization", "Bearer inference-access"))
+        .respond_with(catalog_response())
+        .expect(1..)
+        .mount(gateway)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/usage/me"))
+        .and(header("x-gateway-authorization", "Bearer work-access"))
+        .and(|request: &wiremock::Request| !request.headers.contains_key("authorization"))
+        .respond_with(usage_response())
+        .expect(1..)
+        .mount(gateway)
+        .await;
+    responses::mount_sse_once(gateway, responses::sse_completed("resp-1")).await
+}
+
+async fn sign_in_to_company(server: &mut TestAppServer) -> Result<i64> {
+    let login = server
+        .send_raw_request(
+            "account/gatewayOAuth/login",
+            Some(serde_json::json!({"modelProvider": "gateway"})),
+        )
+        .await?;
+    let company = gateway_login_prompt(server).await?;
+    assert_eq!(company.path(), "/work/authorize");
+    complete_browser_sign_in(company).await?;
+    Ok(login)
+}
+
+async fn sign_in_until_inference_prompt(server: &mut TestAppServer) -> Result<(i64, url::Url)> {
+    let login = sign_in_to_company(server).await?;
+    let upstream = gateway_login_prompt(server).await?;
+    assert_eq!(upstream.path(), "/inference/authorize");
+    Ok((login, upstream))
+}
+
+async fn resume_inference_sign_in(server: &mut TestAppServer) -> Result<()> {
+    let retry = server
+        .send_raw_request("account/gatewayOAuth/login", /*params*/ None)
+        .await?;
+    let remaining = gateway_login_prompt(server).await?;
+    assert_eq!(remaining.path(), "/inference/authorize");
+    complete_browser_sign_in(remaining).await?;
+    let _: GatewayOAuthLoginResponse = server.read_response(retry).await?;
+    Ok(())
+}
+
+async fn assert_gateway_error(
+    server: &mut TestAppServer,
+    request: i64,
+    expected: &str,
+) -> Result<()> {
+    let err = timeout(
+        TIMEOUT,
+        server.read_stream_until_error_message(RequestId::Integer(request)),
+    )
+    .await??;
+    assert!(
+        err.error.message.contains(expected),
+        "{}",
+        err.error.message
+    );
+    Ok(())
+}
+
+async fn assert_model_list_needs_login(server: &mut TestAppServer) -> Result<()> {
+    let list = server.send_list_models_request(Default::default()).await?;
+    assert_gateway_error(server, list, "Gateway sign-in required").await
+}
+
+async fn gateway_turn(server: &mut TestAppServer, thread_id: &str) -> Result<TurnStatus> {
+    let completed = server
+        .start_turn_and_wait_for_completion(TurnStartParams {
+            thread_id: thread_id.to_owned(),
+            input: vec![UserInput::Text {
+                text: "hello".into(),
+                text_elements: vec![],
+            }],
+            ..Default::default()
+        })
+        .await?;
+    Ok(completed.turn.status)
+}
+
+async fn complete_gateway_login(server: &mut TestAppServer) -> Result<()> {
+    let (login, upstream) = sign_in_until_inference_prompt(server).await?;
+    complete_browser_sign_in(upstream).await?;
     let _: GatewayOAuthLoginResponse = server.read_response(login).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn reconnecting_to_an_inactive_gateway_prompts_after_restart() -> Result<()> {
+    let home = TempDir::new()?;
+    let gateway = MockServer::start().await;
+    let mut first = chained_gateway(&home, &gateway, /*expected_logins*/ 2).await?;
+    complete_gateway_login(&mut first).await?;
+    first.shutdown_gracefully().await?;
+
+    // Start with a different provider so startup doesn't read either saved sign-in.
+    let path = home.path().join("config.toml");
+    let config = std::fs::read_to_string(&path)?;
+    std::fs::write(
+        path,
+        config.replace(
+            r#"model_provider = "gateway""#,
+            r#"model_provider = "openai""#,
+        ),
+    )?;
+    let mut restarted = gateway_server(home.path()).await?;
+    complete_gateway_login(&mut restarted).await
+}
+
+#[tokio::test]
+async fn logout_preserves_company_sign_in_while_another_client_signs_in_upstream() -> Result<()> {
+    let home = TempDir::new()?;
+    let gateway = MockServer::start().await;
+    let mut first = chained_gateway(&home, &gateway, /*expected_logins*/ 1).await?;
+    sign_in_until_inference_prompt(&mut first).await?;
+
+    let mut second = gateway_server(home.path()).await?;
+    let logout = second.send_logout_account_request().await?;
+    assert_gateway_error(
+        &mut second,
+        logout,
+        "sign-in for this credential is in progress",
+    )
+    .await?;
+
+    cancel_gateway(&mut first).await?;
+    resume_inference_sign_in(&mut second).await
+}
+
+#[tokio::test]
+async fn chained_gateway_resumes_sign_in_before_sending_model_requests() -> Result<()> {
+    let home = TempDir::new()?;
+    let gateway = MockServer::start().await;
+    let mut server = chained_gateway(&home, &gateway, /*expected_logins*/ 2).await?;
+    let response = mount_chained_endpoints(&gateway).await;
+    let signed_out = read_gateway(&mut server).await?;
+    assert!(!signed_out.supports_device_auth);
+
+    sign_in_until_inference_prompt(&mut server).await?;
+    let progress = read_gateway(&mut server).await?;
+    assert_eq!(progress.status, Some(GatewayOAuthStatus::Started));
+    cancel_gateway(&mut server).await?;
+    // The login RPC can return one device code once only the upstream is missing.
+    assert!(read_gateway(&mut server).await?.supports_device_auth);
+
+    // Model discovery needs both credentials, even after company SSO succeeds.
+    assert_model_list_needs_login(&mut server).await?;
+    let requests = gateway.received_requests().await.unwrap();
+    assert!(requests.iter().all(|r| r.url.path().ends_with("/token")));
+
+    resume_inference_sign_in(&mut server).await?;
+    assert_eq!(
+        read_gateway(&mut server).await?.status,
+        Some(GatewayOAuthStatus::Succeeded)
+    );
+
+    let list = server.send_list_models_request(Default::default()).await?;
+    let models: codex_app_server_protocol::ModelListResponse = server.read_response(list).await?;
+    assert_eq!(models.data[0].id, "gateway-coder");
+    let usage = server.send_get_account_rate_limits_request().await?;
+    let _: codex_app_server_protocol::GetAccountRateLimitsResponse =
+        server.read_response(usage).await?;
+
+    let thread = server.start_thread(ThreadStartParams::default()).await?;
+    assert_eq!(
+        gateway_turn(&mut server, &thread.thread.id).await?,
+        TurnStatus::Completed
+    );
+    let request = response.single_request();
+    assert_eq!(
+        request.header("x-gateway-authorization").as_deref(),
+        Some("Bearer work-access")
+    );
+    assert_eq!(
+        request.header("authorization").as_deref(),
+        Some("Bearer inference-access")
+    );
+
+    // A gateway can reject a locally valid token. Let the user explicitly reconnect.
+    sign_in_until_inference_prompt(&mut server).await?;
+    cancel_gateway(&mut server).await?;
+
+    // The old inference token hasn't expired. Retry must still reopen that
+    // sign-in without repeating the company sign-in that just succeeded.
+    resume_inference_sign_in(&mut server).await?;
+
+    let logout = server.send_logout_account_request().await?;
+    let _: LogoutAccountResponse = server.read_response(logout).await?;
+    assert_eq!(read_gateway(&mut server).await?, signed_out);
     Ok(())
 }
 
@@ -294,21 +572,13 @@ credentials_store = "file"
 "#
         ),
     )?;
-    let model = codex_protocol::openai_models::ModelInfo {
-        visibility: codex_protocol::openai_models::ModelVisibility::List,
-        ..codex_models_manager::model_info::model_info_from_slug("gateway-coder")
-    };
     Mock::given(method("GET"))
         .and(path("/catalog"))
         .and(wiremock::matchers::header(
             "authorization",
             "Bearer gateway-access",
         ))
-        .respond_with(ResponseTemplate::new(/*s*/ 200).set_body_json(
-            codex_protocol::openai_models::ModelsResponse {
-                models: vec![model],
-            },
-        ))
+        .respond_with(catalog_response())
         .expect(1..)
         .mount(&gateway)
         .await;
@@ -985,18 +1255,7 @@ credentials_store = "file"
         ))
     };
     usage
-        .respond_with(
-            ResponseTemplate::new(/*s*/ 200).set_body_json(serde_json::json!({
-                "reached": false,
-                "usage_periods": [{
-                    "period": "month",
-                    "period_start": 1793491200,
-                    "period_end": 1796083200,
-                    "current_usage_amount": {"amount": "8.95", "unit": "usd"},
-                    "effective_usage_limit": {"amount": "10.00", "unit": "usd"}
-                }]
-            })),
-        )
+        .respond_with(usage_response())
         .expect(/*r*/ 2)
         .mount(&gateway)
         .await;
