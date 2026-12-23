@@ -37,6 +37,7 @@ use codex_login::default_client::add_originator_header;
 use codex_login::default_client::default_headers;
 use codex_login::read_openai_api_key_from_env;
 use codex_model_provider::resolve_api_provider;
+use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_prompts::prepare_realtime_backend_prompt;
 use codex_protocol::auth::AuthMode;
@@ -1841,10 +1842,10 @@ async fn prepare_realtime_start(
         && provider
             .gateway_oauth
             .as_ref()
-            .is_some_and(|gateway| gateway.openai_delivery().is_some())
+            .is_some_and(GatewayOAuthConfig::forwards_credentials)
     {
         return Err(CodexErr::InvalidRequest(
-            "To use Realtime voice with gateway_oauth.openai_delivery, start a WebRTC call or attach to an existing call on your gateway.".into(),
+            "To use Realtime voice with forwarded credentials, start a WebRTC call or attach to an existing call on your gateway.".into(),
         ));
     }
     let mut api_provider = provider.to_api_provider(Some(AuthMode::ApiKey))?;

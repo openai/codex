@@ -79,13 +79,21 @@ impl GatewayAuthManager {
                 state.gateway_export(provider, credential_export, owner),
                 delivery.clone(),
             ),
-            GatewayOAuthConfig::OAuth(settings) => {
-                let session = Self::shared_oauth_session(settings, &owner.runtime_config())
-                    .map_err(|_| "failed to create provider OAuth HTTP client".to_string())?;
-                GatewayCredentialSource::OAuth(vec![GatewaySignIn {
-                    session,
-                    deliveries: vec![settings.delivery.clone()],
-                }])
+            GatewayOAuthConfig::OAuth(_) | GatewayOAuthConfig::Named(_) => {
+                let runtime = owner.runtime_config();
+                let mut sign_ins = Vec::new();
+                // Prompt for the gateway's own sign-in first, then the others in name order.
+                if let Some(sso) = config.gateway_sso() {
+                    add_sign_in(&mut sign_ins, sso, &runtime)?;
+                }
+                if let GatewayOAuthConfig::Named(entries) = config {
+                    for (name, settings) in entries {
+                        if name != GatewayOAuthConfig::GATEWAY_SSO {
+                            add_sign_in(&mut sign_ins, settings, &runtime)?;
+                        }
+                    }
+                }
+                GatewayCredentialSource::OAuth(sign_ins)
             }
         };
         Ok(Self {
@@ -163,6 +171,33 @@ impl GatewayAuthManager {
             .map_err(CodexErr::InvalidRequest)?;
         Ok(resolved)
     }
+}
+
+// One saved sign-in can supply several headers. Prompt and refresh once per grant.
+fn add_sign_in(
+    sign_ins: &mut Vec<GatewaySignIn>,
+    settings: &GatewayOAuthSettings,
+    runtime: &AuthRuntimeConfig,
+) -> std::result::Result<(), String> {
+    let session = GatewayAuthManager::shared_oauth_session(settings, runtime)
+        .map_err(|_| "failed to create provider OAuth HTTP client".to_string())?;
+    if let Some(existing) = sign_ins
+        .iter_mut()
+        .find(|sign_in| sign_in.session.shares_credentials_with(session.config()))
+    {
+        // The storage key omits the redirect port and device URL. Two different
+        // login flows would overwrite each other's saved token.
+        if existing.session.config() != session.config() {
+            return Err("Sign-ins sharing a credential must use the same redirect_port and device_authorization_url".into());
+        }
+        existing.deliveries.push(settings.delivery.clone());
+    } else {
+        sign_ins.push(GatewaySignIn {
+            session,
+            deliveries: vec![settings.delivery.clone()],
+        });
+    }
+    Ok(())
 }
 
 fn gateway_auth_error(error: std::io::Error) -> CodexErr {

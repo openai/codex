@@ -10,6 +10,7 @@ use codex_keyring_store::KeyringStore;
 use codex_login::AuthManager;
 use codex_login::GatewayAuthConfig;
 use codex_login::OAuthSessionManager;
+use codex_model_provider_info::GatewayOAuthSettings;
 use codex_model_provider_info::ModelProviderInfo;
 use codex_model_provider_info::OAuthCredentialsStore;
 use codex_secrets::LocalSecretsNamespace;
@@ -70,6 +71,14 @@ pub fn seed_gateway_auth(
     else {
         panic!("expected gateway OAuth test configuration")
     };
+    seed_gateway_sign_in(config, primary, token)
+}
+
+pub(crate) fn seed_gateway_sign_in(
+    config: GatewayOAuthSettings,
+    primary: &AuthManager,
+    token: serde_json::Value,
+) -> Arc<OAuthSessionManager> {
     let runtime = primary.runtime_config();
     let oauth = GatewayAuthConfig {
         authorization_url: config.authorization_url,

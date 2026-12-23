@@ -186,7 +186,9 @@ pub struct ModelProviderInfo {
     pub experimental_bearer_token: Option<RedactedString>,
     /// Command-backed bearer-token configuration for this provider.
     pub auth: Option<ModelProviderAuthInfo>,
-    /// Gateway access token from OAuth or a credential export command.
+    /// OAuth settings, a table of named OAuth sign-ins, or a credential export command.
+    /// Named sign-ins send distinct headers for model discovery and inference. When
+    /// usage_url is configured, name the gateway's own sign-in gateway_sso.
     pub gateway_oauth: Option<GatewayOAuthConfig>,
     /// AWS SigV4 auth configuration for this provider.
     pub aws: Option<ModelProviderAwsAuthInfo>,

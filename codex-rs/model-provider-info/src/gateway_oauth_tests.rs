@@ -19,9 +19,10 @@ client_id = "codex"
 fn parses_header_and_cookie_delivery() {
     let header = provider("delivery = { kind = 'header', name = 'x-gateway-auth' }");
     assert_eq!(header.validate(), Ok(()));
+    let oauth = header.gateway_oauth.unwrap();
     assert_eq!(
-        header.gateway_oauth.as_ref().unwrap().delivery(),
-        &GatewayOAuthDelivery::Header {
+        oauth.gateway_sso().unwrap().delivery,
+        GatewayOAuthDelivery::Header {
             name: "x-gateway-auth".into(),
             scheme: "Bearer".into(),
         }
@@ -31,6 +32,53 @@ fn parses_header_and_cookie_delivery() {
     assert_eq!(
         toml::from_str::<ModelProviderInfo>(&toml::to_string(&cookie).unwrap()).unwrap(),
         cookie
+    );
+}
+
+#[test]
+fn named_gateway_credentials_require_unique_headers_and_one_origin() {
+    let config = r#"
+base_url = "https://gateway.example.test/v1"
+[gateway_oauth.gateway_sso]
+authorization_url = "https://login.example.test/authorize"
+token_url = "https://login.example.test/token"
+client_id = "codex"
+delivery = { kind = "header", name = "X-Work" }
+[gateway_oauth.inference]
+authorization_url = "https://upstream.example.test/authorize"
+token_url = "https://upstream.example.test/token"
+client_id = "upstream"
+delivery = { kind = "header", name = "X-Inference" }
+"#;
+    let mut provider: ModelProviderInfo = toml::from_str(config).unwrap();
+    assert_eq!(provider.validate(), Ok(()));
+    provider.model_catalog_url = Some("https://elsewhere.example.test/models".into());
+    assert!(provider.validate().unwrap_err().contains("same scheme"));
+
+    // Two names can use one grant, but must agree on how to sign in.
+    let aliases = config
+        .replace("upstream.example.test", "login.example.test")
+        .replace("\"upstream\"", "\"codex\"");
+    let mut shared: ModelProviderInfo = toml::from_str(&aliases).unwrap();
+    assert_eq!(shared.validate(), Ok(()));
+    shared.name = crate::GCP_PROVIDER_NAME.to_owned();
+    assert!(
+        shared
+            .validate()
+            .unwrap_err()
+            .contains("built-in authentication")
+    );
+    let conflict: ModelProviderInfo =
+        toml::from_str(&format!("{aliases}\nredirect_port = 1455")).unwrap();
+    assert!(conflict.validate().unwrap_err().contains("redirect_port"));
+
+    let collision: ModelProviderInfo =
+        toml::from_str(&config.replace("X-Inference", "x-WORK")).unwrap();
+    assert!(
+        collision
+            .validate()
+            .unwrap_err()
+            .contains("Multiple credentials")
     );
 }
 

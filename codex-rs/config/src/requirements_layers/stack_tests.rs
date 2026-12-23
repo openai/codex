@@ -1431,9 +1431,10 @@ name = "X-Gateway-Authorization"
             provider.usage_url.as_deref().map(String::as_str),
             Some("https://gateway.example/v1/usage/me")
         );
+        let oauth = provider.gateway_oauth.as_ref().unwrap();
         assert_eq!(
-            provider.gateway_oauth.as_ref().unwrap().delivery(),
-            &codex_model_provider_info::GatewayOAuthDelivery::Header {
+            oauth.gateway_sso().unwrap().delivery,
+            codex_model_provider_info::GatewayOAuthDelivery::Header {
                 name: "X-Gateway-Authorization".into(),
                 scheme: "Bearer".into(),
             }

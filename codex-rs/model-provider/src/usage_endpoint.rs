@@ -16,6 +16,7 @@ use codex_http_client::HttpClientFactory;
 use codex_login::AuthManager;
 use codex_login::default_client::ClientRedirectPolicy;
 use codex_login::default_client::create_client_for_route_async;
+use codex_model_provider_info::GatewayOAuthConfig;
 use codex_model_provider_info::ModelProviderInfo;
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,8 +36,24 @@ pub async fn read_provider_usage(
         .as_deref()
         .ok_or("missing usage_url")?
         .clone();
+    // With named sign-ins, the gateway needs only `gateway_sso` to report usage.
+    // Keep tokens for ChatGPT and other gateways out of this request.
+    let usage_provider = if let Some(GatewayOAuthConfig::Named(sign_ins)) = &info.gateway_oauth {
+        let mut sso = sign_ins[GatewayOAuthConfig::GATEWAY_SSO].clone();
+        sso.openai_delivery = None;
+        ModelProviderInfo {
+            name: info.name.clone(),
+            base_url: info.base_url.clone(),
+            query_params: info.query_params.clone(),
+            gateway_oauth: Some(GatewayOAuthConfig::OAuth(sso)),
+            ..Default::default()
+        }
+    } else {
+        info.clone()
+    };
     tokio::time::timeout(USAGE_TIMEOUT, async {
-        let provider = create_model_provider(info.clone(), Some(Arc::clone(&owner)));
+        let provider = create_model_provider(usage_provider, Some(Arc::clone(&owner)));
+        let info = provider.info();
         let manager = provider
             .gateway_auth_manager()
             .map_err(|_| "Could not initialize gateway authentication")?

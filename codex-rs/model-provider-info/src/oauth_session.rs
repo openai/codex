@@ -23,7 +23,7 @@ pub struct OAuthSessionConfig {
     pub credentials_store: OAuthCredentialsStore,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum OAuthCredentialsStore {
     /// Encrypt credentials using a passphrase kept in the OS keyring.

@@ -1022,7 +1022,7 @@ impl ModelClient {
             // The voice WebSocket defaults to OpenAI. Clearing usage_url below also enables
             // voice for existing gateways, so check their destination before sending credentials.
             if let Some(gateway) = &info.gateway_oauth
-                && (gateway.openai_delivery().is_some() || info.usage_url.is_some())
+                && (gateway.forwards_credentials() || info.usage_url.is_some())
                 && info
                     .base_url
                     .as_deref()

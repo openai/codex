@@ -2253,6 +2253,13 @@
           "$ref": "#/definitions/GatewayOAuthSettings"
         },
         {
+          "additionalProperties": {
+            "$ref": "#/definitions/GatewayOAuthSettings"
+          },
+          "description": "All named sign-ins are required. Each supplies a different request header.",
+          "type": "object"
+        },
+        {
           "additionalProperties": false,
           "properties": {
             "credential_export": {
@@ -3721,7 +3728,7 @@
               "$ref": "#/definitions/GatewayOAuthConfig"
             }
           ],
-          "description": "Gateway access token from OAuth or a credential export command."
+          "description": "OAuth settings, a table of named OAuth sign-ins, or a credential export command. Named sign-ins send distinct headers for model discovery and inference. When usage_url is configured, name the gateway's own sign-in gateway_sso."
         },
         "http_headers": {
           "additionalProperties": {

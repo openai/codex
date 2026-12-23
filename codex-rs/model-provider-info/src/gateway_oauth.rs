@@ -1,6 +1,9 @@
 //! Gateway credentials and their delivery alongside the provider's primary authentication.
 
 use codex_client::CHATGPT_ACCOUNT_ID_HEADER;
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fmt;
 
 use codex_http_client::validate_endpoint_url;
@@ -33,10 +36,12 @@ const RESERVED_GATEWAY_OAUTH_HEADER_PREFIXES: &[&str] =
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "choose one gateway credential source: credential_export or OAuth settings (authorization_url, token_url, and client_id)"
+    expecting = "choose one gateway credential source: credential_export, OAuth settings (authorization_url, token_url, and client_id), or a table of named OAuth settings"
 )]
 pub enum GatewayOAuthConfig {
     OAuth(GatewayOAuthSettings),
+    /// All named sign-ins are required. Each supplies a different request header.
+    Named(BTreeMap<String, GatewayOAuthSettings>),
     Export {
         /// Command that prints a gateway access token.
         credential_export: CredentialExportConfig,
@@ -83,9 +88,7 @@ fn is_keyring(store: &OAuthCredentialsStore) -> bool {
 
 impl fmt::Debug for GatewayOAuthConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GatewayOAuthConfig")
-            .field("delivery", self.delivery())
-            .finish_non_exhaustive()
+        f.debug_struct("GatewayOAuthConfig").finish_non_exhaustive()
     }
 }
 
@@ -183,24 +186,38 @@ fn bearer_scheme() -> String {
 }
 
 impl GatewayOAuthConfig {
-    pub fn delivery(&self) -> &GatewayOAuthDelivery {
+    /// With `[gateway]`, this name is reserved for the device's Gateway sign-in.
+    pub const GATEWAY_SSO: &str = "gateway_sso";
+
+    /// For named sign-ins, usage and telemetry need only the gateway's own credential.
+    pub fn gateway_sso(&self) -> Option<&GatewayOAuthSettings> {
         match self {
-            Self::OAuth(settings) => &settings.delivery,
-            Self::Export { delivery, .. } => delivery,
+            Self::OAuth(settings) => Some(settings),
+            Self::Named(settings) => settings.get(Self::GATEWAY_SSO),
+            Self::Export { .. } => None,
         }
     }
 
     pub fn openai_delivery(&self) -> Option<&OpenAiDelivery> {
         match self {
             Self::OAuth(settings) => settings.openai_delivery.as_deref(),
+            Self::Named(settings) => settings
+                .values()
+                .find_map(|oauth| oauth.openai_delivery.as_deref()),
             Self::Export {
                 openai_delivery, ..
             } => openai_delivery.as_deref(),
         }
     }
 
+    /// Named sign-ins and `openai_delivery` can put credentials in custom headers.
+    /// Keep those requests on the configured gateway, even with one named sign-in.
+    pub fn forwards_credentials(&self) -> bool {
+        matches!(self, Self::Named(_)) || self.openai_delivery().is_some()
+    }
+
     pub fn rejects_redirects(&self) -> bool {
-        self.uses_credential_export() || self.openai_delivery().is_some()
+        self.uses_credential_export() || self.forwards_credentials()
     }
 
     pub fn uses_credential_export(&self) -> bool {
@@ -209,7 +226,10 @@ impl GatewayOAuthConfig {
 
     /// Send the gateway bearer only to the configured endpoint.
     pub fn requires_gateway_origin(&self) -> bool {
-        self.delivery().is_authorization_bearer() || self.uses_credential_export()
+        match self {
+            Self::OAuth(settings) => settings.delivery.is_authorization_bearer(),
+            Self::Export { .. } | Self::Named(_) => true,
+        }
     }
 
     pub(crate) fn validate(&self, provider: &ModelProviderInfo) -> Result<(), String> {
@@ -221,27 +241,6 @@ impl GatewayOAuthConfig {
             .as_deref()
             .ok_or("gateway_oauth requires base_url")?;
         let gateway = validate_endpoint_url(base_url, "base_url")?;
-        match self {
-            Self::Export {
-                credential_export, ..
-            } => credential_export.validate("gateway_oauth.credential_export")?,
-            Self::OAuth(settings) => {
-                validate_endpoint_url(
-                    &settings.authorization_url,
-                    "gateway_oauth.authorization_url",
-                )?;
-                if let Some(url) = &settings.device_authorization_url {
-                    validate_endpoint_url(url, "gateway_oauth.device_authorization_url")?;
-                }
-                validate_endpoint_url(&settings.token_url, "gateway_oauth.token_url")?;
-                if settings.client_id.trim().is_empty() || settings.redirect_port == Some(0) {
-                    return Err(
-                        "gateway_oauth requires a nonempty client_id and a nonzero redirect_port"
-                            .into(),
-                    );
-                }
-            }
-        }
         if self.requires_gateway_origin() {
             for (field, target) in [
                 ("model_catalog_url", provider.model_catalog_url.as_deref()),
@@ -256,17 +255,101 @@ impl GatewayOAuthConfig {
                 }
             }
         }
-        let openai_header = self
-            .openai_delivery()
+        let mut claimed_headers = HashSet::new();
+        match self {
+            Self::Export {
+                credential_export,
+                delivery,
+                openai_delivery,
+            } => {
+                credential_export.validate("gateway_oauth.credential_export")?;
+                delivery.validate(provider, openai_delivery.as_deref(), &mut claimed_headers)?;
+            }
+            Self::OAuth(settings) => settings.validate(provider, &mut claimed_headers)?,
+            Self::Named(sign_ins) => {
+                if provider.is_gcp() {
+                    return Err("Named gateway sign-ins require a custom provider name. Google Cloud Vertex AI uses built-in authentication.".into());
+                }
+                if sign_ins.is_empty() || sign_ins.keys().any(|name| name.trim().is_empty()) {
+                    return Err(
+                        "gateway_oauth requires at least one sign-in with a nonempty name".into(),
+                    );
+                }
+                if provider.usage_url.is_some() && self.gateway_sso().is_none() {
+                    return Err("usage_url requires a gateway_oauth.gateway_sso sign-in".into());
+                }
+                let mut login_flows = HashMap::new();
+                // Run the single sign-in checks for each entry. Share `claimed_headers`
+                // so one sign-in can't overwrite another's credential.
+                for (name, settings) in sign_ins {
+                    settings
+                        .validate(provider, &mut claimed_headers)
+                        .map_err(|err| format!("gateway_oauth.{name}: {err}"))?;
+
+                    // The credential store doesn't distinguish callback ports or device
+                    // endpoints. Reject conflicting login flows before caching the policy.
+                    let grant = (
+                        &settings.authorization_url,
+                        &settings.token_url,
+                        &settings.client_id,
+                        settings.resource.as_deref().unwrap_or_default(),
+                        &settings.scopes,
+                        settings.credentials_store,
+                    );
+                    let flow = (settings.redirect_port, &settings.device_authorization_url);
+                    if login_flows
+                        .insert(grant, flow)
+                        .is_some_and(|other| other != flow)
+                    {
+                        return Err(format!(
+                            "gateway_oauth.{name}: sign-ins sharing a credential must use the same redirect_port and device_authorization_url"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl GatewayOAuthSettings {
+    fn validate(
+        &self,
+        provider: &ModelProviderInfo,
+        claimed_headers: &mut HashSet<HeaderName>,
+    ) -> Result<(), String> {
+        validate_endpoint_url(&self.authorization_url, "gateway_oauth.authorization_url")?;
+        if let Some(url) = &self.device_authorization_url {
+            validate_endpoint_url(url, "gateway_oauth.device_authorization_url")?;
+        }
+        validate_endpoint_url(&self.token_url, "gateway_oauth.token_url")?;
+        if self.client_id.trim().is_empty() || self.redirect_port == Some(0) {
+            return Err(
+                "gateway_oauth requires a nonempty client_id and a nonzero redirect_port".into(),
+            );
+        }
+        self.delivery
+            .validate(provider, self.openai_delivery.as_deref(), claimed_headers)
+    }
+}
+
+impl GatewayOAuthDelivery {
+    fn validate(
+        &self,
+        provider: &ModelProviderInfo,
+        openai_delivery: Option<&OpenAiDelivery>,
+        claimed_headers: &mut HashSet<HeaderName>,
+    ) -> Result<(), String> {
+        let openai_header = openai_delivery
             .map(OpenAiDelivery::header_name)
             .transpose()
             .map_err(|reason| format!("gateway_oauth.openai_delivery {reason}"))?;
         if openai_header.is_some()
-            && !(provider.requires_openai_auth && self.delivery().is_authorization_bearer())
+            && !(provider.requires_openai_auth && self.is_authorization_bearer())
         {
             return Err("gateway_oauth.openai_delivery requires requires_openai_auth = true and gateway delivery in Authorization.".into());
         }
-        let gateway_header = if self.delivery().is_authorization_bearer() {
+        let gateway_header = if self.is_authorization_bearer() {
             if provider.is_gcp() {
                 return Err("Google Cloud uses the Authorization header for its own token. Remove gateway_oauth to use the built-in Google Cloud provider".into());
             }
@@ -285,8 +368,7 @@ impl GatewayOAuthConfig {
             }
             http::header::AUTHORIZATION
         } else {
-            self.delivery()
-                .secondary_header()
+            self.secondary_header()
                 .map_err(|reason| format!("gateway_oauth.delivery {reason}"))?
         };
         if let Some(name) = provider
@@ -309,6 +391,13 @@ impl GatewayOAuthConfig {
             return Err(format!(
                 "The {name} header is also set in http_headers or env_http_headers. Remove the duplicate header or choose a different gateway delivery."
             ));
+        }
+        for header in std::iter::once(gateway_header).chain(openai_header) {
+            if !claimed_headers.insert(header.clone()) {
+                return Err(format!(
+                    "Multiple credentials use the {header} header. Choose a different gateway_oauth delivery for each sign-in."
+                ));
+            }
         }
         Ok(())
     }

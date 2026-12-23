@@ -7,6 +7,7 @@ use codex_core::config::Config;
 use codex_features::RuntimeAuthMode;
 use codex_login::AuthManager;
 use codex_model_provider::SharedModelProvider;
+use codex_model_provider_info::GatewayOAuthConfig;
 use codex_otel::SessionTelemetry;
 use codex_protocol::ThreadId;
 use codex_protocol::auth::AuthMode;
@@ -454,7 +455,7 @@ impl WorkerRuntime {
                     .info()
                     .gateway_oauth
                     .as_ref()
-                    .is_some_and(|gateway| gateway.openai_delivery().is_some())
+                    .is_some_and(GatewayOAuthConfig::forwards_credentials)
                 {
                     return Ok(None);
                 }

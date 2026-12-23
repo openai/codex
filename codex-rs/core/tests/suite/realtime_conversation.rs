@@ -227,7 +227,7 @@ async fn realtime_gateway_auth_requires_webrtc_or_an_existing_call() -> Result<(
     .await;
     assert_eq!(
         message,
-        "To use Realtime voice with gateway_oauth.openai_delivery, start a WebRTC call or attach to an existing call on your gateway."
+        "To use Realtime voice with forwarded credentials, start a WebRTC call or attach to an existing call on your gateway."
     );
     server.verify().await;
     Ok(())

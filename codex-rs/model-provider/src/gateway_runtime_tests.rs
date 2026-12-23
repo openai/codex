@@ -211,26 +211,50 @@ async fn logout_blocks_http_retry_and_handshake_headers() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
+fn chained_gateway_info() -> ModelProviderInfo {
+    let mut info = gateway_info(
+        "https://gateway.example.test",
+        "https://gateway.example.test/models",
+    );
+    let Some(GatewayOAuthConfig::OAuth(company)) = info.gateway_oauth.take() else {
+        unreachable!()
+    };
+    let inference = GatewayOAuthSettings {
+        client_id: "inference".into(),
+        delivery: GatewayOAuthDelivery::default(),
+        ..company.clone()
+    };
+    info.requires_openai_auth = false;
+    info.gateway_oauth = Some(GatewayOAuthConfig::Named(
+        [
+            ("gateway_sso".into(), company),
+            ("inference".into(), inference),
+        ]
+        .into(),
+    ));
+    info
+}
+
 #[tokio::test]
-async fn local_logout_invalidates_queued_work_without_changing_the_primary_account() {
+async fn upstream_logout_invalidates_queued_work_without_changing_the_primary_account() {
     let home = tempfile::tempdir().unwrap();
     let primary = AuthManager::from_auth_for_testing_with_home(
         CodexAuth::from_api_key("unchanged"),
         home.path().to_path_buf(),
     );
-    let mut info = gateway_info(
-        "https://gateway.example.test",
-        "https://gateway.example.test/models",
-    );
-    info.requires_openai_auth = false;
-    let seed = |id: &str| {
-        crate::test_support::seed_gateway_auth(
-            &info,
+    let info = chained_gateway_info();
+    let Some(GatewayOAuthConfig::Named(sign_ins)) = &info.gateway_oauth else {
+        unreachable!()
+    };
+    let seed = |name: &str, id: &str| {
+        crate::shared_state::test_support::seed_gateway_sign_in(
+            sign_ins[name].clone(),
             &primary,
             json!({"authorization_id": id, "access_token": id, "expires_at": i64::MAX}),
         )
     };
-    let _live = seed("first");
+    let _company = seed("gateway_sso", "company");
+    let _live = seed("inference", "first");
     let provider = ConfiguredModelProvider::new(
         info.clone(),
         Some(primary.clone()),
@@ -246,11 +270,18 @@ async fn local_logout_invalidates_queued_work_without_changing_the_primary_accou
     };
     let account = primary.auth_owner();
     let queued = crate::request_auth_owner(&provider).unwrap();
-    assert_eq!(resolve().await.unwrap().auth_owner.as_ref(), Some(&queued));
+    let prepared = resolve().await.unwrap();
+    assert_eq!(prepared.auth_owner.as_ref(), Some(&queued));
+    let headers = || prepared.api_auth.apply_auth_headers(HeaderMap::new());
+    assert_eq!(headers().await.unwrap()["authorization"], "Bearer first");
 
-    let peer = seed("first");
+    let peer = seed("inference", "first");
     assert!(peer.logout().await.unwrap());
-    let _replacement = seed("second");
+    tokio::time::timeout(std::time::Duration::from_secs(/*secs*/ 2), queued.changed())
+        .await
+        .unwrap();
+    assert!(headers().await.is_err());
+    let _replacement = seed("inference", "second");
     // A late result can arrive before this client has resolved another request.
     assert!(!queued.is_current());
     let current = resolve().await.unwrap().auth_owner.unwrap();
