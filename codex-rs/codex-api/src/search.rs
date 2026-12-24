@@ -19,12 +19,6 @@ pub fn search_mcp_resource_action(uri: &str) -> Option<&str> {
     .then_some(action)
 }
 
-/// Host settings captured for an issuing model step.
-pub struct SearchMcpSettings {
-    pub allowed_domains: Option<Vec<String>>,
-    pub ephemeral: bool,
-}
-
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SearchRequest {
     pub id: String,
