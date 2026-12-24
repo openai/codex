@@ -32,7 +32,6 @@ use super::PackageLookup;
 use super::SKILLS_NAMESPACE;
 use super::SkillToolAuthority;
 use super::SkillToolContext;
-use super::pagination_cursor;
 use super::parse_args;
 use super::parse_pagination_cursor;
 use super::serialized_len;
@@ -40,6 +39,7 @@ use super::skill_function_tool;
 use super::skill_json_output;
 use super::skill_tool_name;
 use super::validate_handle;
+use super::value_fingerprint;
 
 const TOOL_NAME: &str = "read";
 const MAX_INSTALLATION_METADATA_BYTES: usize = 1024;
@@ -443,16 +443,14 @@ impl ToolExecutor for ReadTool {
                     &metadata,
                     start,
                     response_byte_budget,
-                    |offset| {
+                    || {
+                        let contents = result.contents.as_str();
                         if step.host_reads.is_some() {
-                            pagination_cursor(&(route, result.contents.as_str()), offset)
+                            value_fingerprint(&(route, contents))
                         } else if step.discovery_v2 {
-                            pagination_cursor(
-                                &(&source, &package, result.contents.as_str()),
-                                offset,
-                            )
+                            value_fingerprint(&(&source, &package, contents))
                         } else {
-                            pagination_cursor(result.contents.as_str(), offset)
+                            value_fingerprint(contents)
                         }
                     },
                 )
@@ -579,7 +577,7 @@ fn page_response(
     metadata: &ReadMetadata,
     start: usize,
     max_response_bytes: usize,
-    cursor_at: impl Fn(usize) -> String,
+    cursor_fingerprint: impl FnOnce() -> u64,
 ) -> Result<ReadResponse<ReadMetadata>, FunctionCallError> {
     let response = |end, next_cursor| ReadResponse {
         resource: resource.to_string(),
@@ -592,13 +590,14 @@ fn page_response(
         return Ok(complete);
     }
 
+    let fingerprint = cursor_fingerprint();
     let mut lower = start;
     let mut upper = contents.len();
     let mut best = None;
     while lower < upper {
         // Probe strictly above lower so a multibyte character cannot stall the search.
         let end = contents.ceil_char_boundary(lower.midpoint(upper).saturating_add(1));
-        let candidate = response(end, Some(cursor_at(end)));
+        let candidate = response(end, Some(format!("{fingerprint:016x}:{end}")));
         if serialized_len(&candidate)? <= max_response_bytes {
             lower = end;
             best = Some(candidate);

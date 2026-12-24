@@ -503,10 +503,6 @@ fn is_bounded_handle(value: &str, max_bytes: usize) -> bool {
     !value.is_empty() && value.len() <= max_bytes && !value.chars().any(char::is_control)
 }
 
-fn pagination_cursor(value: &(impl Hash + ?Sized), offset: usize) -> String {
-    format!("{:016x}:{offset}", value_fingerprint(value))
-}
-
 fn parse_pagination_cursor(
     cursor: Option<&str>,
     value: &(impl Hash + ?Sized),
