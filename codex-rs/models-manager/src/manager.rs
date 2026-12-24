@@ -203,6 +203,13 @@ pub trait ModelsManager: fmt::Debug + Send + Sync {
         None
     }
 
+    /// Wakes the picker on a provider response, cache load, access denial or discovery opt-out.
+    /// The value starts false and stays true after the first update. Only a provider
+    /// response can confirm access, so cache reads don't wake `model_catalog_updates`.
+    fn model_list_updates(&self) -> Option<watch::Receiver<bool>> {
+        None
+    }
+
     /// Latest successful provider response, only while its credentials are still current.
     fn refreshed_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
         None
@@ -457,6 +464,7 @@ pub struct OpenAiModelsManager {
     originator_managers: std::sync::Mutex<HashMap<ModelCatalogOriginator, SharedModelsManager>>,
     remote_models: RwLock<CatalogState>,
     catalog_updates: watch::Sender<Option<Arc<RefreshedModelCatalog>>>,
+    list_updates: watch::Sender<bool>,
     settings: ModelCatalogSettings,
     endpoint_client: SharedModelsEndpointClient,
     catalog_source: CatalogSource,
@@ -521,6 +529,7 @@ impl OpenAiModelsManager {
         Self {
             originator_managers: std::sync::Mutex::new(HashMap::new()),
             catalog_updates: watch::Sender::new(None),
+            list_updates: watch::Sender::new(false),
             remote_models: RwLock::new(CatalogState::bundled(ModelsCacheEntry {
                 fetched_at: Utc::now(),
                 etag: None,
@@ -616,6 +625,10 @@ impl ModelsManager for OpenAiModelsManager {
 
     fn model_catalog_updates(&self) -> Option<watch::Receiver<Option<Arc<RefreshedModelCatalog>>>> {
         Some(self.catalog_updates.subscribe())
+    }
+
+    fn model_list_updates(&self) -> Option<watch::Receiver<bool>> {
+        Some(self.list_updates.subscribe())
     }
 
     fn refreshed_model_catalog(&self) -> Option<Arc<[ModelInfo]>> {
@@ -990,6 +1003,8 @@ impl OpenAiModelsManager {
         // Otherwise even a matching cache from an earlier run would bypass bundled-only behavior.
         // Command-auth providers retain their existing discovery behavior.
         if self.api_key_discovery_disabled() {
+            // Turning discovery off can hide previously listed models without a fetch.
+            self.list_updates.send_replace(true);
             return Ok(Resolution::Disabled);
         }
         let should_refresh = self.should_refresh_models().await;
@@ -1072,6 +1087,7 @@ impl OpenAiModelsManager {
                         let CatalogState {
                             entry: current,
                             provider_model_ids,
+                            denied_identity,
                             initialized,
                             ..
                         } = &mut *current;
@@ -1079,6 +1095,7 @@ impl OpenAiModelsManager {
                             return Err(error);
                         }
                         // Keep this failure in memory even if persistent invalidation fails.
+                        denied_identity.clone_from(&request_identity);
                         current.fetched_at = DateTime::<Utc>::MIN_UTC;
                         current.models.clear();
                         provider_model_ids.clear();
@@ -1092,6 +1109,7 @@ impl OpenAiModelsManager {
                         }
                         *initialized = true;
                         self.catalog_updates.send_replace(None);
+                        self.list_updates.send_replace(true);
                     }
                     if let Some(identity) = request_identity
                         && let Some(cache) = self.settings.cache.as_ref()
@@ -1231,6 +1249,9 @@ impl OpenAiModelsManager {
         }
         catalog.generation = current.generation.wrapping_add(1);
         *current = catalog;
+        // Another process can save new choices to disk. Once we load them, the
+        // next inference may see a matching ETag and skip the network refresh.
+        self.list_updates.send_replace(true);
         true
     }
 
@@ -1242,14 +1263,9 @@ impl OpenAiModelsManager {
         let client_version = crate::client_version_to_whole();
         info!(client_version, "models cache: evaluating cache eligibility");
         let identity = self.endpoint_client.identity()?;
-        {
-            let current = self.remote_models.read().await;
-            // An access rejection must not be replaced by stale cache data if invalidation failed.
-            if current.entry.fetched_at == DateTime::<Utc>::MIN_UTC
-                && current.entry.identity.as_ref() == Some(&identity)
-            {
-                return None;
-            }
+        // A client may reread the list while we're still clearing the disk cache.
+        if self.remote_models.read().await.denied_identity.as_ref() == Some(&identity) {
+            return None;
         }
         let (cache_entry, layer) = match cache.load_with_source(&client_version).await {
             Ok(Some(cache_entry)) => cache_entry,
@@ -1280,6 +1296,10 @@ impl OpenAiModelsManager {
             return None;
         }
         let mut current = self.remote_models.write().await;
+        // Access may have been revoked while the cache was loading.
+        if current.denied_identity.as_ref() == Some(&identity) {
+            return None;
+        }
         if mode == CatalogLoadMode::Initialize && self.catalog_is_initialized(&current) {
             return Some(Resolution::Snapshot);
         }

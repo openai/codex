@@ -3487,6 +3487,18 @@
       ],
       "type": "string"
     },
+    "ModelListChangedNotification": {
+      "description": "The default provider or its model list changed. Repeat `model/list` with the same filters and no `cursor` to start from the first page.",
+      "properties": {
+        "modelProvider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "modelProvider"
+      ],
+      "type": "object"
+    },
     "ModelRerouteReason": {
       "enum": [
         "highRiskCyberActivity"
@@ -9035,6 +9047,26 @@
         "params"
       ],
       "title": "App/list/updatedNotification",
+      "type": "object"
+    },
+    {
+      "properties": {
+        "method": {
+          "enum": [
+            "model/list/changed"
+          ],
+          "title": "Model/list/changedNotificationMethod",
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ModelListChangedNotification"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "title": "Model/list/changedNotification",
       "type": "object"
     },
     {

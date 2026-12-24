@@ -47,12 +47,16 @@ async fn catalog_origins_survive_reload_and_auth_change() {
         );
 
         let restarted = openai_manager_for_tests(home.path().to_path_buf(), endpoint.clone());
+        let provider_updates = restarted.model_catalog_updates().unwrap();
+        let list_updates = restarted.model_list_updates().unwrap();
         assert_eq!(
             restarted
                 .model_catalog_with_origins(RefreshStrategy::Offline, DEFAULT_HTTP_CLIENT_FACTORY)
                 .await,
             catalog
         );
+        assert!(list_updates.has_changed().unwrap());
+        assert!(!provider_updates.has_changed().unwrap());
         assert_eq!(endpoint.fetch_count(), 1);
         assert!(
             restarted.refreshed_model_catalog().is_none(),

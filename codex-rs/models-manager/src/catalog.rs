@@ -28,6 +28,9 @@ pub(crate) struct SelectedCatalog<'a> {
 pub(crate) struct CatalogState {
     pub entry: ModelsCacheEntry,
     pub provider_model_ids: HashSet<String>,
+    // When discovery is optional, a denial clears the catalog identity so we can
+    // show bundled models. Keep the denied identity to skip its stale disk cache.
+    pub denied_identity: Option<String>,
     // Distinguishes a successfully loaded empty catalog from the initial bundled seed.
     pub initialized: bool,
     pub generation: u64,
@@ -38,6 +41,7 @@ impl CatalogState {
         Self {
             entry,
             provider_model_ids: HashSet::new(),
+            denied_identity: None,
             initialized: false,
             generation: 0,
         }
@@ -53,6 +57,7 @@ impl CatalogState {
         Self {
             entry,
             provider_model_ids,
+            denied_identity: None,
             initialized: true,
             generation: 0,
         }

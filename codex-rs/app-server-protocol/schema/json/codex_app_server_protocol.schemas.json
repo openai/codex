@@ -5962,6 +5962,26 @@
           "properties": {
             "method": {
               "enum": [
+                "model/list/changed"
+              ],
+              "title": "Model/list/changedNotificationMethod",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/definitions/v2/ModelListChangedNotification"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "title": "Model/list/changedNotification",
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "enum": [
                 "remoteControl/status/changed"
               ],
               "title": "RemoteControl/status/changedNotificationMethod",
@@ -17445,6 +17465,20 @@
         "required": [
           "message"
         ],
+        "type": "object"
+      },
+      "ModelListChangedNotification": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "The default provider or its model list changed. Repeat `model/list` with the same filters and no `cursor` to start from the first page.",
+        "properties": {
+          "modelProvider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "modelProvider"
+        ],
+        "title": "ModelListChangedNotification",
         "type": "object"
       },
       "ModelListParams": {

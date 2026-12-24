@@ -1,0 +1,14 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "description": "The default provider or its model list changed. Repeat `model/list` with the same filters and no `cursor` to start from the first page.",
+  "properties": {
+    "modelProvider": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "modelProvider"
+  ],
+  "title": "ModelListChangedNotification",
+  "type": "object"
+}

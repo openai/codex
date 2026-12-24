@@ -230,6 +230,15 @@ pub struct ModelListResponse {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(export_to = "v2/")]
+/// The default provider or its model list changed. Repeat `model/list` with
+/// the same filters and no `cursor` to start from the first page.
+pub struct ModelListChangedNotification {
+    pub model_provider: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export_to = "v2/")]
 pub struct ModelReroutedNotification {
     pub thread_id: String,
     pub turn_id: String,
