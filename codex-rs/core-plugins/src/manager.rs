@@ -296,6 +296,8 @@ pub struct EffectivePluginsChange {
     pub metadata_change_id: Option<uuid::Uuid>,
     /// Hook verification alone doesn't change the plugin inventory.
     pub hook_trust_only: bool,
+    /// A manual list is waiting to refresh the runtimes before it replies.
+    pub manual_refresh_pending: bool,
     /// Remote bundles installed or checked by background installed-plugin sync.
     pub materialized_remote_plugins: Vec<RemotePluginMaterialization>,
 }
@@ -532,6 +534,8 @@ struct NonCuratedCacheRefreshState {
     // Keep this request while it runs so a matching list can reuse it. If a different list
     // replaces it, the worker finishes its current pass before handling the newer one.
     pending_configured_plugins_refresh: Option<NonCuratedCacheRefreshRequest>,
+    // A manual refresh can cover or replace a background list's request.
+    pending_notification: Option<EffectivePluginsChangedCallback>,
     last_refreshed: Option<NonCuratedCacheRefreshRequest>,
     in_flight: bool,
 }
@@ -2202,6 +2206,7 @@ impl PluginsManager {
                             on_effective_plugins_changed(EffectivePluginsChange {
                                 metadata_change_id: change_id,
                                 hook_trust_only,
+                                manual_refresh_pending: false,
                                 materialized_remote_plugins: outcome.materialized_remote_plugins,
                             });
                         }
@@ -2382,7 +2387,11 @@ impl PluginsManager {
         options: PluginListBackgroundTaskOptions,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
-        self.maybe_start_non_curated_plugin_cache_refresh(context, &options.local_marketplaces);
+        self.maybe_start_non_curated_cache_refresh(
+            context,
+            &options.local_marketplaces,
+            on_effective_plugins_changed.clone(),
+        );
         self.maybe_start_remote_catalog_cache_refresh(
             &context.global_config,
             auth.clone(),
@@ -3594,10 +3603,11 @@ impl PluginsManager {
         Ok(outcome)
     }
 
-    pub fn maybe_start_non_curated_plugin_cache_refresh(
+    fn maybe_start_non_curated_cache_refresh(
         self: &Arc<Self>,
         context: &PluginMarketplaceContext,
         marketplaces: &[ConfiguredMarketplace],
+        notify: Option<EffectivePluginsChangedCallback>,
     ) {
         if let Some(request) = context.non_curated_cache_refresh_request(
             self,
@@ -3605,7 +3615,7 @@ impl PluginsManager {
             NonCuratedCacheRefreshMode::IfVersionChanged,
             PluginGitMode::Automatic,
         ) {
-            self.schedule_non_curated_plugin_cache_refresh(request);
+            self.schedule_non_curated_plugin_cache_refresh(request, notify);
         }
     }
 
@@ -3620,8 +3630,13 @@ impl PluginsManager {
         let Ok(_refresh_permit) = self.non_curated_cache_refresh_lock.acquire().await else {
             return false;
         };
-        let mut completion = self.non_curated_cache_refresh_completion.subscribe();
-        let changed_sequence = completion.borrow_and_update().changed_sequence;
+        // Only manual requests subscribe. Register and unregister under the worker's
+        // completion lock so exactly one caller takes responsibility for runtime updates.
+        let updates = &self.non_curated_cache_refresh_completion;
+        let (mut completion, changed_sequence) = {
+            let before = updates.borrow();
+            (updates.subscribe(), before.changed_sequence)
+        };
         let marketplaces =
             match context.list_marketplaces(self, /*include_openai_curated*/ false) {
                 Ok(outcome) => outcome.marketplaces,
@@ -3636,7 +3651,7 @@ impl PluginsManager {
             NonCuratedCacheRefreshMode::IfVersionChanged,
             PluginGitMode::Manual,
         ) {
-            self.schedule_non_curated_plugin_cache_refresh(request);
+            self.schedule_non_curated_plugin_cache_refresh(request, /*notify*/ None);
         }
 
         loop {
@@ -3645,7 +3660,9 @@ impl PluginsManager {
                 Err(err) => err.into_inner().in_flight,
             };
             if !in_flight {
-                return completion.borrow().changed_sequence != changed_sequence;
+                let after = updates.borrow();
+                drop(completion);
+                return after.changed_sequence != changed_sequence;
             }
             if completion.changed().await.is_err() {
                 return false;
@@ -3771,6 +3788,7 @@ impl PluginsManager {
     fn schedule_non_curated_plugin_cache_refresh(
         self: &Arc<Self>,
         mut request: NonCuratedCacheRefreshRequest,
+        notify: Option<EffectivePluginsChangedCallback>,
     ) {
         let should_spawn = {
             let mut state = match self.non_curated_cache_refresh_state.write() {
@@ -3805,19 +3823,24 @@ impl PluginsManager {
             {
                 request.mode = NonCuratedCacheRefreshMode::ForceReinstall;
             }
-            // Reconcile each canonical plugin generation once before publishing its resource.
+            if !state.in_flight
+                && request.mode == NonCuratedCacheRefreshMode::IfVersionChanged
+                && state
+                    .last_refreshed
+                    .as_ref()
+                    .is_some_and(|last| last.covers_sources_for(&request))
+            {
+                return;
+            }
+            if let Some(notify) = notify {
+                state.pending_notification = Some(plugin_change_callback_for_worker(notify));
+            }
             if state
                 .pending_configured_plugins_refresh
                 .as_ref()
                 .is_some_and(|pending| {
                     pending.mode == request.mode && pending.covers_sources_for(&request)
                 })
-                || (request.mode == NonCuratedCacheRefreshMode::IfVersionChanged
-                    && !state.in_flight
-                    && state
-                        .last_refreshed
-                        .as_ref()
-                        .is_some_and(|last| last.covers_sources_for(&request)))
             {
                 return;
             }
@@ -3844,6 +3867,7 @@ impl PluginsManager {
             };
             state.in_flight = false;
             state.pending_configured_plugins_refresh = None;
+            state.pending_notification = None;
             self.non_curated_cache_refresh_completion
                 .send_modify(|completion| {
                     completion.sequence = completion.sequence.wrapping_add(1);
@@ -4107,8 +4131,11 @@ impl PluginsManager {
                 state.last_refreshed = Some(request.clone());
             }
             let complete = state.pending_configured_plugins_refresh.as_ref() == Some(&request);
+            let notify = state.pending_notification.clone();
+            let mut change = EffectivePluginsChange::default();
             if complete {
                 state.pending_configured_plugins_refresh = None;
+                state.pending_notification = None;
                 state.in_flight = false;
             }
             self.non_curated_cache_refresh_completion
@@ -4116,8 +4143,16 @@ impl PluginsManager {
                     completion.sequence = completion.sequence.wrapping_add(1);
                     if outcome.cache_changed {
                         completion.changed_sequence = completion.changed_sequence.wrapping_add(1);
+                        change.manual_refresh_pending =
+                            !self.non_curated_cache_refresh_completion.is_closed();
                     }
                 });
+            drop(state);
+            if outcome.cache_changed
+                && let Some(notify) = notify
+            {
+                notify(change);
+            }
             if complete {
                 return;
             }

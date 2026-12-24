@@ -47,6 +47,9 @@ pub(crate) fn effective_plugins_changed_callback(
                     .await;
             });
 
+            if change.manual_refresh_pending {
+                return;
+            }
             let refresh_thread_manager = Arc::clone(&thread_manager);
             let reason = change.metadata_change_id.map_or(
                 McpRefreshReason::EffectivePluginsChanged,

@@ -414,6 +414,11 @@ fn refresh_non_curated_plugin_cache_replaces_existing_local_version_with_manifes
 
 #[tokio::test]
 async fn non_curated_plugin_cache_refresh_preserves_manual_priority() {
+    check_overlapping_refreshes(/*manual_first*/ true).await;
+    check_overlapping_refreshes(/*manual_first*/ false).await;
+}
+
+async fn check_overlapping_refreshes(manual_first: bool) {
     let codex_home = TempDir::new().unwrap();
     let marketplace_root = codex_home.path().join("marketplace");
     fs::create_dir_all(marketplace_root.join(".git")).unwrap();
@@ -453,27 +458,21 @@ enabled = true
         .unwrap()
         .marketplaces;
 
-    for git_mode in [
-        PluginGitMode::Automatic,
-        PluginGitMode::Manual,
-        PluginGitMode::Automatic,
-    ] {
-        let request = context
-            .non_curated_cache_refresh_request(
-                &manager,
-                &marketplaces,
-                NonCuratedCacheRefreshMode::IfVersionChanged,
-                git_mode,
-            )
-            .expect("refresh request");
-        manager.schedule_non_curated_plugin_cache_refresh(request);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let manual = manager.refresh_non_curated_plugin_cache_for_context(&context);
+    tokio::pin!(manual);
+    if manual_first {
+        assert!(futures::poll!(manual.as_mut()).is_pending());
     }
+    manager.maybe_start_non_curated_cache_refresh(
+        &context,
+        &marketplaces,
+        Some(Arc::new(move |change| tx.send(change).unwrap())),
+    );
+    assert!(futures::poll!(manual.as_mut()).is_pending());
 
     {
-        let mut state = manager
-            .non_curated_cache_refresh_state
-            .write()
-            .expect("refresh state lock");
+        let state = manager.non_curated_cache_refresh_state.read().unwrap();
         assert!(matches!(
             state
                 .pending_configured_plugins_refresh
@@ -481,11 +480,13 @@ enabled = true
                 .map(|request| request.git_mode),
             Some(PluginGitMode::Manual)
         ));
-        state.last_refreshed = state.pending_configured_plugins_refresh.take();
-        state.in_flight = false;
     }
+    manager.clone().run_non_curated_plugin_cache_refresh_loop();
+    assert!(manual.await);
+    assert!(rx.recv().await.unwrap().manual_refresh_pending);
+    assert_eq!(rx.recv().await, None);
 
-    manager.maybe_start_non_curated_plugin_cache_refresh(&context, &marketplaces);
+    manager.maybe_start_non_curated_cache_refresh(&context, &marketplaces, /*notify*/ None);
 
     {
         let mut state = manager
@@ -508,7 +509,7 @@ enabled = true
         .list_marketplaces_for_context(&context, /*include_openai_curated*/ false)
         .unwrap()
         .marketplaces;
-    manager.maybe_start_non_curated_plugin_cache_refresh(&context, &marketplaces);
+    manager.maybe_start_non_curated_cache_refresh(&context, &marketplaces, /*notify*/ None);
 
     let state = manager
         .non_curated_cache_refresh_state

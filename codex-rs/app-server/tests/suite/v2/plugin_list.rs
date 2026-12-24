@@ -1203,6 +1203,13 @@ async fn plugin_list_refreshes_plugins_from_each_cwd(
             1
         })
         .collect::<Vec<_>>();
+    if !force_refetch {
+        timeout(
+            DEFAULT_TIMEOUT,
+            server.read_stream_until_notification_message("skills/changed"),
+        )
+        .await??;
+    }
     for (name, version) in &expected_sources {
         let market = response
             .marketplaces
@@ -1215,9 +1222,6 @@ async fn plugin_list_refreshes_plugins_from_each_cwd(
         let manifest = codex_home.path().join(format!(
             "plugins/cache/{name}/sample/{version}/.codex-plugin/plugin.json"
         ));
-        if !force_refetch {
-            wait_for_path_exists(&manifest).await?;
-        }
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest)?)?;
         assert_eq!(value["version"], *version);
     }
