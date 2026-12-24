@@ -2,6 +2,8 @@
 
 use super::*;
 use codex_core::CloudCatalogRefreshPolicy;
+use codex_protocol::protocol::EventMsg;
+use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 
 #[derive(Default)]
@@ -169,8 +171,23 @@ async fn catalog_prewarm_lookup(outcome: PrewarmOutcome) -> anyhow::Result<()> {
             test.submit_text_turn("delegate").await?;
         }
         PrewarmOutcome::Delegate => {
-            tokio::try_join!(prewarm, test.submit_text_turn("delegate"))?;
+            // Keep the lookup paused until the turn is admitted. Polling prewarm
+            // concurrently would let its lookup budget expire before admission on
+            // a slow runner, instead of testing cancellation by the turn.
+            let admission = timeout(Duration::from_secs(5), test.start_text_turn("delegate")).await;
+            assert!(
+                matches!(admission, Ok(Ok(()))),
+                "turn admission must succeed while the lookup is paused: {admission:?}"
+            );
+            let std::task::Poll::Ready(result) = futures::poll!(&mut prewarm) else {
+                panic!("turn admission must cancel idle prewarm");
+            };
+            assert!(
+                result.is_ok(),
+                "cancellation must complete prewarm successfully: {result:?}"
+            );
             assert!(provider.paused[1].done.is_cancelled());
+            wait_for_event(&test.codex, |ev| matches!(ev, EventMsg::TurnComplete(_))).await;
         }
         PrewarmOutcome::ShutdownIdlePrewarm => {
             tokio::try_join!(prewarm, async {
