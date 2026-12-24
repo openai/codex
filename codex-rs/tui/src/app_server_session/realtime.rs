@@ -1,6 +1,7 @@
 //! App-server signaling for TUI-owned realtime WebRTC sessions.
 
 use super::AppServerSession;
+use super::ThreadParamsMode;
 use codex_app_server_client::AppServerRequestHandle;
 use codex_app_server_protocol::ClientRequest;
 use codex_app_server_protocol::RequestId;
@@ -33,7 +34,13 @@ impl AppServerSession {
                 request_id,
                 params: ThreadRealtimeStartParams {
                     thread_id: thread_id.to_string(),
-                    client_managed_handoffs: Some(true),
+                    // With a local or remote app server, the TUI sends the final answer via
+                    // appendSpeech. Cloud skips this thread-scoped request because it cannot
+                    // target a specific call. Let Core forward both progress and the final
+                    // answer over the Cloud call's sideband.
+                    client_managed_handoffs: Some(
+                        self.thread_params_mode() != ThreadParamsMode::Cloud,
+                    ),
                     delegation_ack_filler: None,
                     flush_transcript_tail_on_session_end: is_live_ga.then_some(true),
                     codex_responses_as_items: None,
