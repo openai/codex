@@ -1229,6 +1229,7 @@ async fn local_environment_cwd_uses_starting_local_selection() {
         ),
     );
     let snapshot = TurnEnvironmentSnapshot::from_starting([StartingTurnEnvironment {
+        inherited_offline: false,
         selection: TurnEnvironmentSelection {
             selected_capability_roots: Default::default(),
             environment_id: LOCAL_ENVIRONMENT_ID.to_string(),

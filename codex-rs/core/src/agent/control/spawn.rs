@@ -17,6 +17,7 @@ use crate::agents_md_manager::SessionInstructions;
 use crate::codex_thread::CodexThread;
 use crate::codex_thread::ThreadConfigSnapshot;
 use crate::config::PermissionProfileSnapshot;
+use crate::environment_selection::TurnEnvironmentState;
 use crate::thread_manager::StartThreadOptions;
 use codex_features::Feature;
 use codex_history::RolloutItem;
@@ -289,6 +290,12 @@ impl LocalAgentControl {
             .filter(|evicted| evicted.has_independent_service_tier)
             .map(|evicted| evicted.config.service_tier.clone());
         let evicted_environments = evicted_environments.map(|environments| environments.bindings);
+        let retained_target = |id: &str| {
+            evicted_environments
+                .as_ref()?
+                .get(id)
+                .filter(|s| s.inherited_offline())
+        };
 
         let stored_thread = state
             .read_stored_thread(ReadThreadParams {
@@ -343,7 +350,7 @@ impl LocalAgentControl {
             });
         }
         let owner_thread_id = parent.as_ref().map(|parent| parent.session.thread_id);
-        if let Some(parent) = &parent {
+        let validate_owner = async |parent: &Arc<CodexThread>| {
             let parent_thread_id = parent.session.thread_id;
             let registered_parent = state.get_thread(parent_thread_id).await.ok();
             if !registered_parent
@@ -373,8 +380,12 @@ impl LocalAgentControl {
                     "cannot resume multi-agent v2 child {thread_id}: recorded parent ownership is inconsistent"
                 )));
             }
+            Ok(())
+        };
+        if let Some(parent) = &parent {
+            validate_owner(parent).await?;
             if let Ok(thread) = state.get_thread(thread_id).await {
-                self.validate_loaded_v2_child(&thread, parent_thread_id)?;
+                self.validate_loaded_v2_child(&thread, parent.session.thread_id)?;
                 return self.runtime.pin_v2_residency(&thread).await;
             }
         }
@@ -468,6 +479,10 @@ impl LocalAgentControl {
                     .map(TurnEnvironmentSnapshot::refresh_readiness);
                 for selection in selections {
                     let environment_id = &selection.environment_id;
+                    if retained_target(environment_id).is_some() {
+                        // Checked below for both parent- and sibling-initiated wakes.
+                        continue;
+                    }
                     let invalid_environment = |reason: &str| {
                         CodexErr::InvalidRequest(format!(
                             "cannot resume multi-agent v2 child {thread_id}: cached environment {environment_id} {reason}"
@@ -579,6 +594,28 @@ impl LocalAgentControl {
         } else {
             None
         };
+        if let (Some(selections), Some(evicted)) =
+            (&mut environment_selections, &evicted_environments)
+            && evicted
+                .registrations()
+                .any(TurnEnvironmentState::inherited_offline)
+        {
+            let owner = if let Some(parent) = &inherited_parent
+                && let Some(policy) = &inherited_exec_policy
+                && Arc::ptr_eq(policy, &parent.session.services.exec_policy)
+                && validate_owner(parent).await.is_ok()
+            {
+                parent.session.current_owner_bindings().await
+            } else {
+                TurnEnvironmentSnapshot::default()
+            };
+            for selection in selections {
+                let id = &selection.environment_id;
+                if let Some(saved) = retained_target(id) {
+                    selection.config = saved.resume_config(selection, owner.get(id));
+                }
+            }
+        }
         let request_country = if let Some(parent) = &inherited_parent {
             parent.config_snapshot().await.request_country
         } else {
@@ -788,10 +825,6 @@ impl LocalAgentControl {
             request_country: options.request_country.clone(),
             session_source: session_source.clone(),
             thread_source: session_source.as_ref().map(|_| ThreadSource::Subagent),
-            environments: options
-                .environments
-                .as_ref()
-                .map(TurnEnvironmentSnapshot::inheritable_requests),
             inherited_environments,
             disabled_plugin_ids,
             ..StartThreadOptions::new(config.clone())

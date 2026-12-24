@@ -81,6 +81,7 @@ pub(crate) struct ShellSnapshotCacheKey {
 
 #[derive(Clone)]
 pub(crate) struct TurnEnvironment {
+    pub(crate) inherited_offline: bool,
     pub(crate) selection: TurnEnvironmentSelection,
     pub(crate) config_origin: EnvironmentConfigOrigin,
     pub(crate) attachment: Arc<EnvironmentAttachment>,
@@ -120,6 +121,7 @@ impl TurnEnvironment {
     ) -> Self {
         debug_assert!(matches!(selection.config, EnvironmentConfigState::Ready(_)));
         Self {
+            inherited_offline: false,
             selection,
             config_origin,
             attachment,

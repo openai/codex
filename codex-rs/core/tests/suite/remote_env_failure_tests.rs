@@ -1,8 +1,23 @@
 //! Environment startup failures reach the model, and transient failures can recover next turn.
 use super::*;
+use codex_core::ThreadEvictionOutcome;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::TurnEnvironmentRequest;
 use codex_protocol::protocol::TurnEnvironmentRequests;
+use core_test_support::ThreadIdle;
+use core_test_support::apps_test_server::AppsTestServer;
+use core_test_support::apps_test_server::SEARCH_CALENDAR_LIST_TOOL;
+use core_test_support::apps_test_server::SEARCH_CALENDAR_NAMESPACE;
+use core_test_support::apps_test_server::apps_enabled_builder;
+use core_test_support::apps_test_server::recorded_apps_tool_call_by_call_id;
 use core_test_support::exec_server::ExecServerProcess;
+use core_test_support::responses::ev_exec_command_call_with_args;
+use core_test_support::responses::mount_function_call_agent_response;
+use core_test_support::responses::mount_sse_once_match;
+use core_test_support::responses::sse_completed;
+use core_test_support::test_codex::environment_config_for_selection;
+use core_test_support::test_codex::local;
+use core_test_support::wait_for_successful_turn;
 use pretty_assertions::assert_eq;
 use std::sync::atomic::AtomicBool;
 use test_case::test_case;
@@ -14,6 +29,7 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::Context as LayerContext;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+use wiremock::matchers::header_exists;
 
 fn request_delta<'a>(before: &Value, after: &'a Value) -> Result<&'a [Value]> {
     assert_eq!(before["tools"], after["tools"]);
@@ -218,6 +234,31 @@ async fn provisioning_failure_reaches_model_and_turn_continues(
     Ok(())
 }
 
+fn start_executor_relay(
+    server: &ExecServerProcess,
+    listener: Arc<TcpListener>,
+    available: Arc<AtomicBool>,
+) -> Result<JoinSet<std::io::Result<()>>> {
+    let upstream_address = url::Url::parse(&server.websocket_url)?
+        .socket_addrs(|| None)?
+        .into_iter()
+        .next()
+        .context("exec-server should have a loopback address")?;
+    let mut proxy_tasks = JoinSet::new();
+    proxy_tasks.spawn(async move {
+        while let Ok((mut incoming, _)) = listener.accept().await {
+            if !available.load(Ordering::SeqCst) {
+                // Fail the handshake until the executor becomes available between turns.
+                continue;
+            }
+            let mut outgoing = TcpStream::connect(upstream_address).await?;
+            let _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await;
+        }
+        Ok::<_, std::io::Error>(())
+    });
+    Ok(proxy_tasks)
+}
+
 #[test_case(false; "inline")]
 #[test_case(true; "deferred")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -229,28 +270,12 @@ async fn registered_executor_recovers_from_startup_failure_and_disconnect(
     const MARKER: &str = "recovered.txt";
 
     let exec_server = ExecServerProcess::start().await?;
-    let upstream_address = url::Url::parse(&exec_server.websocket_url)?
-        .socket_addrs(|| None)?
-        .into_iter()
-        .next()
-        .context("exec-server should have a loopback address")?;
     let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await?);
     let websocket_url = format!("ws://{}", listener.local_addr()?);
     let available = Arc::new(AtomicBool::new(false));
-    let mut proxy_tasks = JoinSet::new();
-    let relay = move |listener: Arc<TcpListener>, proxy_available: Arc<AtomicBool>| async move {
-        while let Ok((mut incoming, _)) = listener.accept().await {
-            if !proxy_available.load(Ordering::SeqCst) {
-                // Fail the handshake until the executor becomes available between turns.
-                continue;
-            }
-            let mut outgoing = TcpStream::connect(upstream_address).await?;
-            let _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await;
-        }
-        Ok::<_, std::io::Error>(())
-    };
-    let proxy = || relay(Arc::clone(&listener), Arc::clone(&available));
-    proxy_tasks.spawn(proxy());
+    let relay =
+        || start_executor_relay(&exec_server, Arc::clone(&listener), Arc::clone(&available));
+    let mut proxy_tasks = relay()?;
 
     let server = start_mock_server().await;
     let write = |call, owner| {
@@ -359,7 +384,7 @@ async fn registered_executor_recovers_from_startup_failure_and_disconnect(
         .context("remote executor must have a connection watch")?;
     proxy_tasks.shutdown().await;
     available.store(false, Ordering::SeqCst);
-    proxy_tasks.spawn(proxy());
+    let _reconnected = relay()?;
     connection
         .wait_for(|s| *s != codex_exec_server::EnvironmentConnectionState::Connected)
         .await?;
@@ -402,5 +427,191 @@ async fn registered_executor_recovers_from_startup_failure_and_disconnect(
     test.submit_turn_with_environments("try after reattaching", Some(selections))
         .await?;
     assert!(marker_path.exists());
+    Ok(())
+}
+
+#[test_case(Some("laptop configuration failed"), false; "unchanged grant reconnects to the original executor")]
+#[test_case(None, true; "revocation disables only the remote on resume")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_keeps_offline_workspace_across_spawn_and_resume(
+    laptop_error: Option<&str>,
+    revoked: bool,
+) -> Result<()> {
+    const TARGETS: [&str; 3] = ["default", "local", REMOTE_ENVIRONMENT_ID];
+
+    let exec_server = ExecServerProcess::start().await?;
+    let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await?);
+    let websocket_url = format!("ws://{}", listener.local_addr()?);
+    let available = Arc::new(AtomicBool::new(false));
+    let _relay = start_executor_relay(&exec_server, listener, Arc::clone(&available))?;
+
+    let server = start_mock_server().await;
+    let worker_reply =
+        |body| mount_sse_once_match(&server, header_exists("x-openai-subagent"), body);
+    let worker_turn = async |phase: &str| {
+        let mut events = vec![ev_function_call_with_namespace(
+            phase,
+            SEARCH_CALENDAR_NAMESPACE,
+            SEARCH_CALENDAR_LIST_TOOL,
+            "{}",
+        )];
+        for target in TARGETS {
+            let id = format!("{phase}-{target}");
+            let mut args = json!({"cmd": format!("mkdir {id}")});
+            if target != "default" {
+                args["environment_id"] = json!(target);
+            }
+            events.push(ev_exec_command_call_with_args(&id, &args));
+        }
+        events.push(ev_completed(phase));
+        worker_reply(sse(events)).await;
+        worker_reply(sse_completed(phase)).await
+    };
+    let spawned = worker_turn("spawn").await;
+    let resumed = worker_turn("resume").await;
+    mount_sse_once(
+        &server,
+        sse(vec![
+            ev_function_call_with_namespace(
+                "spawn",
+                "collaboration",
+                "spawn_agent",
+                r#"{"task_name":"worker","message":"Check both workspaces","fork_turns":"none"}"#,
+            ),
+            ev_completed("spawn"),
+        ]),
+    )
+    .await;
+    mount_sse_once(&server, sse_completed("spawned")).await;
+    let mut extensions = ExtensionRegistryBuilder::new();
+    extensions.thread_lifecycle_contributor(Arc::new(ThreadIdle));
+    let apps = AppsTestServer::mount(&server).await?;
+    let mut builder = apps_enabled_builder(apps.chatgpt_base_url)
+        // V3 worker completion does not resample the parent.
+        .with_model_info_override("gpt-5.6-sol", |model| {
+            model.multi_agent_version = Some(MultiAgentVersion::V3);
+        })
+        .with_extensions(Arc::new(extensions.build()))
+        .with_config(|config| {
+            for feature in [Feature::Collab, Feature::MultiAgentV2] {
+                assert!(config.features.enable(feature).is_ok());
+            }
+            for feature in [
+                Feature::SubagentThreadEnvironments,
+                Feature::DeferredExecutor,
+            ] {
+                assert!(config.features.disable(feature).is_ok());
+            }
+        });
+    let test = builder.build(&server).await?;
+    let manager = test.thread_manager.environment_manager();
+    manager.upsert_environment(
+        REMOTE_ENVIRONMENT_ID.to_string(),
+        websocket_url,
+        /*connect_timeout*/ None,
+    )?;
+    let remote = test.config.cwd.join("remote");
+    fs::create_dir(&remote)?;
+    let selection = TurnEnvironmentSelection {
+        environment_id: REMOTE_ENVIRONMENT_ID.to_string(),
+        cwd: PathUri::from_abs_path(&remote),
+        workspace_roots: vec![PathUri::from_abs_path(&remote)],
+        config: EnvironmentConfigState::FromThread,
+        selected_capability_roots: Default::default(),
+    };
+    let threads = &test.thread_manager;
+    let mut laptop = local(test.config.cwd.clone());
+    if let Some(error) = laptop_error {
+        laptop.config = EnvironmentConfigState::Failed(error.into());
+    }
+    test.submit_turn_with_environments("Spawn a worker", Some(vec![laptop, selection.clone()]))
+        .await?;
+
+    // Check where every command actually ran, as well as what the worker was told.
+    let check_worker_turn = async |phase: &str, replies: &ResponseMock, remote_writable| {
+        recorded_apps_tool_call_by_call_id(&server, phase).await;
+        let output = |id| replies.function_call_output_text(&format!("{phase}-{id}"));
+        for (target, cwd, writable) in [
+            ("local", &test.config.cwd, laptop_error.is_none()),
+            (REMOTE_ENVIRONMENT_ID, &remote, remote_writable),
+        ] {
+            for id in TARGETS {
+                let path = cwd.join(format!("{phase}-{id}"));
+                assert_eq!(path.is_dir(), writable && id == target, "{path:?}");
+            }
+            if !writable {
+                assert_eq!(
+                    output(target),
+                    Some(format!("Selected environment `{target}` is unavailable.")),
+                );
+            }
+        }
+        assert_eq!(
+            output("default").as_deref(),
+            Some("environment_id is required when multiple environments are selected."),
+        );
+    };
+    let id = test.codex.resolve_agent_reference("/root/worker").await?;
+    let worker = threads.get_thread(id).await?;
+    ThreadIdle::wait(&test.codex).await;
+    ThreadIdle::wait(&worker).await;
+    check_worker_turn("spawn", &spawned, /*remote_writable*/ false).await;
+    assert_eq!(
+        threads.try_evict_v2_thread(worker).await?,
+        ThreadEvictionOutcome::Evicted
+    );
+    if !revoked {
+        // The grant is verifiable before the executor reconnects.
+        threads.ensure_multi_agent_v2_child_loaded(id).await?;
+    }
+
+    // Prove the remote is writable so a failed connection can't mask a stale grant.
+    available.store(true, Ordering::SeqCst);
+    let mkdir = json!({"cmd": "mkdir recovered", "environment_id": REMOTE_ENVIRONMENT_ID});
+    let reply =
+        mount_function_call_agent_response(&server, "recovery", &mkdir.to_string(), "exec_command")
+            .await;
+    test.submit_text_turn("Verify remote recovery").await?;
+    assert!(
+        remote.join("recovered").is_dir(),
+        "{:?}",
+        reply.completion.function_call_output_text("recovery")
+    );
+    ThreadIdle::wait(&test.codex).await;
+    if revoked {
+        // A retry loses the parent's binding, even though its settings are now read-only.
+        test.codex
+            .environment_failed(&selection, "offline".into())
+            .await?;
+        manager
+            .remove_environment(REMOTE_ENVIRONMENT_ID)
+            .context("registration")?;
+        let mut grant = environment_config_for_selection(&test.config, &selection);
+        grant.permission_profile =
+            PermissionProfileSnapshot::legacy(PermissionProfile::read_only());
+        test.codex.environment_ready(&selection, grant).await?;
+        threads.ensure_multi_agent_v2_child_loaded(id).await?;
+    }
+
+    // A replacement under the same name must not receive the worker's command.
+    manager.upsert_environment(
+        REMOTE_ENVIRONMENT_ID.into(),
+        server.uri(),
+        /*connect_timeout*/ None,
+    )?;
+    let worker = threads.get_thread(id).await?;
+    if !revoked {
+        // FromThread must survive eviction so discovery still reads the executor's roots.
+        let selections = worker.environment_selections().await;
+        assert!(selections.contains(&selection), "{selections:?}");
+    }
+    worker
+        .start_or_steer_turn(TurnInputRequest::user_input(vec![UserInput::Text {
+            text: "Check both workspaces again".into(),
+            text_elements: vec![],
+        }]))
+        .await?;
+    wait_for_successful_turn(&worker).await;
+    check_worker_turn("resume", &resumed, !revoked).await;
     Ok(())
 }

@@ -310,6 +310,19 @@ impl Session {
         snapshot.await
     }
 
+    /// An idle parent's last turn may have a superseded grant.
+    pub(crate) async fn current_owner_bindings(&self) -> TurnEnvironmentSnapshot {
+        let (active, _state) = self.lock_active_with(&self.state).await;
+        let bindings = &self.services.turn_environments;
+        if !self.features.enabled(Feature::SubagentThreadEnvironments)
+            && active.as_ref().is_some_and(|turn| turn.running().is_some())
+        {
+            bindings.active_bindings()
+        } else {
+            bindings.configured_snapshot_now()
+        }
+    }
+
     pub(crate) async fn environment_ready(
         &self,
         selection: &TurnEnvironmentSelection,

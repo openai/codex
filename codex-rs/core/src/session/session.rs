@@ -211,6 +211,13 @@ pub(crate) struct SessionConfiguration {
 }
 
 impl SessionConfiguration {
+    pub(super) fn environment_defaults(&self) -> ThreadEnvironmentDefaults {
+        ThreadEnvironmentDefaults::new(
+            self.inferred_environment_config(),
+            self.windows_sandbox_type,
+        )
+    }
+
     pub(super) fn cwd(&self) -> &AbsolutePathBuf {
         &self.legacy_fallback_cwd
     }
@@ -1725,10 +1732,7 @@ impl Session {
             let turn_environments = Arc::new(ThreadEnvironments::from_selections(
                 environment_manager,
                 default_shell.clone(),
-                ThreadEnvironmentDefaults::new(
-                    session_configuration.inferred_environment_config(),
-                    session_configuration.windows_sandbox_type,
-                ),
+                session_configuration.environment_defaults(),
                 shell_snapshot,
                 environment_selections,
                 inherited_environments,

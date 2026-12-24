@@ -46,6 +46,7 @@ use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::mcp::ClientMcpExtensions;
 use codex_protocol::mcp::McpResourceOriginCheckpoint;
+use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::Event;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::TurnEnvironmentSelection;
@@ -892,7 +893,7 @@ impl McpRuntime {
         self.current.load().ready_selected_capability_roots.clone()
     }
 
-    /// Whether this publication uses the same selections and currently ready environment handles.
+    /// Whether this publication uses the same selections and pinned executor handles.
     pub fn current_environments_match(
         &self,
         selections: &[TurnEnvironmentSelection],
@@ -1394,7 +1395,8 @@ impl McpRuntimeContext {
         self
     }
 
-    /// Pins all captured selections and the concrete handles for environments already ready.
+    /// A worker pins its retained handles even while unavailable, so lookup
+    /// cannot fall back to another registration with the same ID.
     pub fn with_selected_environments(
         mut self,
         environment_selections: Arc<[TurnEnvironmentSelection]>,
@@ -1490,6 +1492,24 @@ impl McpRuntimeContext {
         server_name: &str,
         config: &codex_config::McpServerConfig,
     ) -> Result<Arc<dyn HttpClient>, String> {
+        // OAuth login can name a disabled catalog entry directly. Do not let it
+        // use an executor retained solely to reserve an unavailable target's ID.
+        let id = &config.environment_id;
+        if !config.enabled
+            && self.ready_environments.contains_key(id)
+            && self.environment_selections.iter().any(|selection| {
+                selection.environment_id == *id
+                    && matches!(
+                        selection.config,
+                        EnvironmentConfigState::Pending | EnvironmentConfigState::Failed(_)
+                    )
+            })
+        {
+            return Err(format!(
+                "environment `{id}` is unavailable for MCP server `{server_name}`"
+            ));
+        }
+
         let environment = self.resolve_server_environment(server_name, config)?;
         self.http_client_for_server(config, environment.as_ref())
     }

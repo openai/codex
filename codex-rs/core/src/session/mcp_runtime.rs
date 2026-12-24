@@ -341,10 +341,17 @@ impl Session {
                 )
             })
             .collect();
-        config
-            .environment_cwds
-            .entry(codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID.to_string())
-            .or_insert_with(|| PathUri::from_abs_path(&config.host_cwd));
+        // The ambient host cwd would make an unavailable local target appear ready.
+        let local = codex_config::DEFAULT_MCP_SERVER_ENVIRONMENT_ID;
+        if environments
+            .get(local)
+            .is_none_or(|s| !s.inherited_offline())
+        {
+            config
+                .environment_cwds
+                .entry(local.to_owned())
+                .or_insert_with(|| PathUri::from_abs_path(&config.host_cwd));
+        }
         config.environment_use_mxc = environments
             .turn_environments()
             .map(|environment| {

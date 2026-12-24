@@ -7,6 +7,7 @@ use super::environment::validate_environment_configs;
 use super::new_submission_id;
 use super::thread_settings;
 use crate::CodexThread;
+use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::environment_selection::validate_environment_ids_and_cwds;
 use crate::state::ActiveTurn;
 use codex_protocol::error::CodexErr;
@@ -98,7 +99,8 @@ impl Session {
         let selection =
             TurnEnvironmentSelection::new(environment, &self.services.selected_capability_roots);
         let bindings = &self.services.turn_environments;
-        let append = |mut list: Vec<TurnEnvironmentSelection>| {
+        let append = |mut list: Vec<TurnEnvironmentSelection>,
+                      existing: TurnEnvironmentSnapshot| {
             if !list.iter().any(|existing| {
                 existing.environment_id == selection.environment_id && existing.cwd == selection.cwd
             }) {
@@ -107,15 +109,28 @@ impl Session {
             }
             validate_environment_ids_and_cwds(
                 &bindings.environment_manager(),
+                // Existing offline targets were validated when selected and
+                // remain bound even if deregistered. Always validate the new ID.
                 list.iter()
+                    .filter(|env| {
+                        env.environment_id == selection.environment_id
+                            || !existing.get(&env.environment_id).is_some_and(|bound| {
+                                bound.inherited_offline()
+                                    && bound.selection().has_same_workspace(env)
+                            })
+                    })
                     .map(|env| (env.environment_id.as_str(), &env.cwd)),
             )?;
             Ok::<_, CodexErr>(list)
         };
         // A turn may override its thread's defaults. Extend each list from its own selection.
         let configuration = &mut state.session_configuration;
-        let current = append(bindings.selections())?;
-        let inherited = append(configuration.environments.clone())?;
+        let active = bindings.active_bindings();
+        let current = append(active.all_selections(), active)?;
+        let inherited = append(
+            configuration.environments.clone(),
+            bindings.configured_snapshot_now(),
+        )?;
         validate_environment_configs(
             &current,
             &self.features,

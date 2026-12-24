@@ -178,6 +178,21 @@ impl TurnEnvironmentSnapshot {
             .collect()
     }
 
+    /// Keep each unavailable target on its captured handle.
+    pub(crate) fn mcp_executors(&self) -> HashMap<String, Arc<Environment>> {
+        let mut executors = self.ready_environment_handles();
+        let startups = self
+            .registrations()
+            .filter_map(TurnEnvironmentState::startup);
+        for startup in startups.filter(|s| s.inherited_offline) {
+            executors.insert(
+                startup.selection.environment_id.clone(),
+                Arc::clone(&startup.attachment.environment),
+            );
+        }
+        executors
+    }
+
     /// Unavailable selections reserve their IDs so discovery cannot substitute a registry handle.
     pub(crate) fn captured_environments(&self) -> HashMap<String, Option<Arc<Environment>>> {
         self.environments
@@ -329,15 +344,13 @@ impl TurnEnvironmentSnapshot {
                     &environment.selection,
                     environment.environment().required_skills(),
                 ),
-                Lifecycle::Starting(environment) => (
-                    &environment.selection,
-                    environment.attachment.environment.required_skills(),
-                ),
-                Lifecycle::Failed {
-                    selection,
-                    required_skills,
-                    ..
-                } => (selection, required_skills.as_slice()),
+                Lifecycle::Starting(_) | Lifecycle::Failed { .. } => {
+                    let startup = environment.startup()?;
+                    (
+                        &startup.selection,
+                        startup.attachment.environment.required_skills(),
+                    )
+                }
             };
             if required.is_empty() {
                 None
@@ -374,7 +387,39 @@ impl TurnEnvironmentSnapshot {
         })
     }
 
-    /// Requests for native children retain ready and starting attachments from their spawning step.
+    /// Retaining an offline remote must preserve the whole target list, so recovery cannot
+    /// create a default. A local configuration failure stays failed via its input or owner reply.
+    pub(crate) fn prepare_native_worker(
+        &mut self,
+        resume_without_eviction: bool,
+    ) -> Vec<TurnEnvironmentRequest> {
+        if !self.registrations().any(|s| {
+            s.inherited_offline()
+                || matches!(&s.lifecycle, Lifecycle::Failed { captured: Some(c), .. }
+                    if c.attachment.environment.is_remote())
+        }) {
+            return self.inheritable_requests();
+        }
+        self.environments
+            .iter_mut()
+            .filter_map(|state| {
+                if let Lifecycle::Failed { captured, .. } = &mut state.lifecycle {
+                    Arc::make_mut(captured.as_mut()?).inherited_offline = true;
+                }
+                let mut selection = match state.resolved() {
+                    Some(ready) => ready.selection(),
+                    None => state.startup()?.input_selection(),
+                };
+                // A cold wake has only the parent's snapshot. Its last turn may have stale grants.
+                if resume_without_eviction && state.inherited_offline() {
+                    selection.config = state.resume_config(&selection, /*owner*/ None);
+                }
+                Some(selection.into_request())
+            })
+            .collect()
+    }
+
+    /// Hosts receiving only requests have no captured executor for a failed target.
     pub(crate) fn inheritable_requests(&self) -> Vec<TurnEnvironmentRequest> {
         self.environments
             .iter()

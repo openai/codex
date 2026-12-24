@@ -234,7 +234,7 @@ impl Session {
         .with_connection_pool(self.services.mcp_manager.connection_pool())
         .with_selected_environments(
             environments.all_selections().into(),
-            environments.ready_environment_handles(),
+            environments.mcp_executors(),
         )
     }
 
@@ -272,10 +272,21 @@ impl Session {
         loop {
             let environments = self.services.turn_environments.snapshot().await;
             let environment_selections = environments.all_selections();
-            if !self.services.mcp_runtime.current_environments_match(
-                &environment_selections,
-                &environments.ready_environment_handles(),
-            ) {
+            // A reconnect can publish a workspace without changing the pinned transport.
+            let current = self.services.mcp_runtime.current_config();
+            let workspace_changed = current.is_some_and(|config| {
+                environments.registrations().any(|s| {
+                    let id = &s.selection().environment_id;
+                    s.inherited_offline()
+                        && config.environment_cwds.get(id) != s.resolved().map(TurnEnvironment::cwd)
+                })
+            });
+            if workspace_changed
+                || !self.services.mcp_runtime.current_environments_match(
+                    &environment_selections,
+                    &environments.mcp_executors(),
+                )
+            {
                 self.mark_mcp_runtime_dirty(McpRefreshReason::EnvironmentBindingsChanged);
             }
             let auth = self.services.auth_manager.auth_cached();

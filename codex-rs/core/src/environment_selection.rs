@@ -229,6 +229,12 @@ impl ResolvedEnvironment {
     }
 }
 
+// Keep the reason we inherited this target with the binding identity, even if it recovers.
+#[derive(Default)]
+struct DelegatedBinding {
+    inherited_offline: bool,
+}
+
 #[derive(Clone)]
 struct SelectedTurnEnvironment {
     selection: TurnEnvironmentSelection,
@@ -243,11 +249,12 @@ struct SelectedTurnEnvironment {
     owner_config_result: Option<PendingConfiguration>,
     // Shared by the active and configured copies of one delegated selection. A fresh
     // selection has a distinct identity even when it uses the same executor.
-    binding_id: Option<Arc<()>>,
+    binding_id: Option<Arc<DelegatedBinding>>,
 }
 
 #[derive(Clone)]
 pub(crate) struct StartingTurnEnvironment {
+    inherited_offline: bool,
     pub(crate) selection: TurnEnvironmentSelection,
     config_origin: EnvironmentConfigOrigin,
     resolution: TurnEnvironmentResolution,
@@ -346,6 +353,22 @@ impl fmt::Debug for StartingTurnEnvironment {
 }
 
 impl StartingTurnEnvironment {
+    fn input_selection(&self) -> TurnEnvironmentSelection {
+        self.config_origin
+            .into_input_selection(self.selection.clone())
+    }
+
+    fn effective_selection(&self) -> TurnEnvironmentSelection {
+        let mut saved = self.selection.clone();
+        if let Some(reply) = self.owner_configuration().and_then(FutureExt::now_or_never) {
+            saved.config = reply.map_or_else(
+                EnvironmentConfigState::Failed,
+                EnvironmentConfigState::Ready,
+            );
+        }
+        saved
+    }
+
     pub(crate) fn owner_configuration(&self) -> Option<PendingConfiguration> {
         if matches!(self.selection.config, EnvironmentConfigState::Pending) {
             self.owner_config_result.clone()
@@ -510,8 +533,11 @@ impl ThreadEnvironments {
                 && let Some(executor) = parent_env.executor_for_child().cloned()
             {
                 delegated_ids.insert(id.clone());
+                let binding = DelegatedBinding {
+                    inherited_offline: parent_env.inherited_offline(),
+                };
                 let (resolution, owner) = parent_env.inherit_startup(requested, &shell_snapshot);
-                (executor, resolution, owner, Some(Arc::new(())))
+                (executor, resolution, owner, Some(Arc::new(binding)))
             } else {
                 (
                     registered_environment(&environment_manager, id)?,
@@ -920,7 +946,7 @@ impl ThreadEnvironments {
         attachment: Arc<EnvironmentAttachment>,
         detach_on_drop: Arc<DropGuard>,
         owner_config_result: Option<PendingConfiguration>,
-        binding_id: Option<Arc<()>>,
+        binding_id: Option<Arc<DelegatedBinding>>,
         pending_completion: Option<watch::Sender<Option<PendingConfigurationResult>>>,
         local_shell: &Shell,
         shell_snapshot: &ShellSnapshot,
@@ -1345,7 +1371,11 @@ impl ThreadEnvironments {
 
     /// Copies the current selection without waiting for any executor to connect.
     pub(crate) fn snapshot_now(&self) -> TurnEnvironmentSnapshot {
-        Self::snapshot_state(&self.state).refresh_readiness()
+        self.active_bindings().refresh_readiness()
+    }
+
+    pub(crate) fn active_bindings(&self) -> TurnEnvironmentSnapshot {
+        Self::snapshot_state(&self.state)
     }
 
     /// Captures configured bindings without resolving readiness or losing config ownership.
@@ -1359,6 +1389,10 @@ impl ThreadEnvironments {
         let state = state.lock().unwrap_or_else(PoisonError::into_inner);
         TurnEnvironmentSnapshot::from_starting(state.environments.iter().map(|environment| {
             StartingTurnEnvironment {
+                inherited_offline: environment
+                    .binding_id
+                    .as_ref()
+                    .is_some_and(|b| b.inherited_offline),
                 selection: environment.selection.clone(),
                 config_origin: environment.config_origin,
                 resolution: environment.resolution.clone(),

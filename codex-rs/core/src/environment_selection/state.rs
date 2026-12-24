@@ -6,6 +6,7 @@ use std::sync::Arc;
 use codex_environment_id::EnvironmentNames;
 use codex_exec_server::Environment;
 use codex_exec_server::EnvironmentConnectionState;
+use codex_protocol::capabilities::EnvironmentCapabilityRoots;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentSelection;
 use codex_utils_output_truncation::ErrorContextBudget;
@@ -80,7 +81,8 @@ enum Lifecycle {
     Failed {
         // Keep the input form so connection failure doesn't hide whether config comes from the thread.
         selection: TurnEnvironmentSelection,
-        required_skills: Vec<String>,
+        // A native worker can keep this target selected on its captured handle.
+        captured: Option<Arc<StartingTurnEnvironment>>,
         error: String,
     },
 }
@@ -207,50 +209,91 @@ impl TurnEnvironmentState {
         starting: StartingTurnEnvironment,
         resolved: Option<TurnEnvironmentResult>,
     ) -> Self {
-        let required_skills = starting.attachment.environment.required_skills().to_vec();
+        let failed = |starting: StartingTurnEnvironment, error| Lifecycle::Failed {
+            selection: starting.input_selection(),
+            captured: Some(Arc::new(starting)),
+            error,
+        };
         if let EnvironmentConfigState::Failed(error) = &starting.selection.config {
             let error = error.clone();
             return Self {
-                lifecycle: Lifecycle::Failed {
-                    required_skills,
-                    selection: starting
-                        .config_origin
-                        .into_input_selection(starting.selection),
-                    error,
-                },
+                lifecycle: failed(starting, error),
             };
         }
         let lifecycle = match resolved {
             Some(Ok(environment)) => match environment.into_turn_environment(
                 starting.selection.clone(),
                 starting.config_origin,
-                starting.attachment,
+                Arc::clone(&starting.attachment),
             ) {
-                Ok(environment) => Lifecycle::Ready(environment),
-                Err(error) => Lifecycle::Failed {
-                    required_skills,
-                    selection: starting
-                        .config_origin
-                        .into_input_selection(starting.selection),
-                    error,
-                },
+                Ok(mut environment) => {
+                    environment.inherited_offline = starting.inherited_offline;
+                    Lifecycle::Ready(environment)
+                }
+                Err(error) => failed(starting, error),
             },
             Some(Err(err)) => {
                 tracing::debug!(
                     environment_id = %starting.selection.environment_id,
                     "skipping failed turn environment: {err}"
                 );
-                Lifecycle::Failed {
-                    required_skills,
-                    selection: starting
-                        .config_origin
-                        .into_input_selection(starting.selection),
-                    error: err.to_string(),
-                }
+                failed(starting, err.to_string())
             }
             None => Lifecycle::Starting(starting),
         };
         Self { lifecycle }
+    }
+
+    pub(crate) fn inherited_offline(&self) -> bool {
+        if let Some(ready) = self.resolved() {
+            return ready.inherited_offline;
+        }
+        self.startup().is_some_and(|s| s.inherited_offline)
+    }
+
+    fn startup(&self) -> Option<&StartingTurnEnvironment> {
+        match &self.lifecycle {
+            Lifecycle::Starting(startup) => Some(startup),
+            Lifecycle::Failed { captured, .. } => captured.as_deref(),
+            Lifecycle::Ready(_) => None,
+        }
+    }
+
+    /// Eviction and the current owner capture raw startups, even for ready executors.
+    /// No connection is needed to verify their grants. Missing evidence disables this slot.
+    pub(crate) fn resume_config(
+        &self,
+        requested: &TurnEnvironmentSelection,
+        owner: Option<&Self>,
+    ) -> EnvironmentConfigState {
+        if let Some(saved) = self.startup() {
+            let grant = saved.effective_selection();
+            if matches!(grant.config, EnvironmentConfigState::Failed(_)) {
+                return grant.config;
+            }
+            // The same ordered roots can have different indices in the child's list.
+            let roots = |s: &TurnEnvironmentSelection| {
+                EnvironmentCapabilityRoots::collect([&s.selected_capability_roots])
+            };
+            if matches!(grant.config, EnvironmentConfigState::Ready(_))
+                && saved.input_selection() == *requested
+                && let Some(parent) = owner.and_then(Self::startup)
+                && Arc::ptr_eq(
+                    &parent.attachment.environment,
+                    &saved.attachment.environment,
+                )
+                && parent.config_origin == saved.config_origin
+                && parent.selection.has_same_workspace(&grant)
+                && parent.effective_selection().config == grant.config
+                && roots(&parent.selection) == roots(&grant)
+            {
+                return saved.config_origin.into_input_selection(grant).config;
+            }
+        }
+        EnvironmentConfigState::Failed(
+            "Cannot verify the original executor, workspace and permissions with the parent."
+                .into(),
+        )
     }
 
     /// A child can reuse the captured executor even while its configuration is pending.
@@ -258,7 +301,10 @@ impl TurnEnvironmentState {
         match &self.lifecycle {
             Lifecycle::Ready(env) => Some(&env.attachment.environment),
             Lifecycle::Starting(env) => Some(&env.attachment.environment),
-            Lifecycle::Failed { .. } => None,
+            Lifecycle::Failed { captured, .. } => captured
+                .as_ref()
+                .filter(|s| s.inherited_offline)
+                .map(|s| &s.attachment.environment),
         }
     }
 
@@ -274,6 +320,13 @@ impl TurnEnvironmentState {
         // A workspace override keeps the executor but needs its own startup.
         if !self.selection().has_same_workspace(requested) {
             return (None, None);
+        }
+        if matches!(requested.config, EnvironmentConfigState::Pending) {
+            return (
+                None,
+                self.startup()
+                    .and_then(StartingTurnEnvironment::owner_configuration),
+            );
         }
         let wants_ready = matches!(
             requested.config,
@@ -306,11 +359,6 @@ impl TurnEnvironmentState {
                 ready.shell_snapshot_cache = Arc::default();
                 ready.installed_config = None;
                 ready
-            }
-            Lifecycle::Starting(starting)
-                if matches!(requested.config, EnvironmentConfigState::Pending) =>
-            {
-                return (None, starting.owner_configuration());
             }
             _ => return (None, None),
         };

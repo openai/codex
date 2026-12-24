@@ -23,7 +23,7 @@ impl TurnEnvironmentSnapshot {
         self.environments.push(TurnEnvironmentState {
             lifecycle: Lifecycle::Failed {
                 selection,
-                required_skills: Vec::new(),
+                captured: None,
                 error: error.to_owned(),
             },
         });
