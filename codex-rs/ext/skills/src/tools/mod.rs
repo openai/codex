@@ -31,6 +31,7 @@ use codex_tools::ResponsesApiNamespace;
 use codex_tools::ResponsesApiNamespaceTool;
 use codex_tools::ToolExposure;
 use codex_tools::default_namespace_description;
+use codex_utils_string::serialized_json_bytes;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
@@ -531,9 +532,7 @@ fn value_fingerprint(value: &(impl Hash + ?Sized)) -> u64 {
 }
 
 fn serialized_len(value: &impl Serialize) -> Result<usize, FunctionCallError> {
-    serde_json::to_vec(value)
-        .map(|value| value.len())
-        .map_err(|err| FunctionCallError::Fatal(err.to_string()))
+    serialized_json_bytes(value).map_err(|err| FunctionCallError::Fatal(err.to_string()))
 }
 
 fn skill_json_output<T: Serialize>(
