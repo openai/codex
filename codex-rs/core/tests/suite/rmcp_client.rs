@@ -3442,6 +3442,85 @@ async fn stdio_encrypted_content_responses_round_trip() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_executor_reply_fails_only_that_call() -> anyhow::Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    // Always exercise executor stdio, even when the test runner defaults to local stdio.
+    let executor = core_test_support::exec_server::ExecServerProcess::start().await?;
+    let command = stdio_server_bin()?;
+    let dir = tempdir()?;
+    let starts = dir.path().join("process-starts");
+    let env = HashMap::from([
+        ("MCP_TEST_OVERSIZED_INVALID_IMAGE".into(), "1".into()),
+        (
+            "MCP_TEST_PROCESS_START_LOG".into(),
+            starts.to_string_lossy().into_owned(),
+        ),
+    ]);
+    let test = test_codex()
+        .with_exec_server_url(&executor.websocket_url)
+        .with_config(move |config| {
+            insert_mcp_server(
+                config,
+                "probe",
+                stdio_transport(command, Some(env), Vec::new()),
+                TestMcpServerOptions {
+                    environment_id: REMOTE_MCP_ENVIRONMENT.into(),
+                    ..Default::default()
+                },
+            );
+        })
+        .with_model_info_override("gpt-5.5", |model| {
+            model.tool_mode = Some(ToolMode::Direct);
+            model.supports_search_tool = false;
+            model.use_responses_lite = false;
+        })
+        .build(&server)
+        .await?;
+    wait_for_mcp_server(&test.codex, "probe").await?;
+    let initial_starts = fs::read_to_string(&starts)?;
+
+    let call = |id, tool, args| {
+        responses::sse(vec![
+            responses::ev_response_created(id),
+            responses::ev_function_call_with_namespace(id, "mcp__probe", tool, args),
+            responses::ev_completed(id),
+        ])
+    };
+    let model = responses::mount_sse_sequence(
+        &server,
+        vec![
+            call(
+                "large",
+                "image_scenario",
+                r#"{"scenario":"invalid_image_bytes_then_image"}"#,
+            ),
+            call("small", "echo", r#"{"message":"still here"}"#),
+            responses::sse_completed("done"),
+        ],
+    )
+    .await;
+    test.submit_text_turn("Show the image, then check the connection.")
+        .await?;
+
+    let requests = model.requests();
+    let [_, after_image, after_echo] = requests.as_slice() else {
+        anyhow::bail!("expected one model request per tool result");
+    };
+    let error = after_image.function_call_output("large")["output"].to_string();
+    assert!(error.contains("exceeded 8 MiB"), "{error}");
+    assert!(error.contains("may already have completed"), "{error}");
+    let echo = after_echo
+        .function_call_output_text("small")
+        .expect("echo output");
+    let output: Value = serde_json::from_str(split_wall_time_wrapped_output(&echo))?;
+    assert_eq!(output["echo"], "ECHOING: still here");
+    assert_eq!(fs::read_to_string(starts)?, initial_starts);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 #[serial(mcp_test_value)]
 async fn stdio_image_responses_round_trip() -> anyhow::Result<()> {

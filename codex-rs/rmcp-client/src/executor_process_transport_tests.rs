@@ -10,6 +10,9 @@ use codex_exec_server::ReadResponse;
 use codex_exec_server::WriteResponse;
 use codex_exec_server::WriteStatus;
 use pretty_assertions::assert_eq;
+use rmcp::model::ErrorCode;
+use rmcp::model::JsonRpcMessage;
+use rmcp::model::RequestId;
 use rmcp::service::RoleClient;
 use rmcp::service::TxJsonRpcMessage;
 use rmcp::transport::Transport;
@@ -20,7 +23,9 @@ use std::sync::Mutex as StdMutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
+use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::advance;
 
 use super::ExecutorProcessTransport;
 use super::LineBuffer;
@@ -468,9 +473,13 @@ fn rejects_oversized_line_without_retaining_its_prefix() {
 
     assert_eq!(
         buffer.extend_from_slice(b"6"),
-        Err(LineTooLong { max_line_bytes: 5 })
+        Err(LineTooLong {
+            prefix: BytesMut::from(&b"12345"[..]),
+            remaining: b"6"
+        })
     );
     assert_eq!(buffer, LineBuffer::new(/*max_line_bytes*/ 5));
+    assert_eq!(buffer.bytes.capacity(), 0);
 }
 
 #[test]
@@ -479,7 +488,10 @@ fn retains_complete_lines_before_an_oversized_line() {
 
     assert_eq!(
         buffer.extend_from_slice(b"first\n123456"),
-        Err(LineTooLong { max_line_bytes: 5 })
+        Err(LineTooLong {
+            prefix: BytesMut::new(),
+            remaining: b"123456"
+        })
     );
 
     assert_eq!(buffer.take_line(), Some(BytesMut::from(&b"first"[..])));
@@ -498,4 +510,104 @@ fn accepts_input_larger_than_limit_when_each_line_is_bounded() {
     assert_eq!(buffer.take_line(), Some(BytesMut::from(&b"abcde"[..])));
     assert_eq!(buffer.take_line(), None);
     assert_eq!(buffer.take_remaining(), Some(BytesMut::from(&b"tail"[..])));
+}
+
+/// An ID can follow the payload. Nested IDs, extension fields and escaped
+/// quotes must not misdirect the failure or disturb the next reply.
+#[tokio::test]
+async fn oversized_reply_preserves_surrounding_replies_and_releases_prefix() {
+    let process = Arc::new(RetainedReadProcess {
+        process_id: ProcessId::from("mcp-stdio-oversized"),
+        response: retained_read_response(Vec::new(), /*next_seq*/ 1),
+    });
+    let mut transport = ExecutorProcessTransport::new(process, "test".into());
+    let mut prefix = br#"{"jsonrpc":"2.0","id":1,"result":{}}
+{"jsonrpc":"2.0","error":{"code":-32603,"data":{"id":1},"message":""#
+        .to_vec();
+    let first_len = prefix.iter().position(|&b| b == b'\n').unwrap() + 1;
+    prefix.resize(first_len + MAX_MCP_STDOUT_LINE_BYTES, b'a');
+    transport.push_stdout(&prefix).unwrap();
+    transport.push_stdout(b"more\\").unwrap();
+    assert!(transport.stdout.bytes.capacity() < MAX_MCP_STDOUT_LINE_BYTES);
+    transport
+        .push_stdout(
+            br#""}"},"x-vendor-extension":{"method":"ping","id":3},"\u0069d":"late"}
+{"jsonrpc":"2.0","id":3,"result":{}}
+"#,
+        )
+        .unwrap();
+
+    let first = transport.receive().await.unwrap().into_response().unwrap();
+    assert_eq!(first.1, RequestId::Number(1));
+    let JsonRpcMessage::Error(error) = transport.receive().await.unwrap() else {
+        panic!("expected an error for only the oversized reply");
+    };
+    assert_eq!(error.id, Some(RequestId::String("late".into())));
+    assert_eq!(error.error.code, ErrorCode::INTERNAL_ERROR);
+    let last = transport.receive().await.unwrap().into_response().unwrap();
+    assert_eq!(last.1, RequestId::Number(3));
+    assert!(!transport.closed);
+}
+
+/// A slow replay must finish the discarded line and preserve the next
+/// response even if rmcp cancelled the original receive.
+#[tokio::test(start_paused = true)]
+async fn cancelled_replay_resumes_draining_before_reading_live_events() {
+    let process = Arc::new(RetainedReadProcess {
+        process_id: ProcessId::from("mcp-stdio-replay"),
+        response: retained_read_response(Vec::new(), /*next_seq*/ 1),
+    });
+    let mut transport = ExecutorProcessTransport::new(process, "test".into());
+    transport.stdout = LineBuffer::new(/*max_line_bytes*/ 40);
+    transport
+        .push_stdout(br#"{"jsonrpc":"2.0","id":1,"result":{"text":"too long"#)
+        .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    transport.replay = Some(Box::pin(async move { Ok(rx.await.unwrap()) }));
+    assert!(futures::poll!(std::pin::pin!(transport.receive())).is_pending());
+    advance(Duration::from_secs(60)).await;
+    tx.send(retained_read_response(
+        vec![recovered_output(
+            /*seq*/ 1,
+            ExecOutputStream::Stdout,
+            br#""},"x-vendor-extension":true}
+{"jsonrpc":"2.0","id":2,"result":{}}
+"#,
+        )],
+        /*next_seq*/ 2,
+    ))
+    .unwrap();
+    let JsonRpcMessage::Error(error) = transport.receive().await.expect("slow replay") else {
+        panic!("expected a size error after replay");
+    };
+    assert_eq!(error.id, Some(RequestId::Number(1)));
+    let next = transport.receive().await.unwrap().into_response().unwrap();
+    assert_eq!(next.1, RequestId::Number(2));
+}
+
+/// Never route a duplicate ID, a server request, or a positional array to
+/// a pending client call, even when there is a plausible-looking ID.
+#[tokio::test]
+async fn ambiguous_oversized_reply_closes_instead_of_failing_the_wrong_call() {
+    let process = Arc::new(RetainedReadProcess {
+        process_id: ProcessId::from("mcp-stdio-ambiguous"),
+        response: retained_read_response(Vec::new(), /*next_seq*/ 1),
+    });
+    for line in [
+        r#"{"jsonrpc":"2.0","id":1,"result":{"text":"discard"},"id":2}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping","result":{}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{},"\u006dethod":null}"#,
+        r#"["2.0",1,{"text":"this is not a response"}]"#,
+        r#"{"jsonrpc":"2.0","id":1,"error":{},"result":{}}"#,
+    ] {
+        let mut transport = ExecutorProcessTransport::new(process.clone(), "test".into());
+        transport.stdout = LineBuffer::new(/*max_line_bytes*/ 32);
+        transport.push_process_output(recovered_output(
+            /*seq*/ 1,
+            ExecOutputStream::Stdout,
+            format!("{line}\n").as_bytes(),
+        ));
+        assert!(transport.closed, "{line}");
+        assert!(transport.receive().await.is_none());
+    }
 }

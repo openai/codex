@@ -14,6 +14,8 @@
 //! 5. The executor reports stdout bytes through pushed process events.
 //! 6. This transport buffers stdout until it has one full line, deserializes
 //!    that line, and returns the rmcp message from [`Transport::receive`].
+//!    Oversized replies are drained and replaced with a per-request error
+//!    only if we can still identify the response and the next line boundary.
 //!
 //! Stderr is deliberately not part of the MCP byte stream. It is logged for
 //! diagnostics only, matching the local stdio implementation.
@@ -29,8 +31,10 @@ use codex_exec_server::ExecOutputStream;
 use codex_exec_server::ExecProcess;
 use codex_exec_server::ExecProcessEvent;
 use codex_exec_server::ExecProcessEventReceiver;
+use codex_exec_server::ExecProcessFuture;
 use codex_exec_server::ProcessId;
 use codex_exec_server::ProcessOutputChunk;
+use codex_exec_server::ReadResponse;
 use codex_exec_server::WriteStatus;
 use memchr::memchr;
 use rmcp::service::RoleClient;
@@ -44,6 +48,9 @@ use tokio::sync::broadcast;
 use tracing::debug;
 use tracing::info;
 use tracing::warn;
+
+mod oversized_reply;
+use oversized_reply::OversizedReply;
 
 static PROCESS_COUNTER: AtomicUsize = AtomicUsize::new(1);
 // Tool results can make valid MCP responses large, so keep the protocol
@@ -62,9 +69,10 @@ struct LineBuffer {
     max_line_bytes: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct LineTooLong {
-    max_line_bytes: usize,
+#[derive(Debug, PartialEq, Eq)]
+struct LineTooLong<'a> {
+    prefix: BytesMut,
+    remaining: &'a [u8],
 }
 
 impl Default for LineBuffer {
@@ -83,38 +91,30 @@ impl LineBuffer {
         }
     }
 
-    fn extend_from_slice(&mut self, bytes: &[u8]) -> Result<(), LineTooLong> {
-        let mut remaining = bytes;
-        while let Some(newline_index) = memchr(b'\n', remaining) {
-            if newline_index > self.max_line_bytes.saturating_sub(self.pending_line_bytes) {
-                self.discard_pending_line();
-                return Err(LineTooLong {
-                    max_line_bytes: self.max_line_bytes,
-                });
+    fn extend_from_slice<'a>(&mut self, mut remaining: &'a [u8]) -> Result<(), LineTooLong<'a>> {
+        while !remaining.is_empty() {
+            let newline = memchr(b'\n', remaining);
+            let len = newline.unwrap_or(remaining.len());
+            if len > self.max_line_bytes - self.pending_line_bytes {
+                // Move the rejected prefix out, rather than letting a small
+                // queued reply keep the oversized allocation alive.
+                let mut prefix = std::mem::take(&mut self.bytes);
+                let complete = prefix.len() - self.pending_line_bytes;
+                self.bytes.extend_from_slice(&prefix.split_to(complete));
+                self.scanned_len = self.scanned_len.min(complete);
+                self.pending_line_bytes = 0;
+                return Err(LineTooLong { prefix, remaining });
             }
-
-            let segment_len = newline_index + 1;
-            self.bytes.extend_from_slice(&remaining[..segment_len]);
-            self.pending_line_bytes = 0;
-            remaining = &remaining[segment_len..];
+            let consumed = len + usize::from(newline.is_some());
+            self.bytes.extend_from_slice(&remaining[..consumed]);
+            self.pending_line_bytes = if newline.is_some() {
+                0
+            } else {
+                self.pending_line_bytes + len
+            };
+            remaining = &remaining[consumed..];
         }
-        if remaining.len() > self.max_line_bytes.saturating_sub(self.pending_line_bytes) {
-            self.discard_pending_line();
-            return Err(LineTooLong {
-                max_line_bytes: self.max_line_bytes,
-            });
-        }
-
-        self.bytes.extend_from_slice(remaining);
-        self.pending_line_bytes += remaining.len();
         Ok(())
-    }
-
-    fn discard_pending_line(&mut self) {
-        let complete_line_bytes = self.bytes.len().saturating_sub(self.pending_line_bytes);
-        self.bytes.truncate(complete_line_bytes);
-        self.scanned_len = self.scanned_len.min(complete_line_bytes);
-        self.pending_line_bytes = 0;
     }
 
     fn take_line(&mut self) -> Option<BytesMut> {
@@ -180,6 +180,11 @@ pub(super) struct ExecutorProcessTransport {
     /// newline-delimited JSON-RPC message.
     stdout: LineBuffer,
 
+    // rmcp can cancel receive() at any await. Never resume in the middle
+    // of a discarded response or skip a pending replay after cancellation.
+    draining: Option<Box<OversizedReply>>,
+    replay: Option<ExecProcessFuture<'static, ReadResponse>>,
+
     /// Buffered stderr bytes for diagnostic logging.
     stderr: LineBuffer,
 
@@ -212,6 +217,8 @@ impl ExecutorProcessTransport {
             events,
             program_name,
             stdout: LineBuffer::default(),
+            draining: None,
+            replay: None,
             stderr: LineBuffer::new(MAX_MCP_STDERR_LINE_BYTES),
             closed: false,
             terminated: false,
@@ -287,22 +294,32 @@ impl ExecutorProcessTransport {
                 return None;
             }
 
+            self.receive_event().await;
+        }
+    }
+
+    async fn receive_event(&mut self) {
+        if self.replay.is_none() {
             match self.events.recv().await {
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    warn!(
+                        "Remote MCP server output stream lagged ({}): skipped {skipped} events",
+                        self.program_name
+                    );
+                }
                 Ok(ExecProcessEvent::Output(chunk)) => {
-                    // The executor pushes raw process bytes. This is the only
-                    // place where those bytes are split back into the stdout
-                    // protocol stream and stderr diagnostics.
                     self.push_process_output_if_new(chunk);
+                    return;
                 }
                 Ok(ExecProcessEvent::Exited { seq, .. }) => {
+                    // Wait for Closed so that we decode any final stdout.
                     self.note_seq(seq);
-                    // Wait for `Closed` before ending the rmcp stream so any
-                    // output flushed during process shutdown can still be
-                    // decoded into JSON-RPC messages.
+                    return;
                 }
                 Ok(ExecProcessEvent::Closed { seq }) => {
                     self.note_seq(seq);
                     self.closed = true;
+                    return;
                 }
                 Ok(ExecProcessEvent::Failed(message)) => {
                     warn!(
@@ -310,24 +327,20 @@ impl ExecutorProcessTransport {
                         self.program_name
                     );
                     self.closed = true;
-                }
-                Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                    warn!(
-                        "Remote MCP server output stream lagged ({}): skipped {skipped} events",
-                        self.program_name
-                    );
-                    if let Err(error) = self.recover_lagged_events().await {
-                        warn!(
-                            "Failed to recover remote MCP server output stream ({}): {error}",
-                            self.program_name
-                        );
-                        self.closed = true;
-                    }
+                    return;
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     self.closed = true;
+                    return;
                 }
             }
+        }
+        if let Err(error) = self.recover_lagged_events().await {
+            warn!(
+                "Failed to recover remote MCP server output stream ({}): {error}",
+                self.program_name
+            );
+            self.closed = true;
         }
     }
 
@@ -344,15 +357,22 @@ impl ExecutorProcessTransport {
     }
 
     async fn recover_lagged_events(&mut self) -> io::Result<()> {
-        let response = self
-            .process
-            .read(
-                Some(self.last_seq),
-                /*max_bytes*/ None,
-                /*wait_ms*/ Some(0),
-            )
-            .await
-            .map_err(io::Error::other)?;
+        let read = self.replay.get_or_insert_with(|| {
+            let process = Arc::clone(&self.process);
+            let last_seq = self.last_seq;
+            Box::pin(async move {
+                process
+                    .read(
+                        Some(last_seq),
+                        /*max_bytes*/ None,
+                        /*wait_ms*/ Some(0),
+                    )
+                    .await
+            })
+        });
+        let response = read.await;
+        self.replay = None;
+        let response = response.map_err(io::Error::other)?;
         for chunk in response.chunks {
             let expected_seq = self.last_seq.saturating_add(1);
             if chunk.seq > expected_seq {
@@ -411,31 +431,48 @@ impl ExecutorProcessTransport {
             // accepted defensively because the executor process API has a
             // unified stream enum, but remote MCP starts with `tty=false`.
             ExecOutputStream::Stdout | ExecOutputStream::Pty => {
-                if let Err(error) = self.stdout.extend_from_slice(bytes) {
-                    self.close_for_oversized_line("stdout", error);
+                if let Err(error) = self.push_stdout(bytes) {
+                    warn!(
+                        "Cannot recover oversized MCP reply ({}): {error}; closing transport",
+                        self.program_name
+                    );
+                    self.stderr.clear();
+                    self.closed = true;
                 }
             }
             // Stderr is intentionally out-of-band. It should help debug server
             // startup failures without entering rmcp framing.
             ExecOutputStream::Stderr => {
-                if let Err(error) = self.push_stderr(bytes) {
-                    self.stdout.clear();
-                    self.close_for_oversized_line("stderr", error);
-                }
+                self.push_stderr(bytes);
             }
         }
     }
 
-    fn close_for_oversized_line(&mut self, stream_name: &str, error: LineTooLong) {
-        let max_line_bytes = error.max_line_bytes;
-        warn!(
-            "Remote MCP server {stream_name} line exceeds {max_line_bytes} bytes ({}); closing transport",
-            self.program_name
-        );
-        self.stderr.clear();
-        // Returning EOF makes rmcp drop the transport, whose Drop implementation
-        // terminates the executor-managed process.
-        self.closed = true;
+    fn push_stdout(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        loop {
+            let mut reply = if let Some(reply) = self.draining.take() {
+                reply
+            } else {
+                let Err(LineTooLong { prefix, remaining }) = self.stdout.extend_from_slice(bytes)
+                else {
+                    return Ok(());
+                };
+                bytes = remaining;
+                Box::new(OversizedReply::new(&prefix)?)
+            };
+            let Some(end) = memchr(b'\n', bytes) else {
+                reply.push(bytes)?;
+                self.draining = Some(reply);
+                return Ok(());
+            };
+            reply.push(&bytes[..end])?;
+            // Queue the error in place: one chunk may also contain complete
+            // replies before and after the discarded one.
+            self.stdout
+                .bytes
+                .extend_from_slice(&reply.into_error_line()?);
+            bytes = &bytes[end + 1..];
+        }
     }
 
     fn take_stdout_message(&mut self, allow_partial: bool) -> Option<RxJsonRpcMessage<RoleClient>> {
@@ -462,10 +499,19 @@ impl ExecutorProcessTransport {
         }
     }
 
-    fn push_stderr(&mut self, bytes: &[u8]) -> Result<(), LineTooLong> {
+    fn push_stderr(&mut self, bytes: &[u8]) {
         // Keep stderr line-oriented in logs so a chatty MCP server does not
         // produce one log record per byte chunk.
-        self.stderr.extend_from_slice(bytes)?;
+        if self.stderr.extend_from_slice(bytes).is_err() {
+            warn!(
+                "Remote MCP server stderr line exceeds {MAX_MCP_STDERR_LINE_BYTES} bytes ({}); closing transport",
+                self.program_name
+            );
+            self.stdout.clear();
+            self.stderr.clear();
+            self.closed = true;
+            return;
+        }
         while let Some(line) = self.stderr.take_line() {
             let line = Self::trim_trailing_carriage_return(line);
             info!(
@@ -474,7 +520,6 @@ impl ExecutorProcessTransport {
                 String::from_utf8_lossy(&line)
             );
         }
-        Ok(())
     }
 
     fn flush_stderr(&mut self) {
