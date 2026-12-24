@@ -5,6 +5,8 @@ use anyhow::Error;
 use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::TestAppServer;
+use app_test_support::TestAppServerBuilder;
+use app_test_support::create_final_assistant_message_sse_response;
 use app_test_support::write_chatgpt_auth;
 use app_test_support::write_models_cache;
 use codex_app_server_protocol::ClientRequest;
@@ -12,26 +14,36 @@ use codex_app_server_protocol::ExperimentalFeatureEnablementSetParams;
 use codex_app_server_protocol::ExperimentalFeatureEnablementSetResponse;
 use codex_app_server_protocol::JSONRPCError;
 use codex_app_server_protocol::Model;
+use codex_app_server_protocol::ModelListChangedNotification;
 use codex_app_server_protocol::ModelListParams;
 use codex_app_server_protocol::ModelListResponse;
 use codex_app_server_protocol::ModelServiceTier;
 use codex_app_server_protocol::ModelUpgradeInfo;
 use codex_app_server_protocol::ReasoningEffortOption;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ThreadStartParams;
+use codex_app_server_protocol::TurnStartParams;
+use codex_app_server_protocol::TurnStatus;
+use codex_app_server_protocol::UserInput;
 use codex_config::types::AuthCredentialsStoreMode;
 use codex_login::AuthKeyringBackendKind;
 use codex_login::login_with_api_key;
+use codex_models_manager::cache::ModelsCacheEntry;
 use codex_models_manager::model_info::model_info_from_slug;
 use codex_protocol::openai_models::MODEL_SPECIALTY_CYBER;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ModelVisibility;
 use codex_protocol::openai_models::ModelsResponse;
+use codex_protocol::openai_models::ReasoningEffort;
+use codex_protocol::openai_models::ReasoningEffortPreset;
+use core_test_support::responses;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 use tempfile::TempDir;
 use test_case::test_case;
 use tokio::time::timeout;
+use tokio_util::task::AbortOnDropHandle;
 use wiremock::Mock;
 use wiremock::MockServer;
 use wiremock::ResponseTemplate;
@@ -125,12 +137,15 @@ requires_openai_auth = true
     std::fs::write(config_path, config)?;
     let login = mcp.send_login_account_api_key_request("test-key").await?;
     let _: codex_app_server_protocol::LoginAccountResponse = mcp.read_response(login).await?;
-    let _: ModelListResponse = mcp
-        .request(|request_id| ClientRequest::ModelList {
-            request_id,
-            params: ModelListParams::default(),
-        })
-        .await?;
+    let list = |request_id| ClientRequest::ModelList {
+        request_id,
+        params: ModelListParams {
+            limit: Some(100),
+            include_hidden: Some(true),
+            ..Default::default()
+        },
+    };
+    let before: ModelListResponse = mcp.request(list).await?;
     let mut bundled = codex_models_manager::bundled_models_response()?.models;
     bundled.sort_by_key(|model| model.priority);
     let mut bundled = ModelPreset::filter_by_auth(
@@ -153,17 +168,12 @@ requires_openai_auth = true
             },
         )
         .await?;
-    let response: ModelListResponse = mcp
-        .request(|request_id| ClientRequest::ModelList {
-            request_id,
-            params: ModelListParams {
-                limit: Some(100),
-                include_hidden: Some(true),
-                cursor: None,
-                ..Default::default()
-            },
-        })
-        .await?;
+    let response: ModelListResponse = mcp.request(list).await?;
+    // The app can toggle discovery only when the user hasn't pinned the setting.
+    if user_enablement.is_none() && app_enablement.is_some() && catalog_opt_in {
+        assert_ne!(before, response);
+        assert_eq!(read_changed_provider(&mut mcp).await?, "catalog-test");
+    }
     let enabled = user_enablement.or(app_enablement).unwrap_or(true) && catalog_opt_in;
     let expected: &[ModelPreset] = if enabled {
         &remote
@@ -296,10 +306,13 @@ async fn model_list_discovers_https_gateway_uses_codex_catalog() -> Result<()> {
     Ok(())
 }
 
-async fn https_gateway_picker_ids(response: ResponseTemplate) -> Result<Vec<String>> {
-    let home = TempDir::new()?;
-    let gateway = MockServer::start().await;
-    let (origin, ca, _tls) = https_mock_server(home.path(), &gateway).await?;
+pub(super) async fn read_changed_provider(app: &mut TestAppServer) -> Result<String> {
+    let update: ModelListChangedNotification =
+        timeout(DEFAULT_TIMEOUT, app.read_notification("model/list/changed")).await??;
+    Ok(update.model_provider)
+}
+
+fn gateway_models(response: ResponseTemplate) -> Mock {
     Mock::given(method("GET"))
         .and(path("/v1/models"))
         .and(query_param(
@@ -308,9 +321,23 @@ async fn https_gateway_picker_ids(response: ResponseTemplate) -> Result<Vec<Stri
         ))
         .and(header("authorization", "Bearer gateway-test-key"))
         .respond_with(response)
-        .expect(1..)
-        .mount(&gateway)
-        .await;
+}
+
+struct GatewayPicker {
+    app: TestAppServer,
+    gateway: MockServer,
+    _tls: AbortOnDropHandle<()>,
+    home: TempDir,
+}
+
+async fn start_gateway_picker(
+    builder: TestAppServerBuilder,
+    initial_catalog: Mock,
+) -> Result<GatewayPicker> {
+    let home = TempDir::new()?;
+    let gateway = MockServer::start().await;
+    initial_catalog.mount(&gateway).await;
+    let (origin, ca, tls) = https_mock_server(home.path(), &gateway).await?;
     std::fs::write(
         home.path().join("config.toml"),
         format!(
@@ -322,9 +349,8 @@ env_key = "GATEWAY_TEST_KEY"
 "#
         ),
     )?;
-    let mut app = TestAppServer::builder()
+    let app = builder
         .with_codex_home(home.path())
-        .without_auto_env()
         .with_env_overrides(&[
             ("CODEX_CA_CERTIFICATE", ca.to_str()),
             ("GATEWAY_TEST_KEY", Some("gateway-test-key")),
@@ -332,13 +358,217 @@ env_key = "GATEWAY_TEST_KEY"
         ])
         .build_initialized()
         .await?;
-    let result: ModelListResponse = app
-        .request(|request_id| ClientRequest::ModelList {
-            request_id,
-            params: ModelListParams::default(),
+    Ok(GatewayPicker {
+        app,
+        gateway,
+        _tls: tls,
+        home,
+    })
+}
+
+async fn https_gateway_picker_ids(response: ResponseTemplate) -> Result<Vec<String>> {
+    let mut picker = start_gateway_picker(
+        TestAppServer::builder().without_auto_env(),
+        gateway_models(response).expect(1..),
+    )
+    .await?;
+    let models = picker.read_list().await?;
+    Ok(models.into_iter().map(|model| model.id).collect())
+}
+
+fn gateway_model() -> ModelInfo {
+    ModelInfo {
+        visibility: ModelVisibility::List,
+        default_reasoning_level: Some(ReasoningEffort::Medium),
+        supported_reasoning_levels: [
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+        ]
+        .into_iter()
+        .map(|effort| ReasoningEffortPreset {
+            description: effort.to_string(),
+            effort,
+        })
+        .collect(),
+        service_tiers: vec![codex_protocol::openai_models::ModelServiceTier {
+            id: "priority".into(),
+            name: "Fast".into(),
+            description: "Fast".into(),
+        }],
+        ..model_info_from_slug("gateway-coder")
+    }
+}
+
+fn gateway_catalog(etag: &'static str, model: ModelInfo) -> Mock {
+    gateway_models(
+        ResponseTemplate::new(/*s*/ 200)
+            .insert_header("etag", etag)
+            .set_body_json(ModelsResponse {
+                models: vec![model],
+            }),
+    )
+    .expect(1)
+}
+
+fn gateway_picker_row(model: ModelInfo) -> Model {
+    model_from_preset(&ModelPreset {
+        is_default: true,
+        ..model.into()
+    })
+}
+
+impl GatewayPicker {
+    async fn open() -> Result<Self> {
+        let initial = gateway_catalog("initial", gateway_model());
+        let mut picker = start_gateway_picker(TestAppServer::builder(), initial).await?;
+        // Startup creates the file before it finishes writing. Opening the
+        // picker too early can turn a partial read into a second fetch.
+        timeout(DEFAULT_TIMEOUT, async {
+            while picker.read_shared_cache().is_err() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         })
         .await?;
-    Ok(result.data.into_iter().map(|model| model.id).collect())
+        assert_eq!(
+            picker.read_list().await?,
+            [gateway_picker_row(gateway_model())]
+        );
+        Ok(picker)
+    }
+
+    fn read_shared_cache(&self) -> Result<ModelsCacheEntry> {
+        let bytes = std::fs::read(self.home.path().join("models_cache.json"))?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    fn update_shared_cache(&self, model: ModelInfo) -> Result<()> {
+        let mut entry = self.read_shared_cache()?;
+        entry.fetched_at = std::time::SystemTime::now().into();
+        entry.models = vec![model];
+        std::fs::write(
+            self.home.path().join("models_cache.json"),
+            serde_json::to_vec(&entry)?,
+        )?;
+        Ok(())
+    }
+
+    async fn read_list(&mut self) -> Result<Vec<Model>> {
+        let response: ModelListResponse = self
+            .app
+            .request(|request_id| ClientRequest::ModelList {
+                request_id,
+                params: ModelListParams::default(),
+            })
+            .await?;
+        Ok(response.data)
+    }
+
+    async fn start_thread(&mut self) -> Result<String> {
+        let thread = self
+            .app
+            .start_thread(ThreadStartParams {
+                model: Some("gateway-coder".into()),
+                ..Default::default()
+            })
+            .await?;
+        Ok(thread.thread.id)
+    }
+
+    async fn after_reply_with_new_etag(next_catalog: Mock) -> Result<Self> {
+        let mut picker = Self::open().await?;
+        let thread_id = picker.start_thread().await?;
+
+        // Switch responses after thread startup while keeping the initial request count checked.
+        next_catalog
+            .with_priority(/*p*/ 1)
+            .mount(&picker.gateway)
+            .await;
+        let reply = create_final_assistant_message_sse_response("OK")?;
+        responses::mount_response_once(
+            &picker.gateway,
+            responses::sse_response(reply).insert_header("x-models-etag", "updated"),
+        )
+        .await;
+        let completed = picker
+            .app
+            .start_turn_and_wait_for_completion(TurnStartParams {
+                thread_id,
+                input: vec![UserInput::Text {
+                    text: "hello".into(),
+                    text_elements: vec![],
+                }],
+                effort: Some(ReasoningEffort::Medium),
+                ..Default::default()
+            })
+            .await?;
+        assert_eq!(completed.turn.status, TurnStatus::Completed);
+        Ok(picker)
+    }
+
+    async fn read_changed_list(&mut self) -> Result<Vec<Model>> {
+        assert_eq!(read_changed_provider(&mut self.app).await?, "gateway");
+        let models = self.read_list().await?;
+        self.assert_no_change().await?;
+        Ok(models)
+    }
+
+    async fn assert_no_change(&mut self) -> Result<()> {
+        self.app
+            .assert_no_notification("model/list/changed", Duration::from_millis(200))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn model_list_notifies_when_inference_reveals_a_reasoning_cap() -> Result<()> {
+    let mut model = gateway_model();
+    model
+        .supported_reasoning_levels
+        .retain(|level| level.effort != ReasoningEffort::High);
+    let updated = gateway_catalog("updated", model.clone());
+    let mut picker = GatewayPicker::after_reply_with_new_etag(updated).await?;
+    assert_eq!(
+        picker.read_changed_list().await?,
+        [gateway_picker_row(model)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_list_skips_notification_when_the_picker_choices_are_unchanged() -> Result<()> {
+    let mut model = gateway_model();
+    model
+        .model_messages
+        .get_or_insert_default()
+        .instructions_template = Some("Use concise answers.".into());
+    let unchanged = gateway_catalog("updated", model);
+    let mut picker = GatewayPicker::after_reply_with_new_etag(unchanged).await?;
+    picker.assert_no_change().await
+}
+
+#[tokio::test]
+async fn model_list_notifies_when_a_thread_loads_new_speeds_from_the_shared_cache() -> Result<()> {
+    let mut picker = GatewayPicker::open().await?;
+    // Another Codex process can save new choices without changing the ETag.
+    let mut model = gateway_model();
+    model.service_tiers.clear();
+    picker.update_shared_cache(model.clone())?;
+    picker.start_thread().await?;
+
+    assert_eq!(
+        picker.read_changed_list().await?,
+        [gateway_picker_row(model)]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn model_list_notifies_when_gateway_access_falls_back_to_bundled_models() -> Result<()> {
+    let denied = gateway_models(ResponseTemplate::new(/*s*/ 403)).expect(1..);
+    let mut picker = GatewayPicker::after_reply_with_new_etag(denied).await?;
+    assert_eq!(picker.read_changed_list().await?, expected_visible_models());
+    Ok(())
 }
 
 #[tokio::test]

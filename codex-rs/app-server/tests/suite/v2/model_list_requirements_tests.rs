@@ -1,5 +1,6 @@
 //! Exercises live catalog routing through the public model/list RPC.
 
+use super::model_list::read_changed_provider;
 use anyhow::Result;
 use app_test_support::ChatGptAuthFixture;
 use app_test_support::TestAppServer;
@@ -275,7 +276,15 @@ name = 'Other'
         ])
         .build_initialized()
         .await?;
-    let initial = list_models(&mut server).await?;
+    // A thread that names the current default should start the same watch as New Chat.
+    let gateway_list = |request_id| ClientRequest::ModelList {
+        request_id,
+        params: ModelListParams {
+            model_provider: Some("gateway".into()),
+            ..Default::default()
+        },
+    };
+    let initial: ModelListResponse = server.request(gateway_list).await?;
     assert_eq!(initial.data[0].id, "first-model");
 
     // Neither an unrelated save nor a rejected edit should pick up this manual change.
@@ -300,7 +309,10 @@ name = 'Other'
     server
         .read_stream_until_error_message(RequestId::Integer(id))
         .await?;
-    assert_eq!(list_models(&mut server).await?, initial);
+    assert_eq!(
+        server.request::<ModelListResponse>(gateway_list).await?,
+        initial
+    );
 
     let id = server
         .send_request(
@@ -311,6 +323,8 @@ name = 'Other'
     let _: ModelProviderConfigWriteResponse = server.read_response(id).await?;
     let saved = list_models(&mut server).await?;
     assert_eq!(saved.data[0].id, "saved-model");
+    assert_eq!(read_changed_provider(&mut server).await?, "gateway");
+
     let id = server
         .send_request(
             "modelProvider/default/set",
@@ -318,11 +332,11 @@ name = 'Other'
         )
         .await?;
     let _: ConfigWriteResponse = server.read_response(id).await?;
-    let id = server
-        .send_request("model/list", Some(json!({"modelProvider": "gateway"})))
-        .await?;
-    let retained: ModelListResponse = server.read_response(id).await?;
+    let retained: ModelListResponse = server.request(gateway_list).await?;
     assert_eq!(retained, saved);
+    // A named read keeps its original provider, but the open default picker
+    // still needs to hear that its provider changed.
+    assert_eq!(read_changed_provider(&mut server).await?, "other");
     Ok(())
 }
 

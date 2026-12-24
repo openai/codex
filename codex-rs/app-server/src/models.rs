@@ -5,12 +5,8 @@ use codex_app_server_protocol::ReasoningEffortOption;
 use codex_protocol::openai_models::ModelPreset;
 use codex_protocol::openai_models::ReasoningEffortPreset;
 
-pub fn supported_models(models: Vec<ModelPreset>, include_hidden: bool) -> Vec<Model> {
-    models
-        .into_iter()
-        .filter(|preset| include_hidden || preset.show_in_picker)
-        .map(model_from_preset)
-        .collect()
+pub fn supported_models(models: Vec<ModelPreset>) -> Vec<Model> {
+    models.into_iter().map(model_from_preset).collect()
 }
 
 fn model_from_preset(preset: ModelPreset) -> Model {
