@@ -59,6 +59,7 @@ use crate::state::SkillsSessionState;
 use crate::state::SkillsThreadState;
 use crate::step_state::SkillsStepState;
 use crate::telemetry::SkillTelemetry;
+use crate::telemetry::SkillTurnMetrics;
 use crate::tools::SkillAnalytics;
 use crate::tools::SkillToolAuthority;
 use crate::tools::skill_tools;
@@ -310,6 +311,10 @@ where
             }
             if let Some(thread_state) = input.thread_store.get::<SkillsThreadState>() {
                 let state = prepare_catalogs(&thread_state, &self.providers, &input).await;
+                // Code mode can retain a step's tools after another turn starts.
+                if let Some(metrics) = input.turn_store.get::<SkillTurnMetrics>() {
+                    input.step_store.insert_arc(metrics);
+                }
                 input.step_store.insert(state);
             }
         })
@@ -440,7 +445,7 @@ where
             }
 
             let mut injected_host_skill_prompts = InjectedHostSkillPrompts::default();
-            let analytics = SkillAnalytics::from_stores(session_store, thread_store);
+            let analytics = SkillAnalytics::from_stores(session_store, thread_store, turn_store);
             for (entry, source) in &selected_entries {
                 match self
                     .read_main_prompt(

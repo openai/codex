@@ -47,7 +47,6 @@ use crate::state::SkillsSessionState;
 use crate::state::SkillsThreadState;
 use crate::step_state::SkillToolAuthoritySelector;
 use crate::step_state::SkillsStepState;
-use crate::telemetry::ActiveSkillTurnMetrics;
 use crate::telemetry::SkillTurnMetrics;
 
 mod installations;
@@ -80,7 +79,7 @@ pub(crate) fn skill_tools(
     let mcp_resources = session_store
         .get::<SkillsSessionState>()
         .and_then(|state| state.mcp_resources.clone());
-    let analytics = SkillAnalytics::from_stores(session_store, thread_store);
+    let analytics = SkillAnalytics::from_stores(session_store, thread_store, step_store);
     let metrics = step_store
         .get::<Arc<dyn ExtensionMetrics>>()
         .map(|metrics| Arc::clone(metrics.as_ref()));
@@ -140,6 +139,7 @@ impl SkillAnalytics {
     pub(crate) fn from_stores(
         session_store: &ExtensionData,
         thread_store: &ExtensionData,
+        invocation_store: &ExtensionData,
     ) -> Option<Self> {
         let client = session_store.get::<AnalyticsEventsClient>()?;
         let originator = thread_store.get::<ThreadOriginator>()?;
@@ -150,13 +150,7 @@ impl SkillAnalytics {
             metrics: session_store
                 .get::<SkillsSessionState>()
                 .and_then(|state| state.extension_metrics.clone()),
-            // Code-mode callbacks retain these tools after another turn becomes active.
-            turn_metrics: thread_store
-                .get_or_init(ActiveSkillTurnMetrics::default)
-                .0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .upgrade(),
+            turn_metrics: invocation_store.get::<SkillTurnMetrics>(),
             thread_id: thread_store.level_id().to_string(),
             product_client_id: originator.0.clone(),
         })

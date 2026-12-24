@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::Weak;
 use std::time::Instant;
 
 use codex_extension_api::ExtensionData;
@@ -91,9 +90,6 @@ impl SkillTurnMetrics {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ActiveSkillTurnMetrics(pub(crate) Mutex<Weak<SkillTurnMetrics>>);
-
 pub(crate) struct SkillTelemetry;
 
 impl TurnLifecycleContributor for SkillTelemetry {
@@ -121,14 +117,6 @@ impl TurnLifecycleContributor for SkillTelemetry {
                 started_at: Instant::now(),
                 usage: Mutex::new(Some(TurnUsage::default())),
             });
-            if let Some(turn) = input.turn_store.get::<SkillTurnMetrics>() {
-                *input
-                    .thread_store
-                    .get_or_init(ActiveSkillTurnMetrics::default)
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::downgrade(&turn);
-            }
         })
     }
 
