@@ -3,7 +3,7 @@
 //! abandoning that ownership marks tree shutdown as failed.
 
 use std::sync::Arc;
-use std::sync::Mutex as StdMutex;
+use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
@@ -16,20 +16,54 @@ use codex_protocol::error::CodexErrKind;
 use codex_protocol::protocol::Op;
 use codex_thread_store::LiveThreadInitGuard;
 use futures::future::BoxFuture;
-use tokio::sync::Mutex;
 
 use super::SessionIo;
 use super::session::Session;
 
 #[derive(Default)]
 pub(crate) struct SessionStartup {
-    teardown: StdMutex<Option<AgentTreeTeardownGuard>>,
-    pub(crate) persistence: Mutex<LiveThreadInitGuard>,
+    teardown: Mutex<Option<AgentTreeTeardownGuard>>,
+    persistence: OnceLock<async_channel::Receiver<LiveThreadInitGuard>>,
     pub(crate) session: OnceLock<Arc<Session>>,
     pub(crate) io: OnceLock<SessionIo>,
 }
 
+/// Return the guard to startup even when the caller drops a pending create or resume.
+/// Cleanup then finishes the acquisition before releasing agent-tree membership.
+pub(crate) struct StartupPersistence {
+    pub(super) guard: LiveThreadInitGuard,
+    handoff: async_channel::Sender<LiveThreadInitGuard>,
+}
+
+impl Drop for StartupPersistence {
+    fn drop(&mut self) {
+        // This is the only send. The slot is always empty, even if cleanup has yet to start.
+        let _ = self.handoff.try_send(std::mem::take(&mut self.guard));
+    }
+}
+
 impl SessionStartup {
+    pub(crate) fn begin_persistence(&self) -> StartupPersistence {
+        let (handoff, receiver) = async_channel::bounded(/*cap*/ 1);
+        assert!(
+            self.persistence.set(receiver).is_ok(),
+            "persistence already started"
+        );
+        StartupPersistence {
+            guard: LiveThreadInitGuard::default(),
+            handoff,
+        }
+    }
+
+    pub(super) async fn take_persistence(&self) -> LiveThreadInitGuard {
+        // Keep the receiver in startup so cancelling a wait cannot drop the writer.
+        // An ephemeral start has no receiver. After commit the channel is closed and empty.
+        match self.persistence.get() {
+            Some(receiver) => receiver.recv().await.unwrap_or_default(),
+            None => LiveThreadInitGuard::default(),
+        }
+    }
+
     fn lock_teardown(&self) -> MutexGuard<'_, Option<AgentTreeTeardownGuard>> {
         self.teardown.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -76,7 +110,7 @@ impl SessionStartup {
         if let Some(io) = self.io.get() {
             // The session loop owns persistence now. Preserve its shutdown semantics even
             // if registration or the caller's handoff was interrupted after the loop started.
-            self.persistence.lock().await.commit();
+            self.take_persistence().await.commit();
             let _ = io.submit(Op::Interrupt).await;
             if let Err(error) = io.shutdown_and_wait().await {
                 if let Some(teardown) = teardown.as_ref() {
@@ -96,7 +130,7 @@ impl SessionStartup {
                     .rollout_thread_trace
                     .record_ended(codex_rollout_trace::RolloutStatus::Aborted);
             }
-            let mut persistence = std::mem::take(&mut *self.persistence.lock().await);
+            let mut persistence = self.take_persistence().await;
             if let Err(error) = persistence.discard().await {
                 if let Some(teardown) = teardown.as_ref() {
                     teardown.record_shutdown_failure(

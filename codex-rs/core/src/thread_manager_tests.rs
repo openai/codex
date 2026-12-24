@@ -294,10 +294,6 @@ async fn executor_only_masking_skips_local_shell_snapshots_across_profile_change
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "hold startup before registration while the submission loop applies settings"
-)]
 async fn shared_service_tier_is_published_by_registered_startup() {
     let (_home, mut config, manager) = startup_fixture().await;
     config.ephemeral = true;
@@ -321,7 +317,7 @@ async fn shared_service_tier_is_published_by_registered_startup() {
         config.service_tier = Some(initial_tier.into());
         let startup = Arc::new(SessionStartup::default());
         // An ephemeral startup skips persistence until the submission loop is live.
-        let persistence = startup.persistence.lock().await;
+        let persistence = startup.begin_persistence();
         let mut start = std::pin::pin!(manager.start_thread_inner(
             StartThreadOptions {
                 reserved_thread_id: Some(thread_id),

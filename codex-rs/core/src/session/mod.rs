@@ -1421,7 +1421,7 @@ impl Session {
 
         if let Some(startup) = startup {
             let _ = startup.io.set(io.clone());
-            startup.persistence.lock().await.commit();
+            startup.take_persistence().await.commit();
         }
         // A required MCP server must not block startup waiting for form input.
         if enable_full_access_form_input {

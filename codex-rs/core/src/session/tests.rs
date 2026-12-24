@@ -11758,6 +11758,48 @@ async fn attach_in_memory_thread_store(
 }
 
 #[tokio::test]
+async fn cancelled_startup_waits_for_pending_writer_before_discarding_it() {
+    let (mut session, _) = make_session_and_context().await;
+    let store = attach_in_memory_thread_store(&mut session).await;
+    let writer = session
+        .services
+        .live_thread
+        .take()
+        .expect("installed writer");
+    let startup = startup::SessionStartup::default();
+    let (release, released) = tokio::sync::oneshot::channel();
+    let mut start = Box::pin(async {
+        let mut persistence = startup.begin_persistence();
+        persistence
+            .guard
+            .acquire(async move {
+                released.await.expect("release acquisition");
+                Ok(writer)
+            })
+            .await
+    });
+    assert!(futures::poll!(&mut start).is_pending());
+    // Cancelling a waiter must leave the handoff available to cleanup.
+    let mut waiting = Box::pin(startup.take_persistence());
+    assert!(futures::poll!(&mut waiting).is_pending());
+    drop(waiting);
+    drop(start);
+
+    let mut cleanup = startup.cleanup();
+    assert!(futures::poll!(&mut cleanup).is_pending());
+    release.send(()).expect("cleanup retained the acquisition");
+    cleanup.await;
+    assert_eq!(
+        store.calls().await,
+        codex_thread_store::InMemoryThreadStoreCalls {
+            create_thread: 1,
+            discard_thread: 1,
+            ..Default::default()
+        }
+    );
+}
+
+#[tokio::test]
 async fn hook_transcript_path_does_not_persist_non_local_thread_store() {
     let (mut session, _) = make_session_and_context().await;
     let store = attach_in_memory_thread_store(&mut session).await;
