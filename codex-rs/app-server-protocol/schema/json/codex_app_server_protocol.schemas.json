@@ -19933,6 +19933,17 @@
               "null"
             ]
           },
+          "installedPath": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/v2/LegacyAppPathString"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absolute path on the app-server host to the installed package, when resolved."
+          },
           "interface": {
             "anyOf": [
               {

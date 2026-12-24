@@ -711,6 +711,9 @@ pub struct PluginSummary {
     /// Version of the locally materialized plugin package when available.
     #[serde(default)]
     pub local_version: Option<String>,
+    /// Absolute path on the app-server host to the installed package, when resolved.
+    #[ts(optional, as = "Option<Option<LegacyAppPathString>>")]
+    pub installed_path: Option<LegacyAppPathString>,
     pub name: String,
     /// Remote sharing context associated with this plugin when available.
     pub share_context: Option<PluginShareContext>,

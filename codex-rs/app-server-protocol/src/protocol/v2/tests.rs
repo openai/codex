@@ -4884,6 +4884,7 @@ fn plugin_share_list_response_serializes_share_items() {
                     ),
                     version: None,
                     local_version: None,
+                    installed_path: None,
                     name: "gmail".to_string(),
                     share_context: None,
                     source: PluginSource::Remote,
@@ -4911,6 +4912,7 @@ fn plugin_share_list_response_serializes_share_items() {
                     "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
                     "version": null,
                     "localVersion": null,
+                    "installedPath": null,
                     "name": "gmail",
                     "shareContext": null,
                     "source": { "type": "remote" },
@@ -4950,6 +4952,7 @@ fn plugin_summary_defaults_missing_availability_to_available() {
     assert_eq!(summary.availability, PluginAvailability::Available);
     assert_eq!(summary.installed_at, None);
     assert_eq!(summary.local_version, None);
+    assert_eq!(summary.installed_path, None);
     assert_eq!(summary.share_context, None);
     assert_eq!(summary.must_show_installation_interstitial, None);
     assert_eq!(summary.disabled_reason, None);
@@ -4957,16 +4960,17 @@ fn plugin_summary_defaults_missing_availability_to_available() {
 }
 
 #[test]
-fn plugin_summary_round_trips_plan_eligibility_metadata() {
+fn plugin_summary_round_trips_server_paths_and_plan_eligibility_metadata() {
     let value = json!({
         "id": "gmail@openai-curated-remote",
         "remotePluginId": "plugins~Plugin_00000000000000000000000000000000",
         "version": null,
-        "localVersion": null,
+        "localVersion": "1.0.0",
+        "installedPath": r"C:\plugins\gmail\1.0.0",
         "name": "gmail",
         "shareContext": null,
         "source": { "type": "remote" },
-        "installed": false,
+        "installed": true,
         "installedAt": null,
         "enabled": false,
         "installPolicy": "NOT_AVAILABLE",

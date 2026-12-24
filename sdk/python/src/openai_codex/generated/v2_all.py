@@ -13320,6 +13320,13 @@ class PluginSummary(BaseModel):
             description="Unix timestamp in seconds when the remote plugin was installed, when available.",
         ),
     ] = None
+    installed_path: Annotated[
+        LegacyAppPathString | None,
+        Field(
+            alias="installedPath",
+            description="Absolute path on the app-server host to the installed package, when resolved.",
+        ),
+    ] = None
     interface: PluginInterface | None = None
     keywords: list[str] | None = []
     local_version: Annotated[

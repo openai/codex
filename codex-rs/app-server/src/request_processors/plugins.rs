@@ -200,10 +200,14 @@ fn share_context_for_source(
 
 fn convert_configured_marketplace_plugin_to_plugin_summary(
     plugin: codex_core_plugins::ConfiguredMarketplacePlugin,
+    manager: &codex_core_plugins::PluginsManager,
     shared_plugin_ids_by_local_path: &std::collections::BTreeMap<AbsolutePathBuf, String>,
 ) -> PluginSummary {
     let share_context = share_context_for_source(&plugin.source, shared_plugin_ids_by_local_path);
     PluginSummary {
+        installed_path: manager
+            .cached_plugin_path(&plugin.id, plugin.installed_version.as_deref())
+            .map(Into::into),
         id: plugin.id,
         remote_plugin_id: None,
         version: None,
@@ -654,6 +658,7 @@ impl PluginRequestProcessor {
                                 .map(|plugin| {
                                     convert_configured_marketplace_plugin_to_plugin_summary(
                                         plugin,
+                                        &plugins_manager_for_marketplace_listing,
                                         &shared_plugin_ids_by_local_path,
                                     )
                                 })
@@ -986,6 +991,7 @@ impl PluginRequestProcessor {
                             .map(|plugin| {
                                 convert_configured_marketplace_plugin_to_plugin_summary(
                                     plugin,
+                                    &plugins_manager,
                                     &shared_plugin_ids_by_local_path,
                                 )
                             })
@@ -1196,10 +1202,15 @@ impl PluginRequestProcessor {
                 } else {
                     None
                 };
+                let plugin = &outcome.plugin;
+                let cached_version = plugin.local_version.as_deref().filter(|_| plugin.installed);
                 PluginDetail {
                     marketplace_name: outcome.marketplace_name,
                     marketplace_path: outcome.marketplace_path,
                     summary: PluginSummary {
+                        installed_path: plugins_manager
+                            .cached_plugin_path(&plugin.id, cached_version)
+                            .map(Into::into),
                         id: outcome.plugin.id,
                         remote_plugin_id: None,
                         version: None,
@@ -2367,21 +2378,25 @@ fn installed_remote_plugin_summary_to_info(
     plugin_policy: &PluginsConfigToml,
     manager: &codex_core_plugins::PluginsManager,
 ) -> PluginSummary {
-    let local_version = if summary.installed {
-        manager.local_remote_plugin_version(&summary.id, &summary.remote_plugin_id)
+    let installation = if summary.installed {
+        manager.matching_remote_installation(&summary.id, &summary.remote_plugin_id)
     } else {
         None
     };
-    remote_plugin_summary_to_info(summary, plugin_policy, local_version)
+    remote_plugin_summary_to_info(summary, plugin_policy, installation)
 }
 
 fn remote_plugin_summary_to_info(
     summary: RemoteCatalogPluginSummary,
     plugin_policy: &PluginsConfigToml,
-    local_version: Option<String>,
+    installation: Option<codex_core_plugins::store::ActivePluginInstallation>,
 ) -> PluginSummary {
     let enabled = summary.enabled && plugin_policy.allows_plugin(&summary.id);
+    let (local_version, installed_path) = installation
+        .map(|plugin| (plugin.version, plugin.root.into()))
+        .unzip();
     PluginSummary {
+        installed_path,
         id: summary.id,
         remote_plugin_id: Some(summary.remote_plugin_id),
         version: summary.version,
@@ -2461,12 +2476,12 @@ fn remote_plugin_detail_to_info(
     plugin_policy: &PluginsConfigToml,
     manager: &codex_core_plugins::PluginsManager,
 ) -> PluginDetail {
-    let (local_version, hooks) = if detail.summary.installed {
+    let (installation, hooks) = if detail.summary.installed {
         manager.local_remote_plugin_details(&detail.summary.id, &detail.summary.remote_plugin_id)
     } else {
         (None, Vec::new())
     };
-    let summary = remote_plugin_summary_to_info(detail.summary, plugin_policy, local_version);
+    let summary = remote_plugin_summary_to_info(detail.summary, plugin_policy, installation);
     let app_templates = detail
         .app_templates
         .into_iter()

@@ -840,6 +840,10 @@ lists the plugin. Without an explicit `enabled` flag, it inherits the default.
 In the effective thread config, an empty `plugins._default` means
 `enabled = true`. Omitting `plugins._default` leaves the fallback unset.
 
+`PluginSummary.installedPath` is the absolute directory of `localVersion` on the
+app-server host. It can differ from `source` and is null if unresolved. Older
+servers omit it. Check `enabled` separately.
+
 Plugin summaries returned by `plugin/list`, `plugin/installed`, `plugin/read`,
 and `plugin/share/list` report effective `enabled` state. When
 `plugins._default.enabled` is configured, an explicit

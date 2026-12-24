@@ -100,6 +100,7 @@ use crate::startup_sync::curated_plugins_api_marketplace_path;
 use crate::startup_sync::curated_plugins_repo_path;
 use crate::startup_sync::read_curated_plugins_sha;
 use crate::startup_sync::sync_openai_plugins_repo;
+use crate::store::ActivePluginInstallation;
 use crate::store::PluginInstallResult as StorePluginInstallResult;
 use crate::store::PluginStore;
 use crate::store::PluginStoreError;
@@ -897,54 +898,40 @@ impl PluginsManager {
         Some(self.store.plugin_root(&id, version))
     }
 
-    /// Return the version of the materialized remote package matching its catalog identity.
-    pub fn local_remote_plugin_version(
+    /// Return the installed package only when it matches the remote catalog identity.
+    pub fn matching_remote_installation(
         &self,
         plugin_key: &str,
         remote_plugin_id: &str,
-    ) -> Option<String> {
+    ) -> Option<ActivePluginInstallation> {
         let plugin_id = PluginId::parse(plugin_key).ok()?;
-        let root = self.matching_remote_plugin_root(&plugin_id, remote_plugin_id)?;
-        root.as_path().file_name()?.to_str().map(str::to_owned)
-    }
-
-    fn matching_remote_plugin_root(
-        &self,
-        plugin_id: &PluginId,
-        remote_plugin_id: &str,
-    ) -> Option<AbsolutePathBuf> {
-        let installation = self.store.active_plugin_installation(plugin_id)?;
+        let installation = self.store.active_plugin_installation(&plugin_id)?;
         if installation.persisted_remote_plugin_id().ok()?.as_deref() != Some(remote_plugin_id) {
             return None;
         }
         codex_utils_plugins::find_plugin_manifest_path(installation.root.as_path())?;
-        Some(installation.root)
+        Some(installation)
     }
 
-    /// Read the version and hook declarations from the same matching installed bundle.
+    /// Read hook declarations from the same installation returned to the caller.
     pub fn local_remote_plugin_details(
         &self,
         plugin_key: &str,
         remote_plugin_id: &str,
-    ) -> (Option<String>, Vec<PluginHookSummary>) {
-        let Ok(plugin_id) = PluginId::parse(plugin_key) else {
+    ) -> (Option<ActivePluginInstallation>, Vec<PluginHookSummary>) {
+        let Some(installation) = self.matching_remote_installation(plugin_key, remote_plugin_id)
+        else {
             return (None, Vec::new());
         };
-        let Some(root) = self.matching_remote_plugin_root(&plugin_id, remote_plugin_id) else {
-            return (None, Vec::new());
-        };
-        let version = root
-            .as_path()
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned);
         let hooks = self
             .store
             .manifest_cache
-            .load(root.as_path())
-            .map(|manifest| self.plugin_hook_summaries(&root, &plugin_id, &manifest))
+            .load(installation.root.as_path())
+            .map(|manifest| {
+                self.plugin_hook_summaries(&installation.root, &installation.plugin_id, &manifest)
+            })
             .unwrap_or_default();
-        (version, hooks)
+        (Some(installation), hooks)
     }
 
     fn plugin_hook_summaries(
@@ -1889,13 +1876,8 @@ impl PluginsManager {
     ) -> Option<crate::remote::ActiveRemotePluginBundle> {
         let installation = self.store.active_plugin_installation(id)?;
         Some(crate::remote::ActiveRemotePluginBundle {
-            directory_version: installation
-                .root
-                .as_path()
-                .file_name()?
-                .to_str()?
-                .to_owned(),
             remote_plugin_id: installation.persisted_remote_plugin_id().ok().flatten(),
+            directory_version: installation.version,
         })
     }
 

@@ -58,6 +58,7 @@ pub struct PluginStore {
 
 pub struct ActivePluginInstallation {
     pub plugin_id: PluginId,
+    pub version: String,
     pub root: AbsolutePathBuf,
     remote_plugin_install_metadata_path: AbsolutePathBuf,
 }
@@ -165,9 +166,11 @@ impl PluginStore {
         &self,
         plugin_id: &PluginId,
     ) -> Option<ActivePluginInstallation> {
+        let version = self.active_plugin_version(plugin_id)?;
         Some(ActivePluginInstallation {
             plugin_id: plugin_id.clone(),
-            root: self.active_plugin_root(plugin_id)?,
+            root: self.plugin_root(plugin_id, &version),
+            version,
             remote_plugin_install_metadata_path: self
                 .remote_plugin_install_metadata_path(plugin_id),
         })

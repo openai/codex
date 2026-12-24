@@ -1532,6 +1532,7 @@ pub(super) fn plugins_test_summary(
         remote_plugin_id: None,
         version: None,
         local_version: None,
+        installed_path: None,
         name: name.to_string(),
         share_context: None,
         source: PluginSource::Local {
@@ -1568,6 +1569,7 @@ pub(super) fn plugins_test_remote_summary(
         remote_plugin_id: Some(remote_plugin_id.to_string()),
         version: None,
         local_version: None,
+        installed_path: None,
         name: name.to_string(),
         share_context: None,
         source: PluginSource::Remote,

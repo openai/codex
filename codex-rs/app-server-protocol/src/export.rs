@@ -2243,6 +2243,10 @@ mod tests {
                 .ok_or_else(|| anyhow::anyhow!("missing account usage response fixture"))?,
         )?;
         assert!(account_usage_response_ts.contains("threadUsage?: ThreadUsage | null"));
+        let summary = &fixture_tree[Path::new("v2/PluginSummary.ts")];
+        assert!(
+            std::str::from_utf8(summary)?.contains("installedPath?: LegacyAppPathString | null")
+        );
         let mcp_login_completion_ts = std::str::from_utf8(
             fixture_tree
                 .get(Path::new("v2/McpServerOauthLoginCompletedNotification.ts"))
@@ -2442,6 +2446,8 @@ mod tests {
                 let legacy_optional_nullable_field = (path
                     == Path::new("v2/FsGetMetadataResponse.ts")
                     && field_prefix.trim() == "sizeBytes?")
+                    || (path == Path::new("v2/PluginSummary.ts")
+                        && field_prefix.trim() == "installedPath?")
                     // Sites updates distinguish omitted (inherit) from null (clear).
                     || (path == Path::new("v2/SiteReceipt.ts")
                         && matches!(field_prefix, "schedule_suggestion?" | "has_mcp?"))

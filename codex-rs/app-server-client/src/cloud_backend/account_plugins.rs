@@ -76,6 +76,7 @@ impl AccountPluginCatalog {
                             remote_plugin_id: Some(plugin.remote_plugin_id),
                             version: plugin.version,
                             local_version: None,
+                            installed_path: None,
                             name: plugin.name,
                             share_context: None,
                             source: PluginSource::Remote,

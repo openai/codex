@@ -11,7 +11,7 @@ use codex_plugin::PluginId;
 use pretty_assertions::assert_eq;
 
 #[test]
-fn local_remote_plugin_version_requires_a_materialized_package_and_matching_identity() {
+fn remote_installation_requires_a_materialized_package_and_matching_identity() {
     let home = TempDir::new().unwrap();
     let manager = test_plugins_manager(home.path().to_path_buf());
     let key = "sample@openai-curated-remote";
@@ -20,18 +20,15 @@ fn local_remote_plugin_version_requires_a_materialized_package_and_matching_iden
     let manifest = root.join(".codex-plugin/plugin.json");
     write_file(&manifest, r#"{"name":"sample","version":"1.0.0"}"#);
 
-    assert_eq!(manager.local_remote_plugin_version(key, "owner"), None);
+    let installed = |remote_id| manager.matching_remote_installation(key, remote_id);
+    assert!(installed("owner").is_none());
     manager.store.write_remote_plugin_id(&id, "owner").unwrap();
-    assert_eq!(
-        manager.local_remote_plugin_version(key, "owner"),
-        Some("1.0.0".to_string())
-    );
-    assert_eq!(
-        manager.local_remote_plugin_version(key, "different-owner"),
-        None
-    );
+    let installation = installed("owner").unwrap();
+    assert_eq!(installation.version, "1.0.0");
+    assert_eq!(installation.root, root);
+    assert!(installed("different-owner").is_none());
     fs::remove_file(manifest.as_path()).unwrap();
-    assert_eq!(manager.local_remote_plugin_version(key, "owner"), None);
+    assert!(installed("owner").is_none());
 }
 
 #[tokio::test]
@@ -452,9 +449,10 @@ fn active_directory_upgrade_is_retained_until_the_host_can_be_notified() {
     plugin.version = Some("0.9.0".into());
     assert!(manager.write_remote_installed_plugins_cache(vec![plugin.clone()]));
     assert!(manager.take_pending_runtime_change().is_some());
-    assert_eq!(
-        manager.local_remote_plugin_version(&id.as_key(), &plugin.id),
-        None
+    assert!(
+        manager
+            .matching_remote_installation(&id.as_key(), &plugin.id)
+            .is_none()
     );
 
     std::fs::remove_dir_all(base.join("0.6.0")).unwrap();

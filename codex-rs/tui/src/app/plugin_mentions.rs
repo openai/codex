@@ -214,6 +214,7 @@ mod tests {
             remote_plugin_id: Some(format!("plugins~{name}")),
             version: None,
             local_version: None,
+            installed_path: None,
             name: name.to_string(),
             share_context: None,
             source: PluginSource::Remote,
