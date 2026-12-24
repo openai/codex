@@ -5,6 +5,7 @@ use codex_extension_api::ContextContributor;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::NoopTurnItemEmitter;
+use codex_extension_api::PromptFragment;
 use codex_extension_api::PromptSlot;
 use codex_extension_api::ToolCall;
 use codex_extension_api::ToolCallSource;
@@ -12,6 +13,7 @@ use codex_extension_api::ToolContributor;
 use codex_extension_api::ToolExecutor;
 use codex_extension_api::ToolName;
 use codex_extension_api::ToolPayload;
+use codex_protocol::MemoryVersion;
 use codex_protocol::models::ContentItem;
 use codex_tools::ToolOutput;
 use codex_utils_absolute_path::test_support::PathBufExt;
@@ -172,44 +174,67 @@ fn ad_hoc_tool_definition_includes_filename_contract() {
     );
 }
 
-#[tokio::test]
-async fn prompt_contribution_uses_memory_summary_when_enabled() {
+async fn memory_prompt(version: MemoryVersion, summary: &str) -> Vec<PromptFragment> {
     let tempdir = tempfile::tempdir().expect("tempdir");
-    let memories_dir = tempdir.path().join("memories");
+    let memories_dir = tempdir.path().join(version.directory_name());
     tokio::fs::create_dir_all(&memories_dir)
         .await
         .expect("create memories dir");
-    tokio::fs::write(
-        memories_dir.join("memory_summary.md"),
-        "Remember repository-specific implementation preferences.",
-    )
-    .await
-    .expect("write memory summary");
+    tokio::fs::write(memories_dir.join("memory_summary.md"), summary)
+        .await
+        .expect("write memory summary");
 
     let extension = MemoriesExtension::default();
     let thread_store = ExtensionData::new("thread");
     thread_store.insert(MemoriesExtensionConfig {
-        version: codex_protocol::MemoryVersion::V1,
+        version,
         enabled: true,
         dedicated_tools: false,
         codex_home: tempdir.path().abs(),
     });
 
-    let fragments = extension
+    extension
         .contribute_thread_context(
             &ExtensionData::new("session"),
             &thread_store,
             &ExtensionData::new("step"),
         )
-        .await;
+        .await
+}
+
+#[tokio::test]
+async fn prompt_contribution_uses_memory_summary_when_enabled() {
+    let summary = "Remember repository-specific implementation preferences.";
+    let fragments = memory_prompt(MemoryVersion::V1, summary).await;
 
     assert_eq!(fragments.len(), 1);
     assert_eq!(fragments[0].slot(), PromptSlot::DeveloperPolicy);
     assert!(matches!(
         fragments[0].content(),
         ContentItem::InputText { text }
-            if text.contains("Remember repository-specific implementation preferences.")
+            if text.contains(summary)
     ));
+}
+
+#[tokio::test]
+async fn v2_prompt_preserves_the_summary_across_utf8_fragment_boundaries() {
+    let summary = "📚".repeat(2_200);
+    let fragments = memory_prompt(MemoryVersion::V2, &summary).await;
+
+    assert!(fragments.len() > 1);
+    let mut rendered = String::new();
+    for fragment in fragments {
+        assert_eq!(fragment.slot(), PromptSlot::DeveloperPolicy);
+        assert_eq!(
+            fragment.content_kind().0,
+            codex_core::context::MemoryContextFragment::READ_INSTRUCTIONS_KIND
+        );
+        let ContentItem::InputText { text } = fragment.content() else {
+            panic!("expected memory instructions");
+        };
+        rendered.push_str(text);
+    }
+    assert!(rendered.contains(&summary));
 }
 
 #[tokio::test]
