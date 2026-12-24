@@ -2,6 +2,7 @@ use codex_config::McpServerConfig;
 use codex_core_plugin_common::PluginIdentity;
 use codex_exec_server_protocol::ExecutorCapabilityDiscoverySnapshot;
 use codex_exec_server_protocol::ExecutorCapabilityDiscoveryV2Snapshot;
+use codex_file_system::SelectedRootFileSystemLookup;
 use codex_protocol::capabilities::SelectedCapabilityRoot;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::TurnEnvironmentSelection;
@@ -35,6 +36,7 @@ pub struct McpServerContributionContext<'a, C> {
     selected_environments: Option<&'a [TurnEnvironmentSelection]>,
     /// Selected roots resolved against ready environments for this exact step.
     ready_selected_capability_roots: Option<&'a [SelectedCapabilityRoot]>,
+    selected_root_file_systems: Option<SelectedRootFileSystemLookup<'a>>,
     /// Executor-materialized capability files shared by all consumers in this exact step.
     executor_capability_discovery: Option<&'a ExecutorCapabilityDiscoverySnapshot>,
     /// V2 inventories supplied by the host for this contribution.
@@ -62,6 +64,7 @@ impl<'a, C> McpServerContributionContext<'a, C> {
             originator: None,
             selected_environments: None,
             ready_selected_capability_roots: None,
+            selected_root_file_systems: None,
             executor_capability_discovery: None,
             executor_capability_discovery_v2: None,
         }
@@ -102,6 +105,7 @@ impl<'a, C> McpServerContributionContext<'a, C> {
             originator: Some(originator),
             selected_environments: None,
             ready_selected_capability_roots: Some(ready_selected_capability_roots),
+            selected_root_file_systems: None,
             executor_capability_discovery,
             executor_capability_discovery_v2,
         }
@@ -180,6 +184,20 @@ impl<'a, C> McpServerContributionContext<'a, C> {
     /// Returns selected roots resolved against the ready environments for this model step.
     pub fn ready_selected_capability_roots(&self) -> Option<&'a [SelectedCapabilityRoot]> {
         self.ready_selected_capability_roots
+    }
+
+    /// Supplies filesystem access from the same selection as the ready roots.
+    pub fn with_selected_root_file_systems(
+        mut self,
+        lookup: SelectedRootFileSystemLookup<'a>,
+    ) -> Self {
+        self.selected_root_file_systems = Some(lookup);
+        self
+    }
+
+    /// When supplied, this lookup is authoritative. A missing root is unavailable.
+    pub fn selected_root_file_systems(&self) -> Option<SelectedRootFileSystemLookup<'a>> {
+        self.selected_root_file_systems
     }
 
     /// `Some` selects V2, including an empty inventory list; `None` selects legacy discovery.

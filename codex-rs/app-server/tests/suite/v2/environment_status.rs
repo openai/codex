@@ -158,7 +158,7 @@ async fn environment_status_reports_connection_states_with_auto_env() -> Result<
     Ok(())
 }
 
-async fn add_environment(
+pub(super) async fn add_environment(
     app_server: &mut TestAppServer,
     environment_id: &str,
     exec_server_url: &str,

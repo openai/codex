@@ -13,12 +13,12 @@ pub struct PluginProviders {
     // CCA owns and supplies the cloud provider implementation.
     pub(crate) cloud: Option<Arc<dyn PluginProvider>>,
     // Keep concrete access to resolve_bound so loaders retain the exact executor filesystem.
-    pub(crate) executor: Arc<ExecutorPluginProvider>,
+    pub(crate) executor: Arc<ExecutorPluginProvider<'static>>,
     cloud_enabled: Option<Arc<CloudEnabled>>,
 }
 
 impl PluginProviders {
-    pub fn new(executor: Arc<ExecutorPluginProvider>) -> Self {
+    pub fn new(executor: Arc<ExecutorPluginProvider<'static>>) -> Self {
         Self {
             cloud: None,
             executor,

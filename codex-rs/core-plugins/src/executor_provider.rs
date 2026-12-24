@@ -4,11 +4,15 @@
 use crate::PluginProvider;
 use crate::manifest::parse_plugin_manifest_uri;
 use codex_exec_server::CapabilityRootDiscovery;
+use codex_exec_server::EnvironmentAccess;
+use codex_exec_server::EnvironmentAccessKey;
 use codex_exec_server::EnvironmentManager;
 use codex_exec_server::ExecutorFileSystem;
+use codex_exec_server::FileSystemEnvironmentAccessor;
 use codex_exec_server::FileSystemSandboxContext;
 use codex_exec_server::GetMetadataOptions;
 use codex_exec_server::ReadFileOptions;
+use codex_exec_server::SelectedRootFileSystemLookup;
 use codex_plugin::ResolvedPlugin;
 use codex_plugin::ResolvedPluginError;
 use codex_protocol::capabilities::CapabilityRootLocation;
@@ -18,6 +22,7 @@ use codex_utils_path_uri::PathUriParseError;
 use codex_utils_plugins::DISCOVERABLE_PLUGIN_MANIFEST_PATHS;
 use futures::StreamExt;
 use futures::TryStreamExt;
+use std::fmt;
 use std::io;
 use std::sync::Arc;
 use thiserror::Error;
@@ -85,9 +90,21 @@ pub enum ExecutorPluginProviderError {
 }
 
 /// Resolves plugin packages through the filesystem owned by an execution environment.
-#[derive(Clone, Debug)]
-pub struct ExecutorPluginProvider {
-    environment_manager: Arc<EnvironmentManager>,
+#[derive(Clone)]
+pub struct ExecutorPluginProvider<'a>(FileSystems<'a>);
+
+#[derive(Clone)]
+enum FileSystems<'a> {
+    Registry(Arc<EnvironmentManager>),
+    Selected(SelectedRootFileSystemLookup<'a>),
+    Bound(&'a SelectedCapabilityRoot, Arc<dyn ExecutorFileSystem>),
+}
+
+impl fmt::Debug for ExecutorPluginProvider<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExecutorPluginProvider")
+            .finish_non_exhaustive()
+    }
 }
 
 /// Ownership of a selected root, independently of whether its manifest can be parsed.
@@ -116,12 +133,46 @@ impl ResolvedExecutorPlugin {
     }
 }
 
-impl ExecutorPluginProvider {
+impl<'a> ExecutorPluginProvider<'a> {
     /// Creates a provider backed by the active execution environments.
     pub fn new(environment_manager: Arc<EnvironmentManager>) -> Self {
-        Self {
-            environment_manager,
+        Self(FileSystems::Registry(environment_manager))
+    }
+
+    /// Resolves packages only on the filesystems selected for this step.
+    pub fn for_selected_roots(lookup: SelectedRootFileSystemLookup<'a>) -> Self {
+        Self(FileSystems::Selected(lookup))
+    }
+
+    /// Captures one root's filesystem so reads use the same executor as their cache key.
+    pub fn bind_root<'r>(
+        &self,
+        root: &'r SelectedCapabilityRoot,
+    ) -> Result<(ExecutorPluginProvider<'r>, EnvironmentAccessKey), ExecutorPluginProviderError>
+    {
+        let fs = self.file_system(root).inspect_err(|err| {
+            tracing::warn!(%err, "selected plugin filesystem unavailable");
+        })?;
+        let key = FileSystemEnvironmentAccessor::unrestricted(&fs).cache_key();
+        Ok((ExecutorPluginProvider(FileSystems::Bound(root, fs)), key))
+    }
+
+    fn file_system(
+        &self,
+        root: &SelectedCapabilityRoot,
+    ) -> Result<Arc<dyn ExecutorFileSystem>, ExecutorPluginProviderError> {
+        let CapabilityRootLocation::Environment { environment_id, .. } = &root.location;
+        match &self.0 {
+            FileSystems::Selected(lookup) => lookup(root),
+            FileSystems::Bound(selected, fs) => (*selected == root).then(|| Arc::clone(fs)),
+            FileSystems::Registry(manager) => manager
+                .get_environment(environment_id)
+                .map(|env| env.get_filesystem()),
         }
+        .ok_or_else(|| ExecutorPluginProviderError::UnavailableEnvironment {
+            root_id: root.id.clone(),
+            environment_id: environment_id.clone(),
+        })
     }
 
     /// Classifies ownership before capability parsing. Failed discovery or metadata
@@ -132,10 +183,7 @@ impl ExecutorPluginProvider {
         discovery: Option<&CapabilityRootDiscovery>,
         sandbox: Option<&FileSystemSandboxContext>,
     ) -> Result<PluginRootOwnership, ExecutorPluginProviderError> {
-        let CapabilityRootLocation::Environment {
-            environment_id,
-            path,
-        } = &selected_root.location;
+        let CapabilityRootLocation::Environment { path, .. } = &selected_root.location;
         if let Some(discovery) = discovery {
             if discovery.error.is_some() {
                 return Err(ExecutorPluginProviderError::DiscoveryFailed {
@@ -154,14 +202,7 @@ impl ExecutorPluginProvider {
                 return Ok(PluginRootOwnership::Plugin);
             }
         }
-        let environment = self
-            .environment_manager
-            .get_environment(environment_id)
-            .ok_or_else(|| ExecutorPluginProviderError::UnavailableEnvironment {
-                root_id: selected_root.id.clone(),
-                environment_id: environment_id.clone(),
-            })?;
-        let file_system = environment.get_filesystem();
+        let file_system = self.file_system(selected_root)?;
         // Warning-free discovery can still omit hidden ancestor manifests.
         let manifest = find_manifest(
             selected_root,
@@ -186,17 +227,8 @@ impl ExecutorPluginProvider {
         &self,
         selected_root: &SelectedCapabilityRoot,
     ) -> Result<Option<ResolvedExecutorPlugin>, ExecutorPluginProviderError> {
-        let root_id = &selected_root.id;
         let plugin_root = selected_plugin_root(selected_root);
-        let CapabilityRootLocation::Environment { environment_id, .. } = &selected_root.location;
-        let environment = self
-            .environment_manager
-            .get_environment(environment_id)
-            .ok_or_else(|| ExecutorPluginProviderError::UnavailableEnvironment {
-                root_id: root_id.clone(),
-                environment_id: environment_id.clone(),
-            })?;
-        let file_system = environment.get_filesystem();
+        let file_system = self.file_system(selected_root)?;
         let plugin = resolve_plugin_root(selected_root, plugin_root, file_system.as_ref()).await?;
 
         Ok(plugin.map(|plugin| ResolvedExecutorPlugin {
@@ -206,7 +238,7 @@ impl ExecutorPluginProvider {
     }
 }
 
-impl PluginProvider for ExecutorPluginProvider {}
+impl PluginProvider for ExecutorPluginProvider<'_> {}
 
 fn selected_plugin_root(selected_root: &SelectedCapabilityRoot) -> PathUri {
     let CapabilityRootLocation::Environment { path, .. } = &selected_root.location;

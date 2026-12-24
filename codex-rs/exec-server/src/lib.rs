@@ -110,6 +110,7 @@ pub use codex_file_system::GetMetadataOptions;
 pub use codex_file_system::ReadDirectoryEntry;
 pub use codex_file_system::ReadFileOptions;
 pub use codex_file_system::RemoveOptions;
+pub use codex_file_system::SelectedRootFileSystemLookup;
 pub use codex_file_system::WalkEntry;
 pub use codex_file_system::WalkEntryKind;
 pub use codex_file_system::WalkError;

@@ -5306,7 +5306,7 @@ impl Session {
             let mut plugin_config = turn_context.config.as_ref().clone();
             plugin_config.plugins = mcp.config().plugins.clone();
             plugin_config.config_layer_stack = mcp.config().config_layer_stack.clone();
-            extension_data.insert(selected_capability_roots);
+            let file_systems = crate::mcp::selected_root_file_systems(&selected_capability_roots);
             let selected_environments = environments.all_selections();
             let select_plugins = |discovery, discovery_v2| {
                 self.services.mcp_manager.selected_plugins_for_step(
@@ -5319,6 +5319,7 @@ impl Session {
                         discovery,
                         discovery_v2,
                     )
+                    .with_selected_root_file_systems(&file_systems)
                     .with_session_source(&turn_context.session_source)
                     .with_selected_environments(&selected_environments),
                     &mcp.config().plugins,
@@ -5348,6 +5349,7 @@ impl Session {
                 } else {
                     None
                 };
+            extension_data.insert(selected_capability_roots);
             let executor_hook_sources = crate::hook_runtime::prepare_executor_hook_sources(
                 &mcp,
                 session_plugins.as_ref().unwrap_or(&selected_plugins),

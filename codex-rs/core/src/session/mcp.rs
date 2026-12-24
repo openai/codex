@@ -195,6 +195,7 @@ impl Session {
                         environments: McpEnvironmentScope::Selected(&environment_selections),
                     },
                     ready_selected_capability_roots,
+                    &selected_capability_roots,
                     executor_capability_discovery.as_deref(),
                     executor_capability_discovery_v2.as_deref(),
                 )
@@ -388,6 +389,7 @@ impl Session {
                     environments: McpEnvironmentScope::Selected(&environment_selections),
                 },
                 ready_selected_capability_roots,
+                selected_capability_roots,
                 executor_capability_discovery.as_deref(),
                 executor_capability_discovery_v2,
             )

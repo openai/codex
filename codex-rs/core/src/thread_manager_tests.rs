@@ -2484,6 +2484,7 @@ async fn start_thread_seeds_extension_data_for_mcp_and_lifecycle_contributors() 
                 ),
             },
             /*ready_selected_capability_roots*/ Vec::new(),
+            /*resolved_roots*/ &[],
             /*executor_capability_discovery*/ None,
             /*executor_capability_discovery_v2*/ None,
         )
@@ -2638,6 +2639,7 @@ async fn start_thread_seeds_extension_data_for_mcp_and_lifecycle_contributors() 
                     ),
                 },
                 /*ready_selected_capability_roots*/ Vec::new(),
+                /*resolved_roots*/ &[],
                 /*executor_capability_discovery*/ None,
                 /*executor_capability_discovery_v2*/ None,
             )

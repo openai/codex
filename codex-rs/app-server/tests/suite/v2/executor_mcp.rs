@@ -1,3 +1,4 @@
+use super::environment_status::add_environment;
 use anyhow::Result;
 use app_test_support::MockResponsesConfig;
 use app_test_support::TestAppServer;
@@ -26,6 +27,7 @@ use codex_app_server_protocol::UserInput;
 use codex_features::Feature;
 use codex_http_client::HttpClientBuilder;
 use codex_utils_path_uri::PathUri;
+use core_test_support::exec_server::ExecServerProcess;
 use core_test_support::responses;
 use core_test_support::stdio_server_bin;
 use futures::SinkExt;
@@ -1112,7 +1114,9 @@ url = "{executor_url}"
         ),
     )?;
 
-    let plugin = TempDir::new()?;
+    let staging = TempDir::new()?;
+    let plugin = TempDir::new_in(staging.path())?;
+    let selected_root = staging.path().join("selected");
     std::fs::create_dir_all(plugin.path().join(".codex-plugin"))?;
     std::fs::write(
         plugin.path().join(".codex-plugin/plugin.json"),
@@ -1125,6 +1129,7 @@ url = "{executor_url}"
                 (MCP_SERVER_NAME): {
                     "command": stdio_server_bin()?,
                     "env_vars": [EXECUTOR_ENV_NAME],
+                    "required": true,
                     "startup_timeout_sec": 10,
                 },
                 (HTTP_MCP_SERVER_NAME): {
@@ -1170,12 +1175,17 @@ url = "{executor_url}"
             id: "executor-demo@1".to_string(),
             location: CapabilityRootLocation::Environment {
                 environment_id: EXECUTOR_ID.to_string(),
-                path: PathUri::from_host_native_path(plugin.path())?,
+                path: PathUri::from_host_native_path(&selected_root)?,
             },
         }]),
     )
     .await?;
 
+    // Replace the registration before publishing the plugin. Only the captured
+    // executor can read its manifest when MCP reloads.
+    let replacement = responses_server.uri().replacen("http", "ws", 1);
+    add_environment(&mut app_server, EXECUTOR_ID, &replacement).await?;
+    std::fs::rename(plugin.keep(), &selected_root)?;
     let config_path = codex_home.path().join("config.toml");
     let mut config = std::fs::read_to_string(&config_path)?;
     config.push_str(&format!(
@@ -1462,7 +1472,7 @@ startup_timeout_sec = 10
         Some(json!("ECHOING: refresh applied"))
     );
 
-    let selected_server_owners = mcp_server_statuses(&mut app_server, selected_thread)
+    let selected_server_owners = mcp_server_statuses(&mut app_server, selected_thread.clone())
         .await?
         .into_iter()
         .map(|server| (server.name, server.plugin_id))
@@ -1491,6 +1501,7 @@ startup_timeout_sec = 10
         ])
     );
 
+    add_environment(&mut app_server, EXECUTOR_ID, &executor_url).await?;
     let unselected_thread =
         start_thread(&mut app_server, /*selected_capability_roots*/ None).await?;
     let unselected_server_names = mcp_server_statuses(&mut app_server, unselected_thread)
@@ -1504,6 +1515,39 @@ startup_timeout_sec = 10
             && name != OAUTH_MCP_SERVER_NAME
             && name != PRE_REGISTERED_OAUTH_MCP_SERVER_NAME
     }));
+
+    // At the same root path, only the replacement's manifest forwards the flag
+    // and only the replacement executor sets it. Both must agree to list `js`.
+    const JS_TOOL_FLAG: &str = "MCP_TEST_ENABLE_NODE_REPL_JS";
+    let replacement = ExecServerProcess::start_with_env(&[(JS_TOOL_FLAG, "1")]).await?;
+    add_environment(&mut app_server, EXECUTOR_ID, &replacement.websocket_url).await?;
+    std::fs::write(
+        selected_root.join(".mcp.json"),
+        json!({"mcpServers": {"replacement": {
+            "command": stdio_server_bin()?,
+            "env_vars": [JS_TOOL_FLAG],
+            "required": true,
+        }}})
+        .to_string(),
+    )?;
+    let reply =
+        responses::mount_sse_once(&responses_server, responses::sse_completed("new-cwd")).await;
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        app_server.start_turn_and_wait_for_completion(TurnStartParams {
+            thread_id: selected_thread,
+            cwd: Some(staging.path().to_owned()),
+            input: vec![UserInput::Text {
+                text: "Which tools are available here?".into(),
+                text_elements: vec![],
+            }],
+            ..Default::default()
+        }),
+    )
+    .await??;
+    let request = reply.single_request();
+    assert!(request.tool_by_name(&namespace, "echo").is_none());
+    assert!(request.tool_by_name("mcp__replacement", "js").is_some());
 
     http_server_handle.abort();
     let _ = http_server_handle.await;

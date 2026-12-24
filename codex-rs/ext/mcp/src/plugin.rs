@@ -1,6 +1,7 @@
 use codex_config::types::PluginsConfigToml;
 use codex_connectors_extension::PluginAppProvider;
 use codex_core::config::Config;
+use codex_core_plugins::ExecutorPluginProvider;
 use codex_core_plugins::ExecutorPluginProviderError;
 use codex_core_plugins::PluginCatalogConfig;
 use codex_core_plugins::PluginIdentity;
@@ -35,26 +36,26 @@ mod provider;
 
 impl PluginContributor {
     async fn ownership_for_root(
-        &self,
+        executor: &ExecutorPluginProvider<'_>,
         state: &PluginsThreadState,
         selected_root: &SelectedCapabilityRoot,
         discovery: Option<&CapabilityRootDiscovery>,
         sandbox: Option<&FileSystemSandboxContext>,
     ) -> Result<PluginRootOwnership, ExecutorPluginProviderError> {
+        let (executor, key) = executor.bind_root(selected_root)?;
         if let Some(ownership) = state
             .contributor_state()
             .executor_cache
             .iter()
             .find(|cached| {
-                cached.root == *selected_root && cached.ownership_sandbox.as_deref() == sandbox
+                cached.matches(selected_root, &key)
+                    && cached.ownership_sandbox.as_deref() == sandbox
             })
             .and_then(|cached| cached.ownership)
         {
             return Ok(ownership);
         }
-        let ownership = self
-            .providers
-            .executor
+        let ownership = executor
             .root_ownership(selected_root, discovery, sandbox)
             .await
             .inspect_err(|error| {
@@ -71,7 +72,7 @@ impl PluginContributor {
         if let Some(cached) = state
             .executor_cache
             .iter_mut()
-            .find(|cached| cached.root == *selected_root)
+            .find(|cached| cached.matches(selected_root, &key))
         {
             if cached.ownership_sandbox.as_deref() == sandbox
                 && let Some(ownership) = cached.ownership
@@ -81,8 +82,9 @@ impl PluginContributor {
             cached.ownership = Some(ownership);
             cached.ownership_sandbox = sandbox.cloned().map(Box::new);
         } else {
-            state.executor_cache.push(CachedSelectedRoot {
+            state.cache_root(CachedSelectedRoot {
                 root: selected_root.clone(),
+                file_system_key: key,
                 ownership: Some(ownership),
                 ownership_sandbox: sandbox.cloned().map(Box::new),
                 metadata: CachedPluginMetadata::Unloaded,
@@ -94,14 +96,14 @@ impl PluginContributor {
     /// Returns metadata for one stable selected root.
     ///
     /// Successful resolution, including a root that is not a plugin or declares no capabilities,
-    /// is cached until the thread state is dropped. Environment availability never invalidates
-    /// this cache; it only controls whether the cached metadata is projected into a model step.
+    /// is cached for as long as the root stays bound to the same filesystem.
     #[tracing::instrument(name = "mcp.plugin.metadata.load", skip_all)]
     async fn metadata_for_root(
-        &self,
+        executor: &ExecutorPluginProvider<'_>,
         state: &PluginsThreadState,
         selected_root: &SelectedCapabilityRoot,
     ) -> Option<SelectedPluginContribution> {
+        let (executor, key) = executor.bind_root(selected_root).ok()?;
         if let Some(CachedSelectedRoot {
             metadata: CachedPluginMetadata::Loaded(metadata),
             ..
@@ -109,12 +111,12 @@ impl PluginContributor {
             .contributor_state()
             .executor_cache
             .iter()
-            .find(|cached| cached.root == *selected_root)
+            .find(|cached| cached.matches(selected_root, &key))
         {
             return metadata.clone();
         }
 
-        let plugin = match self.providers.executor.resolve_bound(selected_root).await {
+        let plugin = match executor.resolve_bound(selected_root).await {
             Ok(plugin) => plugin,
             Err(err) => {
                 tracing::warn!(
@@ -169,15 +171,16 @@ impl PluginContributor {
         let cache = &mut state.executor_cache;
         if let Some(cached) = cache
             .iter_mut()
-            .find(|cached| cached.root == *selected_root)
+            .find(|cached| cached.matches(selected_root, &key))
         {
             if let CachedPluginMetadata::Loaded(metadata) = &cached.metadata {
                 return metadata.clone();
             }
             cached.metadata = CachedPluginMetadata::Loaded(metadata.clone());
         } else {
-            cache.push(CachedSelectedRoot {
+            state.cache_root(CachedSelectedRoot {
                 root: selected_root.clone(),
+                file_system_key: key,
                 ownership: None,
                 ownership_sandbox: None,
                 metadata: CachedPluginMetadata::Loaded(metadata.clone()),
@@ -357,6 +360,11 @@ impl McpServerContributor<Config> for PluginContributor {
             }
             state.contributor_state().clear_executor_catalog();
 
+            let selected = context
+                .selected_root_file_systems()
+                .map(ExecutorPluginProvider::for_selected_roots);
+            let executor = selected.as_ref().unwrap_or(&self.providers.executor);
+
             if let Some(snapshot) = context.executor_capability_discovery() {
                 for root in snapshot.roots() {
                     let discovery = match &root.result {
@@ -380,7 +388,8 @@ impl McpServerContributor<Config> for PluginContributor {
                             .contains(&root.selected_root.id))
                         && discovery.error.is_none()
                         && !matches!(
-                            self.ownership_for_root(
+                            Self::ownership_for_root(
+                                executor,
                                 &state,
                                 &root.selected_root,
                                 Some(discovery),
@@ -427,7 +436,8 @@ impl McpServerContributor<Config> for PluginContributor {
                         || context.disabled_plugin_ids().contains(&selected_root.id)
                     {
                         if !matches!(
-                            self.ownership_for_root(
+                            Self::ownership_for_root(
+                                executor,
                                 &state,
                                 selected_root,
                                 /*discovery*/ None,
@@ -440,7 +450,9 @@ impl McpServerContributor<Config> for PluginContributor {
                         }
                         continue;
                     }
-                    let Some(metadata) = self.metadata_for_root(&state, selected_root).await else {
+                    let Some(metadata) =
+                        Self::metadata_for_root(executor, &state, selected_root).await
+                    else {
                         continue;
                     };
                     plugins.push(SelectedPlugin {
