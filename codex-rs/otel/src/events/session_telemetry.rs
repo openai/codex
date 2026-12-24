@@ -228,6 +228,11 @@ impl SessionTelemetry {
         }
     }
 
+    /// Whether this session currently has an active metrics exporter.
+    pub fn metrics_enabled(&self) -> bool {
+        self.metrics.as_ref().is_some_and(MetricsClient::is_active)
+    }
+
     pub fn counter(&self, name: &str, inc: i64, tags: &[(&str, &str)]) {
         let res: MetricsResult<()> = (|| {
             let Some(metrics) = &self.metrics else {

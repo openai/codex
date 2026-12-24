@@ -5192,9 +5192,11 @@ impl Session {
                     local.selection.environment_id.clone(),
                 ));
             }
-            extension_data.insert(extension_metrics::from_session_telemetry(
-                session_telemetry.clone(),
-            ));
+            if session_telemetry.metrics_enabled() {
+                extension_data.insert(extension_metrics::from_session_telemetry(
+                    session_telemetry.clone(),
+                ));
+            }
             extension_data.insert_arc(Arc::clone(&settings.model_info.model));
             extension_data.insert_arc(Arc::clone(&turn_context.config));
             extension_data.insert(Arc::clone(&dynamic_tools));

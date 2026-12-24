@@ -853,6 +853,7 @@ mod tests {
         );
         let cached = crate::metrics::global().expect("initial global metrics client");
         initial.disable_global_recording();
+        assert!(!cached.is_active());
         assert!(crate::metrics::global_statsig_settings().is_none());
         let custom = crate::metrics::install_global(MetricsClient::new(MetricsConfig::in_memory(
             "test",
@@ -860,6 +861,7 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             InMemoryMetricExporter::default(),
         ))?);
+        assert!(cached.is_active());
         assert!(crate::metrics::global_statsig_settings().is_none());
         custom.shutdown()?;
         let controller = codex_http_client::NetworkPolicyController::default();

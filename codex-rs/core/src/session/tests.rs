@@ -565,6 +565,20 @@ fn extension_metrics_preserve_session_metadata_tags() {
 }
 
 #[tokio::test]
+async fn step_omits_extension_metrics_without_a_client() -> anyhow::Result<()> {
+    let (session, turn) = make_session_and_context().await;
+    let step = Arc::new(session)
+        .capture_step_context(Arc::new(turn), &CancellationToken::new())
+        .await?;
+    assert!(
+        step.extension_data
+            .get::<Arc<dyn codex_extension_api::ExtensionMetrics>>()
+            .is_none()
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn world_state_extension_metrics_follow_turn_model_switch() {
     struct WorldStateMetricsRecorder;
 

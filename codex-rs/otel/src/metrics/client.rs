@@ -492,6 +492,10 @@ impl MetricsClient {
         }
     }
 
+    pub(crate) fn is_active(&self) -> bool {
+        self.active_inner().is_some()
+    }
+
     fn record_if_active(
         &self,
         record: impl FnOnce(&MetricsClientInner) -> Result<()>,
