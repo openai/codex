@@ -52,21 +52,18 @@ async fn ensure_notes_dir(
 }
 
 async fn ensure_directory(path: &Path) -> Result<(), MemoriesBackendError> {
-    match LocalMemoriesBackend::metadata_or_none(path).await? {
-        Some(metadata) => {
-            reject_symlink(&path.display().to_string(), &metadata)?;
-            if metadata.is_dir() {
-                return Ok(());
-            }
-            return Err(MemoriesBackendError::invalid_path(
-                path.display().to_string(),
-                "must be a directory",
-            ));
+    let mut metadata = LocalMemoriesBackend::metadata_or_none(path).await?;
+    if metadata.is_none() {
+        // Another writer may create the directory after our lookup.
+        if let Err(err) = tokio::fs::create_dir(path).await
+            && err.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(err.into());
         }
-        None => tokio::fs::create_dir(path).await?,
+        metadata = LocalMemoriesBackend::metadata_or_none(path).await?;
     }
 
-    let Some(metadata) = LocalMemoriesBackend::metadata_or_none(path).await? else {
+    let Some(metadata) = metadata else {
         return Err(MemoriesBackendError::NotFound {
             path: path.display().to_string(),
         });

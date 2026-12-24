@@ -21,6 +21,7 @@ use codex_utils_output_truncation::TruncationPolicy;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
+use crate::backend::AddAdHocMemoryNoteRequest;
 use crate::backend::ListMemoriesRequest;
 use crate::backend::ListMemoriesResponse;
 use crate::backend::MemoriesBackend;
@@ -257,6 +258,30 @@ async fn add_ad_hoc_note_tool_creates_note_file() {
         .expect("read ad-hoc note"),
         "Remember to keep PR review comments concise."
     );
+}
+
+#[tokio::test]
+async fn add_ad_hoc_notes_concurrently_in_a_new_store() {
+    let tempdir = tempfile::tempdir().expect("tempdir");
+    let memory_root = tempdir.path().join("memories");
+    let backend = LocalMemoriesBackend::from_memory_root(&memory_root);
+    let filename = |slug: &str| format!("2026-05-26T13-42-08-{slug}.md");
+    let add = |slug: &str| {
+        backend.add_ad_hoc_note(AddAdHocMemoryNoteRequest {
+            filename: filename(slug),
+            note: slug.to_string(),
+        })
+    };
+
+    tokio::try_join!(add("first"), add("second")).expect("both notes should be written");
+
+    let notes = memory_root.join("extensions/ad_hoc/notes");
+    for slug in ["first", "second"] {
+        assert_eq!(
+            std::fs::read_to_string(notes.join(filename(slug))).expect("read note"),
+            slug
+        );
+    }
 }
 
 #[tokio::test]
