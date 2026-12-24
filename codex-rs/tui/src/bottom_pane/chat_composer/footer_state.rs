@@ -421,20 +421,24 @@ impl super::ChatComposer {
                 line.extend(shortcuts.spans);
             }
         }
+        // Match the spare column in passive_hints::hint_area when ∞ can take two cells.
+        let mut mode_area = hint_area;
+        if self.footer.has_infinity_prefix() {
+            mode_area.width = mode_area.width.saturating_sub(1);
+        }
         if self.footer.status_line_enabled
             && let Some(mut mode) = self.mode_indicator_line(/*show_cycle_hint*/ false)
             && let Some(row) = text
                 .lines
                 .get_mut(usize::from(hint_area.height.saturating_sub(1)))
             && crate::line_truncation::line_width(row) + 1 + mode.width()
-                <= usize::from(hint_area.width)
-            && let Some(bottom_row) = hint_area.rows().next_back()
+                <= usize::from(mode_area.width)
+            && let Some(bottom_row) = mode_area.rows().next_back()
         {
-            // Keep the usual fit decision. A wide separator before the scrolled
-            // timer can push its final character past the last column.
+            // A wide separator can push the indicator past the last column.
             if !footer.is_interactive()
                 && !self.footer.flash_visible()
-                && self.footer.has_persistent_timer()
+                && self.footer.has_persistent_indicator()
             {
                 for span in row.spans.iter_mut().chain(&mut mode.spans) {
                     if span.content.ends_with(" · ") {
@@ -504,13 +508,22 @@ pub(super) struct FooterFlash {
 }
 
 impl FooterState {
-    pub(super) fn has_persistent_timer(&self) -> bool {
+    pub(super) fn has_infinity_prefix(&self) -> bool {
         self.collaboration_mode_indicator.is_none()
             && matches!(
                 self.goal_status_indicator,
-                Some(GoalStatusIndicator::Persistent {
-                    elapsed_secs: Some(_)
-                })
+                Some(
+                    GoalStatusIndicator::Persistent { elapsed_secs: None }
+                        | GoalStatusIndicator::Sleeping
+                )
+            )
+    }
+
+    pub(super) fn has_persistent_indicator(&self) -> bool {
+        self.collaboration_mode_indicator.is_none()
+            && matches!(
+                self.goal_status_indicator,
+                Some(GoalStatusIndicator::Persistent { .. } | GoalStatusIndicator::Sleeping)
             )
     }
 

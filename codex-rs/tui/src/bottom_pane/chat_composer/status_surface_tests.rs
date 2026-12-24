@@ -758,6 +758,43 @@ fn paging_keeps_the_persistent_timer_on_one_row() {
 }
 
 #[test]
+fn paging_keeps_the_idle_persistent_indicator_on_one_row() {
+    let mut composer = composer();
+    composer.command_center_enabled = true;
+    composer
+        .set_goal_status_indicator(Some(GoalStatusIndicator::Persistent { elapsed_secs: None }));
+    let footer = TranscriptFooter {
+        text: "enter/esc latest".into(),
+        cursor_column: None,
+        focus: TranscriptFocus::Passive,
+    };
+    let width = 177;
+    let (scrolled, _) = render(&composer, width, Some(&footer));
+    let (latest, _) = render(&composer, width, /*footer*/ None);
+    for frame in [&scrolled, &latest] {
+        let row = frame.lines().last().unwrap();
+        assert_eq!(
+            crate::width::AmbiguousWidth::Wide.measure(row),
+            usize::from(width)
+        );
+        assert!(row.ends_with("∞ Persistent"), "{row}");
+    }
+
+    composer.set_goal_status_indicator(Some(GoalStatusIndicator::Sleeping));
+    composer.set_ide_context_active(/*active*/ true);
+    let width = 64;
+    let (scrolled, _) = render(&composer, width, Some(&footer));
+    insta::assert_snapshot!(scrolled.lines().last().unwrap(), @"  enter/esc latest | ? shortcuts       ∞ Sleeping | IDE context");
+    let (latest, _) = render(&composer, width, /*footer*/ None);
+    let row = latest.lines().last().unwrap();
+    insta::assert_snapshot!(row, @"  left for agents | ? for shortcuts    ∞ Sleeping | IDE context");
+    assert_eq!(
+        crate::width::AmbiguousWidth::Wide.measure(row),
+        usize::from(width)
+    );
+}
+
+#[test]
 fn fullscreen_plan_indicator_keeps_the_cycle_hint_when_it_fits() {
     let mut composer = composer();
     composer.set_collaboration_modes_enabled(/*enabled*/ true);
