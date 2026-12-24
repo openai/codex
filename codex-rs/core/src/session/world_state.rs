@@ -37,6 +37,7 @@ use crate::context::world_state::TopLevelToolsState;
 use crate::context::world_state::WorldState;
 use crate::context::world_state::WorldStateSection;
 use crate::context::world_state::format_agent_paths;
+use crate::tools::handlers::WAIT_FOR_ENVIRONMENT_TOOL_NAME;
 use crate::tools::handlers::list_agent_models::agent_model_listing;
 use crate::tools::handlers::multi_agents_spec::MULTI_AGENT_V1_NAMESPACE;
 use codex_connectors::AppToolPolicyEvaluator;
@@ -508,12 +509,17 @@ impl Session {
                 .with_subagents(environment_subagents),
             );
         }
+        let wait_available = step_context
+            .tool_router
+            .exposes_tool(&ToolName::plain(WAIT_FOR_ENVIRONMENT_TOOL_NAME));
         world_state.add_section(EnvironmentsInstructionsState::new(
             turn_context.config.include_environment_context
                 && turn_context
                     .config
                     .features
                     .enabled(Feature::DeferredExecutor),
+            step_context.environments.status_mode,
+            wait_available,
         ));
         // Guidance only needs one enabled app. Avoid constructing and sorting the
         // full display catalog on every sampling step.

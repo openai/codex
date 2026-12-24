@@ -8,6 +8,7 @@ use codex_exec_server::Environment;
 use codex_exec_server::EnvironmentConnectionState;
 use codex_protocol::protocol::EnvironmentConfigState;
 use codex_protocol::protocol::TurnEnvironmentSelection;
+use codex_utils_output_truncation::ErrorContextBudget;
 use futures::FutureExt;
 
 use super::PendingConfiguration;
@@ -20,6 +21,14 @@ use crate::shell_snapshot::ShellSnapshot;
 
 mod snapshot;
 pub use snapshot::TurnEnvironmentSnapshot;
+
+/// Where the model learns about readiness for this step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EnvironmentStatusMode {
+    #[default]
+    Inline,
+    OnUse,
+}
 
 /// Model-visible status. An admitted environment stays selected during a transport outage.
 #[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq, serde::Serialize)]
@@ -84,6 +93,13 @@ pub(crate) enum ResolveEnvError {
     TargetRequired,
     #[error("unknown turn environment id `{0}`")]
     NotSelected(String),
+    #[error("Environment `{0}` is starting.")]
+    Starting(String),
+    #[error("Environment `{environment_id}` failed to start: {reason}")]
+    Failed {
+        environment_id: String,
+        reason: String,
+    },
     #[error("Selected environment `{0}` is unavailable.")]
     Unavailable(String),
 }
@@ -98,6 +114,16 @@ impl ResolveEnvError {
             Self::NotSelected(id) => names
                 .display(&id)
                 .map_or(Self::NoSelection, Self::NotSelected),
+            Self::Starting(id) => names.display(&id).map_or(Self::NoSelection, Self::Starting),
+            Self::Failed {
+                environment_id,
+                reason,
+            } => names
+                .display(&environment_id)
+                .map_or(Self::NoSelection, |environment_id| Self::Failed {
+                    environment_id,
+                    reason,
+                }),
             Self::Unavailable(id) => names
                 .display(&id)
                 .map_or(Self::NoSelection, Self::Unavailable),
@@ -136,12 +162,30 @@ impl TurnEnvironmentState {
         }
     }
 
-    /// Resolve the selected executor for a tool call.
-    pub(crate) fn for_execution(&self) -> Result<&TurnEnvironment, ResolveEnvError> {
-        self.resolved()
-            .ok_or_else(|| ResolveEnvError::Unavailable(self.selection().environment_id.clone()))
+    /// Report startup progress and failure details when the prompt omits readiness.
+    pub(crate) fn for_execution(
+        &self,
+        mode: EnvironmentStatusMode,
+    ) -> Result<&TurnEnvironment, ResolveEnvError> {
+        let id = || self.selection().environment_id.clone();
+        match &self.lifecycle {
+            Lifecycle::Ready(environment) => Ok(environment),
+            Lifecycle::Starting(_) if mode == EnvironmentStatusMode::OnUse => {
+                Err(ResolveEnvError::Starting(id()))
+            }
+            Lifecycle::Failed { error, .. } if mode == EnvironmentStatusMode::OnUse => {
+                Err(ResolveEnvError::Failed {
+                    environment_id: id(),
+                    reason: ErrorContextBudget::default().take(error).to_owned(),
+                })
+            }
+            Lifecycle::Starting(_) | Lifecycle::Failed { .. } => {
+                Err(ResolveEnvError::Unavailable(id()))
+            }
+        }
     }
 
+    /// Report startup progress or the current connection status of a resolved executor.
     pub(crate) fn readiness(&self) -> Result<EnvironmentStatus, &str> {
         match &self.lifecycle {
             Lifecycle::Ready(env) => Ok(EnvironmentStatus::attached(env.environment())),

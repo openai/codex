@@ -1661,6 +1661,7 @@ fn add_core_utility_tools(
         registry.add(WaitForEnvironmentHandler::new(
             context.wait_for_environment_tool_config.map(Arc::as_ref),
             id_only_context,
+            context.environments.status_mode,
         ));
     }
 

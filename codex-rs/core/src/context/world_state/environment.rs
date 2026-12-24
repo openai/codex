@@ -10,6 +10,7 @@ use crate::context::environment_context::FileSystemFormat;
 use crate::context::environment_context::NetworkContext;
 use crate::context::environment_context::push_xml_escaped_text;
 use crate::environment_selection::EnvironmentStatus;
+use crate::environment_selection::EnvironmentStatusMode;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::environment_selection::TurnEnvironmentState;
 use crate::session::turn_context::TurnContext;
@@ -66,6 +67,7 @@ pub(crate) struct EnvironmentsState {
     // Keep each environment named and its rules grouped together, even when there is only one.
     per_environment: bool,
     mode: EnvironmentContextMode,
+    status_mode: EnvironmentStatusMode,
     // TODO(anp): Report shell versions alongside the environments that run those shells.
     shell_version: Option<String>,
     current_date: Option<String>,
@@ -141,6 +143,7 @@ impl EnvironmentsState {
         };
         Ok(Self {
             environments: states,
+            status_mode: environments.status_mode,
             per_environment,
             mode,
             shell_version,
@@ -244,7 +247,8 @@ impl EnvironmentsState {
                     )
                 })
                 .collect(),
-            legacy_single: !self.per_environment && is_legacy_single(&self.environments),
+            legacy_single: !self.per_environment
+                && is_legacy_single(&self.environments, self.status_mode),
             legacy_labels: !self.per_environment && self.environments.len() > 1,
             shell_version: self.shell_version.clone(),
             shell_version_removed: false,
@@ -346,7 +350,7 @@ impl WorldStateSection for EnvironmentsState {
                 format_changed
                     || multiple_environments != previous_multiple_environments
                     || (shell_version_added && old.shell.is_none())
-                    || !current.environments[registered].has_same_diff_value(old)
+                    || !current.environments[registered].has_same_diff_value(old, self.status_mode)
             }) {
                 updates.insert(
                     display_name(registered, model_id),
@@ -362,7 +366,7 @@ impl WorldStateSection for EnvironmentsState {
             || current.network != previous.network
             || current.filesystem != previous.filesystem;
         let legacy_single = !self.per_environment
-            && is_legacy_single(&self.environments)
+            && is_legacy_single(&self.environments, self.status_mode)
             && updates
                 .values()
                 .all(|update| matches!(update, EnvironmentUpdate::Current(_)));
@@ -733,19 +737,29 @@ struct EnvironmentSnapshot {
 }
 
 impl EnvironmentSnapshot {
-    fn has_same_diff_value(&self, other: &Self) -> bool {
+    fn has_same_diff_value(&self, other: &Self, mode: EnvironmentStatusMode) -> bool {
+        let same_status_and_shell = match mode {
+            EnvironmentStatusMode::Inline => {
+                self.status == other.status
+                    && self.error == other.error
+                    && self
+                        .shell
+                        .as_ref()
+                        .zip(other.shell.as_ref())
+                        .is_none_or(|(current, previous)| current == previous)
+            }
+            // Ignore readiness in older checkpoints, but publish a newly discovered shell.
+            EnvironmentStatusMode::OnUse => self
+                .shell
+                .as_ref()
+                .is_none_or(|shell| Some(shell) == other.shell.as_ref()),
+        };
         self.model_id == other.model_id
             && self.cwd == other.cwd
-            && self.status == other.status
-            && self.error == other.error
             && self.legacy_designation == other.legacy_designation
             && self.filesystem == other.filesystem
             && self.network_access == other.network_access
-            && self
-                .shell
-                .as_ref()
-                .zip(other.shell.as_ref())
-                .is_none_or(|(current, previous)| current == previous)
+            && same_status_and_shell
     }
 }
 
@@ -812,7 +826,9 @@ fn environment_states<'a>(
             legacy_environment,
             filesystem_format,
         );
-        info.include_readiness(state, &mut error_budget);
+        if snapshot.status_mode == EnvironmentStatusMode::Inline {
+            info.include_readiness(state, &mut error_budget);
+        }
         info
     })
 }
@@ -823,7 +839,8 @@ fn project_environment(
     legacy_environment: Option<&TurnEnvironment>,
     filesystem_format: FileSystemFormat,
 ) -> EnvironmentState {
-    // The caller fills in readiness after projecting the captured metadata.
+    // Available omits the status element. Inline prompts and explicit lookups
+    // add live readiness after projecting the captured metadata.
     match state.resolved() {
         Some(environment) => {
             let permissions = environment.permission_profile();
@@ -866,11 +883,17 @@ fn project_environment(
     }
 }
 
-fn is_legacy_single(environments: &Environments) -> bool {
+fn is_legacy_single(environments: &Environments, mode: EnvironmentStatusMode) -> bool {
     let Environments::Registered(entries) = environments else {
         return false;
     };
-    matches!(entries.as_slice(), [(_, state)] if state.status == EnvironmentStatus::Available)
+    let [(_, state)] = entries.as_slice() else {
+        return false;
+    };
+    match mode {
+        EnvironmentStatusMode::Inline => state.status == EnvironmentStatus::Available,
+        EnvironmentStatusMode::OnUse => state.legacy_designation,
+    }
 }
 
 fn environment_context_markers() -> (&'static str, &'static str) {

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 
+use crate::environment_selection::EnvironmentStatusMode;
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
@@ -16,10 +17,8 @@ use crate::tools::handlers::parse_arguments;
 use crate::tools::registry::CoreToolRuntime;
 use crate::tools::registry::ToolExecutor;
 
-const WAIT_FOR_ENVIRONMENT_TOOL_NAME: &str = "wait_for_environment";
-const DEFAULT_TOOL_DESCRIPTION: &str = "Wait for a selected execution environment marked as `starting` to become available. Use this when the current task needs that environment's files, commands, or installed capabilities. Do not wait if the task can be completed using tools already available, such as connectors. Waiting may take several minutes and blocks other tool calls. If startup fails, continue without that environment.";
-const DEFAULT_ENVIRONMENT_ID_DESCRIPTION: &str =
-    "The exact environment ID marked as `starting` in `<environment_context>`.";
+pub(crate) const WAIT_FOR_ENVIRONMENT_TOOL_NAME: &str = "wait_for_environment";
+const WAIT_GUIDANCE: &str = "Use this when the current task needs that environment's files, commands, or installed capabilities. Do not wait if the task can be completed using tools already available, such as connectors. Waiting may take several minutes and blocks other tool calls. If startup fails, continue without that environment.";
 const MAX_COMBINED_DESCRIPTION_BYTES: usize = 1_024;
 const MAX_SERIALIZED_TOOL_SPEC_BYTES: usize = 1_000;
 
@@ -51,6 +50,7 @@ impl WaitForEnvironmentHandler {
     pub(crate) fn new(
         config: Option<&WaitForEnvironmentToolConfig>,
         id_only_context: bool,
+        status_mode: EnvironmentStatusMode,
     ) -> Self {
         // Host wording can point to a status marker that the ID-only context omits.
         let id_override =
@@ -77,18 +77,30 @@ impl WaitForEnvironmentHandler {
                 "oversized wait_for_environment tool configuration; falling back to Core defaults"
             );
         }
+        let (description, id_description) = match status_mode {
+            EnvironmentStatusMode::Inline => (
+                "Wait for a selected execution environment marked as `starting` to become available.",
+                "The exact environment ID marked as `starting` in `<environment_context>`.",
+            ),
+            EnvironmentStatusMode::OnUse => (
+                "Wait for a selected execution environment to finish starting.",
+                "The exact environment ID from the lookup or tool result that reported startup.",
+            ),
+        };
         Self {
-            tool_description: DEFAULT_TOOL_DESCRIPTION.to_string(),
-            environment_id_description: id_override
-                .unwrap_or(DEFAULT_ENVIRONMENT_ID_DESCRIPTION)
-                .to_string(),
+            tool_description: format!("{description} {WAIT_GUIDANCE}"),
+            environment_id_description: id_override.unwrap_or(id_description).to_string(),
         }
     }
 }
 
 impl Default for WaitForEnvironmentHandler {
     fn default() -> Self {
-        Self::new(/*config*/ None, /*id_only_context*/ false)
+        Self::new(
+            /*config*/ None,
+            /*id_only_context*/ false,
+            EnvironmentStatusMode::Inline,
+        )
     }
 }
 

@@ -1260,6 +1260,12 @@ pub(super) async fn check_discovery_readiness(failure: DiscoveryFailure) -> Resu
             assert!(
                 config
                     .features
+                    .enable(Feature::TruthfulEnvironmentStatus)
+                    .is_ok()
+            );
+            assert!(
+                config
+                    .features
                     .enable(Feature::ExecutorCapabilityDiscoveryV2)
                     .is_ok()
             );
@@ -1329,12 +1335,9 @@ pub(super) async fn check_discovery_readiness(failure: DiscoveryFailure) -> Resu
         .await
         .context("sampling must reach wait_for_environment while discovery is paused")??;
     let request = starting.single_request();
-    assert!(
-        request
-            .message_input_texts("user")
-            .join("\n")
-            .contains("starting")
-    );
+    let user_context = request.message_input_texts("user").join("\n");
+    assert!(user_context.contains(r#"<environment id="preparing-executor">"#));
+    assert!(!user_context.contains("<status>"));
     assert!(
         !request
             .message_input_texts("developer")

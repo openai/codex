@@ -2,11 +2,16 @@ use codex_protocol::protocol::ENVIRONMENTS_INSTRUCTIONS_CLOSE_TAG;
 use codex_protocol::protocol::ENVIRONMENTS_INSTRUCTIONS_OPEN_TAG;
 
 use super::ContextualUserFragment;
+use crate::environment_selection::EnvironmentStatusMode;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::ContentItemKind;
 use codex_protocol::models::input_text;
 
-pub(crate) struct EnvironmentsInstructions;
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct EnvironmentsInstructions {
+    pub(crate) status_mode: EnvironmentStatusMode,
+    pub(crate) wait_available: bool,
+}
 
 impl ContextualUserFragment for EnvironmentsInstructions {
     fn content_kind(&self) -> ContentItemKind {
@@ -29,12 +34,31 @@ impl ContextualUserFragment for EnvironmentsInstructions {
     }
 
     fn body(&self) -> ContentItem {
-        input_text("\n## Execution environments\n\
+        let wait_guidance = "Wait only when the current task needs that environment. Continue using tools that are already available for unrelated work.";
+        let (status, recovery, next_action) = match self.status_mode {
+            EnvironmentStatusMode::Inline => (
+                "An environment marked `starting` is not yet usable.",
+                "",
+                wait_guidance,
+            ),
+            EnvironmentStatusMode::OnUse if self.wait_available => (
+                "A listed environment may still be starting or become unavailable between turns.",
+                " If a tool reports that an environment is starting and you need it, use `wait_for_environment`. A startup failure affects the whole environment. Report the cause if it blocks the task. Neither retrying commands nor waiting again restarts a failed environment.",
+                wait_guidance,
+            ),
+            EnvironmentStatusMode::OnUse => (
+                "A listed environment may be offline.",
+                "",
+                "Continue using tools that are already available for unrelated work.",
+            ),
+        };
+        input_text(format!(
+            "\n## Execution environments\n\
 Execution environments are separate machines or workspaces with their own files, shell, and installed capabilities. `<environment_context>` lists the environments selected for this task.\n\
 \n\
-An environment marked `starting` is not yet usable. Its files, commands, AGENTS.md instructions, skills, plugins, and MCP tools may become available when startup completes.\n\
+{status} Its files, commands, AGENTS.md instructions, skills, plugins, and MCP tools may become available when startup completes.{recovery}\n\
 \n\
-Wait only when the current task needs that environment. Continue using tools that are already available for unrelated work.\n"
-            .to_string())
+{next_action}\n"
+        ))
     }
 }

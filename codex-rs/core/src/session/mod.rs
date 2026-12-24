@@ -44,6 +44,7 @@ use crate::context::world_state::WorldStateSnapshot;
 use crate::context::world_state::WorldStateUpdate;
 use crate::context::world_state::split_prefix_updates;
 use crate::current_time::TimeProvider;
+use crate::environment_selection::EnvironmentStatusMode;
 use crate::environment_selection::TurnEnvironmentSnapshot;
 use crate::exec_policy::BANNED_PREFIX_SUGGESTIONS;
 use crate::exec_policy::ExecPolicyManager;
@@ -5090,7 +5091,17 @@ impl Session {
             settings.model_info.as_ref(),
         );
         let session_telemetry = settings.telemetry(&turn_context.session_telemetry);
-        let environments = environments.or_cancel(cancellation_token).await?;
+        // Use one policy for the prompt, tool descriptions and calls made by this step.
+        let mut environments = environments.or_cancel(cancellation_token).await?;
+        environments.status_mode = if turn_context
+            .config
+            .features
+            .enabled(Feature::TruthfulEnvironmentStatus)
+        {
+            EnvironmentStatusMode::OnUse
+        } else {
+            EnvironmentStatusMode::Inline
+        };
         let mapping = &self.services.model_id_mapping;
         let parent_names = environments
             .environment_names(mapping)

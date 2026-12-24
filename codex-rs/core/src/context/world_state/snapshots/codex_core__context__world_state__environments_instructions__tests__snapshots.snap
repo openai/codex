@@ -1,6 +1,6 @@
 ---
 source: core/src/context/world_state/environments_instructions_tests.rs
-expression: "render_section_cases(&[(Absent, Absent), (Absent, Known(&disabled)),\n(Absent, Known(&enabled)), (Known(&disabled), Known(&enabled)),\n(Known(&enabled), Known(&enabled)), (Known(&enabled), Known(&disabled)),\n(Unknown, Known(&disabled)), (Unknown, Known(&enabled)),])"
+expression: "render_section_cases(&[(Absent, Absent), (Absent, Known(&disabled)),\n(Absent, Known(&inline)), (Known(&disabled), Known(&with_wait)),\n(Absent, Known(&without_wait)), (Known(&with_wait), Known(&with_wait)),\n(Known(&with_wait), Known(&disabled)), (Unknown, Known(&disabled)),\n(Unknown, Known(&with_wait)),])"
 ---
 Absent -> Absent
 None
@@ -23,9 +23,19 @@ false -> true (role - developer)
 ## Execution environments
 Execution environments are separate machines or workspaces with their own files, shell, and installed capabilities. `<environment_context>` lists the environments selected for this task.
 
-An environment marked `starting` is not yet usable. Its files, commands, AGENTS.md instructions, skills, plugins, and MCP tools may become available when startup completes.
+A listed environment may still be starting or become unavailable between turns. Its files, commands, AGENTS.md instructions, skills, plugins, and MCP tools may become available when startup completes. If a tool reports that an environment is starting and you need it, use `wait_for_environment`. A startup failure affects the whole environment. Report the cause if it blocks the task. Neither retrying commands nor waiting again restarts a failed environment.
 
 Wait only when the current task needs that environment. Continue using tools that are already available for unrelated work.
+</environments_instructions>
+
+Absent -> true (role - developer)
+<environments_instructions>
+## Execution environments
+Execution environments are separate machines or workspaces with their own files, shell, and installed capabilities. `<environment_context>` lists the environments selected for this task.
+
+A listed environment may be offline. Its files, commands, AGENTS.md instructions, skills, plugins, and MCP tools may become available when startup completes.
+
+Continue using tools that are already available for unrelated work.
 </environments_instructions>
 
 true -> true

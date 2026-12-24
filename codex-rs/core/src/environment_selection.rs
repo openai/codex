@@ -49,6 +49,7 @@ mod state;
 
 pub(crate) use attachment::EnvironmentAttachment;
 pub(crate) use state::EnvironmentStatus;
+pub(crate) use state::EnvironmentStatusMode;
 pub(crate) use state::ResolveEnvError;
 pub use state::TurnEnvironmentSnapshot;
 pub(crate) use state::TurnEnvironmentState;

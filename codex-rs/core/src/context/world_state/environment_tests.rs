@@ -69,7 +69,7 @@ fn snapshots() -> Result<()> {
     let environments = EnvironmentsState {
         environments: [(
             registered(LOCAL_ENVIRONMENT_ID),
-            available("file:///repo", "zsh")?,
+            legacy_owner("file:///repo", "zsh")?,
         )]
         .into_iter()
         .collect(),
@@ -108,7 +108,7 @@ fn snapshots() -> Result<()> {
     let foreign_windows = EnvironmentsState {
         environments: [(
             registered("remote"),
-            available("file:///C:/windows", "powershell")?,
+            legacy_owner("file:///C:/windows", "powershell")?,
         )]
         .into_iter()
         .collect(),
@@ -127,7 +127,7 @@ fn snapshots() -> Result<()> {
                 status: EnvironmentStatus::Available,
                 error: None,
                 shell: None,
-                legacy_designation: false,
+                legacy_designation: true,
                 filesystem: None,
                 network_access: None,
             },
@@ -139,7 +139,7 @@ fn snapshots() -> Result<()> {
     let known_shell = EnvironmentsState {
         environments: [(
             registered(LOCAL_ENVIRONMENT_ID),
-            available("file:///repo", "zsh")?,
+            legacy_owner("file:///repo", "zsh")?,
         )]
         .into_iter()
         .collect(),
@@ -148,7 +148,7 @@ fn snapshots() -> Result<()> {
     let legacy_environment = EnvironmentsState {
         environments: [(
             registered(LOCAL_ENVIRONMENT_ID),
-            available("file:///repo", "bash")?,
+            legacy_owner("file:///repo", "bash")?,
         )]
         .into_iter()
         .collect(),
@@ -172,6 +172,17 @@ fn snapshots() -> Result<()> {
         (Known(&unknown_shell), Known(&known_shell)),
         (Known(&legacy_environment), Known(&empty)),
     ]));
+
+    let unknown_shell = EnvironmentsState {
+        status_mode: EnvironmentStatusMode::OnUse,
+        ..unknown_shell
+    };
+    let known_shell = EnvironmentsState {
+        status_mode: EnvironmentStatusMode::OnUse,
+        ..known_shell
+    };
+    let update = render_section_cases(&[(Known(&unknown_shell), Known(&known_shell))]);
+    insta::assert_snapshot!("shell_discovery_on_use", update);
     Ok(())
 }
 
@@ -679,70 +690,33 @@ fn starting(cwd: &str) -> Result<EnvironmentState> {
 }
 
 #[test]
-fn failure_context_is_escaped_incremental_and_cleared_on_recovery() -> Result<()> {
-    let failed = EnvironmentsState {
-        environments: [(
-            RegisteredEnvironmentId::new("remote"),
-            EnvironmentState {
-                cwd: PathUri::parse("file:///workspace")?,
-                status: EnvironmentStatus::Failed,
-                error: Some("Repository <empty> & unavailable".to_string()),
-                shell: None,
-                legacy_designation: false,
-                filesystem: None,
-                network_access: None,
-            },
-        )]
-        .into_iter()
-        .collect(),
+fn old_readiness_in_a_resumed_checkpoint_does_not_trigger_an_update() -> Result<()> {
+    let devbox = RegisteredEnvironmentId::new("devbox");
+    let current = EnvironmentsState {
+        status_mode: EnvironmentStatusMode::OnUse,
+        environments: [(devbox.clone(), legacy_owner("file:///workspace", "bash")?)]
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
-    insta::assert_snapshot!(failed.body().expect_text(), @r#"
-
-      <environments>
-        <environment id="remote">
-          <cwd>/workspace</cwd>
-          <status>failed</status>
-          <error>Repository &lt;empty&gt; &amp; unavailable</error>
-        </environment>
-      </environments>
-    "#);
-    assert!(
-        failed
-            .render_fragment_diff(PreviousSectionState::Known(
-                &failed
-                    .render_fragment_diff(PreviousSectionState::Absent)
-                    .0
-                    .unwrap()
-            ))
-            .1
-            .is_none()
-    );
-    let recovered = EnvironmentsState {
-        environments: [(
-            RegisteredEnvironmentId::new("remote"),
-            available("file:///workspace", "bash")?,
-        )]
-        .into_iter()
-        .collect(),
-        ..Default::default()
-    };
-    let update = recovered
-        .render_fragment_diff(PreviousSectionState::Known(
-            &failed
-                .render_fragment_diff(PreviousSectionState::Absent)
-                .0
-                .unwrap(),
-        ))
-        .1
-        .expect("recovery must be visible to the model");
-    assert!(!update.body().expect_text().contains("<error>"));
-    assert!(update.body().expect_text().contains("<shell>bash</shell>"));
+    let mut saved = current.inline_snapshot();
+    for status in [
+        EnvironmentStatus::Starting,
+        EnvironmentStatus::Failed,
+        EnvironmentStatus::Reconnecting,
+        EnvironmentStatus::Offline,
+    ] {
+        let old = saved.environments.get_mut(&devbox).unwrap();
+        old.status = status;
+        old.error = (status == EnvironmentStatus::Failed).then(|| "Startup error".into());
+        let (_, delta) = current.render_fragment_diff(PreviousSectionState::Known(&saved));
+        assert!(delta.is_none(), "republished devbox after {status:?}");
+    }
     Ok(())
 }
 
 #[test]
-fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
+fn inline_errors_share_a_budget_and_lookups_have_their_own() {
     use codex_protocol::protocol::EnvironmentConfigState;
     use codex_protocol::protocol::TurnEnvironmentSelection;
     let long_error = "界".repeat(300);
@@ -762,6 +736,34 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
             error,
         );
     }
+    let truncated = "界".repeat(85);
+    let inline: Vec<_> = environment_states(
+        &snapshot,
+        /*per_environment*/ false,
+        /*legacy_environment*/ None,
+        FileSystemFormat::Full,
+    )
+    .collect();
+    assert!(
+        inline
+            .iter()
+            .all(|state| state.status == EnvironmentStatus::Failed)
+    );
+    assert_eq!(
+        inline
+            .iter()
+            .map(|state| state.error.as_deref())
+            .collect::<Vec<_>>(),
+        vec![
+            Some(truncated.as_str()),
+            Some(truncated.as_str()),
+            None,
+            Some("ab"),
+            None
+        ],
+    );
+
+    snapshot.status_mode = EnvironmentStatusMode::OnUse;
     let states: Vec<_> = environment_states(
         &snapshot,
         /*per_environment*/ false,
@@ -769,20 +771,11 @@ fn failure_context_limits_total_detail_bytes_at_utf8_boundaries() {
         FileSystemFormat::Full,
     )
     .collect();
-    let details: Vec<_> = states.iter().map(|state| state.error.as_deref()).collect();
-    let truncated = "界".repeat(85);
-    assert_eq!(
-        details,
-        vec![
-            Some(truncated.as_str()),
-            Some(truncated.as_str()),
-            None,
-            Some("ab"),
-            None
-        ]
+    assert!(
+        states
+            .iter()
+            .all(|s| s.error.is_none() && s.status == EnvironmentStatus::Available)
     );
-
-    // The same failure that didn't fit inline is still available on demand.
     let state = EnvironmentState::for_lookup(snapshot.get("remote-2").unwrap());
     let info = state.into_info("remote-2".to_string(), /*domains*/ None);
     assert_eq!(

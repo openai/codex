@@ -70,6 +70,7 @@ fn environment_state(
     EnvironmentsState {
         environments,
         mode: EnvironmentContextMode::Inline,
+        status_mode: EnvironmentStatusMode::Inline,
         per_environment: false,
         shell_version: None,
         current_date,
@@ -525,8 +526,10 @@ fn serialize_environment_context_prefers_environment_shell_when_present() {
 
 fn powershell_environment() -> EnvironmentsState {
     let cwd = PathUri::from_abs_path(&test_abs_path("/repo"));
+    let (id, mut local) = environment("local", cwd, "powershell");
+    local.legacy_designation = true;
     EnvironmentsState {
-        environments: Environments::Registered(vec![environment("local", cwd, "powershell")]),
+        environments: Environments::Registered(vec![(id, local)]),
         shell_version: Some("5.1".to_string()),
         ..Default::default()
     }

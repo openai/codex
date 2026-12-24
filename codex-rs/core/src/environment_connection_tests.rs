@@ -26,6 +26,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use super::ConnectionEventStreams;
 use super::EnvironmentAttachment;
+use super::EnvironmentStatusMode;
 use super::TurnEnvironment;
 use super::TurnEnvironmentSnapshot;
 use super::tests::read_websocket_json;
@@ -41,7 +42,10 @@ use crate::tools::context::ToolPayload;
 use crate::tools::handlers::WaitForEnvironmentHandler;
 use crate::tools::registry::ToolExecutor;
 
-async fn wait_invocation(attachment: Arc<EnvironmentAttachment>) -> ToolInvocation {
+async fn wait_invocation(
+    attachment: Arc<EnvironmentAttachment>,
+    status_mode: EnvironmentStatusMode,
+) -> ToolInvocation {
     let (session, mut turn) = make_session_and_context().await;
     let local = turn.initial_environments.local().unwrap();
     let mut selection = local.selection.clone();
@@ -53,6 +57,7 @@ async fn wait_invocation(attachment: Arc<EnvironmentAttachment>) -> ToolInvocati
         /*shell*/ None,
     );
     turn.initial_environments = TurnEnvironmentSnapshot::from_ready([remote]);
+    turn.initial_environments.status_mode = status_mode;
     let turn = Arc::new(turn);
     ToolInvocation {
         session: session.into(),
@@ -113,12 +118,18 @@ enum Recovery {
     TimesOut,
 }
 
-#[test_case::test_case(0, Recovery::Succeeds; "fast")]
-#[test_case::test_case(3, Recovery::Succeeds; "near_deadline")]
-#[test_case::test_case(0, Recovery::TimesOut; "retry_exhaustion")]
-#[test_case::test_case(0, Recovery::Rejected; "nonretryable_failure")]
+#[test_case::test_case(0, Recovery::Succeeds, EnvironmentStatusMode::OnUse; "fast")]
+#[test_case::test_case(3, Recovery::Succeeds, EnvironmentStatusMode::OnUse; "near_deadline")]
+#[test_case::test_case(0, Recovery::TimesOut, EnvironmentStatusMode::OnUse; "retry_exhaustion")]
+#[test_case::test_case(0, Recovery::Rejected, EnvironmentStatusMode::OnUse; "nonretryable_failure")]
+#[test_case::test_case(0, Recovery::Succeeds, EnvironmentStatusMode::Inline; "inline_recovery")]
+#[test_case::test_case(0, Recovery::Rejected, EnvironmentStatusMode::Inline; "inline_failure")]
 #[tokio::test]
-async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
+async fn lifecycle_waits_for_recovery(
+    retries: usize,
+    recovery: Recovery,
+    status_mode: EnvironmentStatusMode,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let environment = Arc::new(
         Environment::create_for_tests(Some(format!("ws://{}", listener.local_addr().unwrap())))
@@ -126,7 +137,7 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
     );
     let (attachment, _detach_on_drop, events) =
         EnvironmentAttachment::new("remote", Arc::clone(&environment));
-    let wait = wait_invocation(Arc::clone(&attachment)).await;
+    let wait = wait_invocation(Arc::clone(&attachment), status_mode).await;
     let clock = freeze_clock();
     // Keep the same admitted step across the outage, just as a model sampling request does.
     let mut previous = None;
@@ -145,16 +156,20 @@ async fn lifecycle_waits_for_recovery(retries: usize, recovery: Recovery) {
                 .as_ref()
                 .map_or(PreviousSectionState::Absent, PreviousSectionState::Known),
         );
-        previous = snapshot;
-        let xml = update
-            .expect("connection change should update model context")
-            .render()
-            .expect_text();
-        if status == "ready" {
-            assert!(!xml.contains("<status>"), "{xml}");
+        if status_mode == EnvironmentStatusMode::Inline || previous.is_none() {
+            let xml = update.expect("environment context").render().expect_text();
+            if status_mode == EnvironmentStatusMode::Inline && status != "ready" {
+                assert!(xml.contains(&format!("<status>{status}</status>")), "{xml}");
+            } else {
+                assert!(!xml.contains("<status>"), "{xml}");
+            }
         } else {
-            assert!(xml.contains(&format!("<status>{status}</status>")), "{xml}");
+            assert!(
+                update.is_none(),
+                "reannounced the remote when status became {status}"
+            );
         }
+        previous = snapshot;
         let result = WaitForEnvironmentHandler::default()
             .handle(wait.clone())
             .await

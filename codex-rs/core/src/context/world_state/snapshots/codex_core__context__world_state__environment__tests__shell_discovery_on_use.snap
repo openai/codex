@@ -1,0 +1,9 @@
+---
+source: core/src/context/world_state/environment_tests.rs
+expression: update
+---
+{"environments":{"local":{"cwd":"/repo","status":"available"}}} -> {"environments":{"local":{"cwd":"/repo","shell":"zsh","status":"available"}}} (role - user)
+<environment_context>
+  <cwd>/repo</cwd>
+  <shell>zsh</shell>
+</environment_context>

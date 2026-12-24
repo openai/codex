@@ -46,7 +46,7 @@ Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors
         ## Execution environments
         Execution environments are separate machines or workspaces with their own files, shell, and installed ca...text>` lists the environments selected for this task. [hash=bc910d398b9b4d83]
 
-        An environment marked `starting` is not yet usable. Its files, commands, AGENTS.md instructions, skills,...CP tools may become available when startup completes. [hash=42a360e5075e8edb]
+        A listed environment may still be starting or become unavailable between turns. Its files, commands, AGE...ands nor waiting again restarts a failed environment. [hash=18293c022754424b]
 
         Wait only when the current task needs that environment. Continue using tools that are already available for unrelated work.
         </environments_instructions>
@@ -60,7 +60,6 @@ Scenario: Readiness waits for prewarm; unchanged turns reuse inventory or errors
       <environments>
         <environment id="preparing-executor">
           <cwd><CWD></cwd>
-          <status>starting</status>
         </environment>
       </environments>
       <current_date><CURRENT_DATE></current_date>

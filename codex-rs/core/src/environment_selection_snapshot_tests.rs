@@ -282,6 +282,29 @@ async fn parent_retry_on_replacement_cancels_the_original_configuration(
     );
 }
 
+#[test]
+fn execution_reports_a_bounded_startup_failure_only_in_on_use_mode() {
+    let selection = core_test_support::test_codex::local(AbsolutePathBuf::current_dir().unwrap());
+    let environment_id = selection.environment_id.clone();
+    // The final character crosses the 256-byte error detail limit.
+    let reason = "x".repeat(255);
+    let mut snapshot = TurnEnvironmentSnapshot::default();
+    snapshot.push_failed(selection, &format!("{reason}é"));
+
+    assert_eq!(
+        snapshot.resolve_env(/*target*/ None).unwrap_err(),
+        ResolveEnvError::Unavailable(environment_id.clone())
+    );
+    snapshot.status_mode = EnvironmentStatusMode::OnUse;
+    assert_eq!(
+        snapshot.resolve_env(/*target*/ None).unwrap_err(),
+        ResolveEnvError::Failed {
+            environment_id,
+            reason,
+        }
+    );
+}
+
 /// Roots stay attached through config changes and retain API ordering across environment states.
 #[tokio::test]
 async fn capability_roots_follow_attachments_through_configuration_changes() {
@@ -340,10 +363,18 @@ async fn capability_roots_follow_attachments_through_configuration_changes() {
             .unwrap_err(),
         ResolveEnvError::Unavailable(local.environment_id.clone())
     );
+    assert_eq!(
+        pending
+            .for_execution(EnvironmentStatusMode::OnUse)
+            .unwrap_err(),
+        ResolveEnvError::Starting(local.environment_id.clone())
+    );
     let failed = snapshot.get(&other.environment_id).unwrap();
     assert_eq!(failed.readiness(), Err("offline"));
     assert_eq!(
-        failed.for_execution().unwrap_err(),
+        failed
+            .for_execution(EnvironmentStatusMode::Inline)
+            .unwrap_err(),
         ResolveEnvError::Unavailable(other.environment_id.clone())
     );
     let starting = Arc::clone(&snapshot.starting().next().unwrap().attachment);
@@ -370,7 +401,7 @@ async fn capability_roots_follow_attachments_through_configuration_changes() {
         ready
             .get(&local.environment_id)
             .unwrap()
-            .for_execution()
+            .for_execution(EnvironmentStatusMode::OnUse)
             .is_ok()
     );
     assert_eq!(ready.selected_capability_roots(), roots);

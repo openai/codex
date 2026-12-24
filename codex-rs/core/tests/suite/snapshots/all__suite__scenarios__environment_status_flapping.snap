@@ -1,0 +1,68 @@
+---
+source: core/tests/suite/scenarios.rs
+expression: snapshot
+---
+Scenario: One workspace goes pending → ready → pending → ready. Each turn retries the same image after waiting for startup.
+
+## Window 1
+-- request 1 (turn; pending) --
+00:message/developer:
+    <MODEL_INSTRUCTIONS>
+01:message/developer[3]:
+    [01] <PERMISSIONS_INSTRUCTIONS>
+    [02] <environments_instructions>
+        ## Execution environments
+        Execution environments are separate machines or workspaces with their own files, shell, and installed ca...text>` lists the environments selected for this task. [hash=bc910d398b9b4d83]
+
+        A listed environment may still be starting or become unavailable between turns. Its files, commands, AGE...ands nor waiting again restarts a failed environment. [hash=18293c022754424b]
+
+        Wait only when the current task needs that environment. Continue using tools that are already available for unrelated work.
+        </environments_instructions>
+    [03] <tools>
+        Deferred tool namespaces:
+        - message_user: Ask the user questions.
+        - multi_agent_v1: Tools for spawning and managing sub-agents.
+        </tools>
+02:message/user:
+    <environment_context>
+      <environments>
+        <environment id="<ENVIRONMENT>">
+          <cwd><CWD></cwd>
+        </environment>
+      </environments>
+    </environment_context>
+03:message/user:
+    Show me the preview.
+-- request 2 (turn; first attempt) --
+04:function_call/view_image:{"path":"preview.png"}
+05:function_call_output:Environment `<ENVIRONMENT>` is starting.
+-- request 3 (turn; ready) --
+06:function_call/wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
+07:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
+08:message/user:
+    <environment_context>
+      <cwd><CWD></cwd>
+      <shell><HOST_SHELL></shell>
+      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="disabled"><...e="unrestricted" /></permission_profile></filesystem> [hash=d40b2f45cb028888]
+    </environment_context>
+-- request 4 (turn; retry) --
+09:function_call/view_image:{"path":"preview.png"}
+10:function_call_output:<input_image>
+-- request 5 (turn; pending) --
+11:message/user:
+    Show me the preview.
+-- request 6 (turn; first attempt) --
+12:function_call/view_image:{"path":"preview.png"}
+13:function_call_output:Environment `<ENVIRONMENT>` is starting.
+-- request 7 (turn; ready) --
+14:function_call/wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
+15:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
+16:message/user:
+    <environment_context>
+      <cwd><CWD></cwd>
+      <shell><HOST_SHELL></shell>
+      <filesystem><workspace_roots><root><CWD></root></workspace_roots><permission_profile type="disabled"><...e="unrestricted" /></permission_profile></filesystem> [hash=d40b2f45cb028888]
+    </environment_context>
+-- request 8 (turn; retry) --
+17:function_call/view_image:{"path":"preview.png"}
+18:function_call_output:<input_image>

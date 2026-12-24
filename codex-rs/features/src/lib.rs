@@ -243,6 +243,8 @@ pub enum Feature {
     ShellSnapshotV2,
     /// Allow turns to start while selected executors are still starting.
     DeferredExecutor,
+    /// Report live environment readiness when tools use it, keeping the prompt stable.
+    TruthfulEnvironmentStatus,
     /// Describe each selected environment's filesystem and permissions separately.
     PerEnvironmentContext,
     /// Removed compatibility flag. Environment context deferral is controlled by the model catalog.
@@ -1476,6 +1478,13 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::DeferredExecutor,
         audience: Audience::General,
         key: "deferred_executor",
+        stage: Stage::UnderDevelopment,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::TruthfulEnvironmentStatus,
+        audience: Audience::General,
+        key: "truthful_environment_status",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
     },
