@@ -127,8 +127,11 @@ async fn step_discovery_reconciles_mcp_skips_prewarm_and_releases_lock_on_cancel
         .await
         .expect("prepare MCP without cloud callbacks");
     assert_eq!(recorder.keys.lock().expect("recorded keys").len(), 1);
+    let mut waiting = Box::pin(session.lock_cloud_catalogs());
+    assert!(futures::poll!(&mut waiting).is_pending());
     cancellation.cancel();
     assert!(capture.await.is_err());
+    assert!(futures::poll!(&mut waiting).is_ready());
 
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -211,10 +214,6 @@ async fn ensure_cloud_catalogs_runs_once_and_preserves_explicit_refreshes() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "queue both refreshes behind the same catalog lock"
-)]
 async fn ensure_cloud_catalogs_yields_to_cancelled_pending_invalidation() {
     let (session, recorder) = catalog_session().await;
     let guard = session.lock_cloud_catalogs().await;
@@ -231,10 +230,6 @@ async fn ensure_cloud_catalogs_yields_to_cancelled_pending_invalidation() {
 /// Startup may still be waiting at the old deadline. Its lookup budget starts
 /// when it gets the lock, and its caller retains ownership throughout.
 #[tokio::test]
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "simulate startup holding the catalog lock across the caller timeout"
-)]
 async fn idle_prewarm_lookup_budget_starts_at_lock_acquisition() {
     use std::time::Duration;
     struct StalledLookup(tokio::sync::Notify);
@@ -298,10 +293,6 @@ async fn idle_prewarm_lookup_budget_starts_at_lock_acquisition() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::await_holding_invalid_type,
-    reason = "keep the catalog lock held to test refresh cancellation while waiting"
-)]
 async fn cloud_refresh_stops_waiting_for_catalog_lock_on_shutdown() {
     let (session, _) = make_session_and_context().await;
     let session = Arc::new(session);

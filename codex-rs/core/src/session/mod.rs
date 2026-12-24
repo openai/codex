@@ -5131,10 +5131,6 @@ impl Session {
             self.emit_instruction_warnings(warnings).await;
             loaded_agents_md.map(|docs| (docs, Instant::now()))
         });
-        #[expect(
-            clippy::await_holding_invalid_type,
-            reason = "cloud snapshots require the catalog publication lock"
-        )]
         let prepare_tools = Box::pin(async {
             let selected_capability_roots = self
                 .resolve_selected_capability_roots_for_step(&environments)
