@@ -1924,12 +1924,21 @@ fn open_log_file(path: &Path) -> std::io::Result<File> {
             path.display()
         )));
     };
-    fs::create_dir_all(parent)?;
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .open(&path)?;
+    // Restrict newly created directories and files without changing existing modes.
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    let mut options = fs::OpenOptions::new();
+    options.read(true).append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        builder.mode(0o700);
+        options.mode(0o600);
+    }
+    builder.create(parent)?;
+    let mut file = options.open(&path)?;
     if refresh_modified_time {
         refresh_rollout_modified_time(&file)?;
     }

@@ -59,10 +59,15 @@ pub async fn append_session_index_entry(
 ) -> std::io::Result<()> {
     let path = session_index_path(codex_home);
     with_session_index_lock(codex_home, move || {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path)?;
         let mut line = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
         line.push('\n');
         file.write_all(line.as_bytes())?;

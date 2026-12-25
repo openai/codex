@@ -158,6 +158,67 @@ fn append_repair_terminates_nonempty_rollout_tail() -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn session_files_are_private_on_creation_and_preserve_existing_modes() -> std::io::Result<()>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    // Use a subprocess so a fixed umask cannot affect other tests.
+    const CHILD: &str = "CODEX_TEST_SESSION_FILE_PERMISSIONS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", "umask 022; exec \"$@\"", "sh"])
+            .arg(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "recorder::tests::session_files_are_private_on_creation_and_preserve_existing_modes",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+            "{output:?}"
+        );
+        return Ok(());
+    }
+
+    let mode = |path: &Path| -> std::io::Result<u32> {
+        Ok(fs::metadata(path)?.permissions().mode() & 0o777)
+    };
+    let home = TempDir::new()?;
+    let sessions = home.path().join(SESSIONS_SUBDIR);
+    let day = sessions.join("2026/01/03");
+    let rollout = day.join("rollout.jsonl");
+    drop(open_log_file(&rollout)?);
+    assert_eq!(mode(&rollout)?, 0o600);
+    for dir in day.ancestors().take_while(|dir| *dir != home.path()) {
+        assert_eq!(mode(dir)?, 0o700, "{}", dir.display());
+    }
+
+    fs::set_permissions(&sessions, fs::Permissions::from_mode(0o750))?;
+    fs::set_permissions(&rollout, fs::Permissions::from_mode(0o640))?;
+    drop(open_log_file(&rollout)?);
+    drop(open_rollout_for_append(&rollout, /*writer_lock*/ None).await?);
+    assert_eq!((mode(&sessions)?, mode(&rollout)?), (0o750, 0o640));
+
+    let index = home.path().join("session_index.jsonl");
+    crate::append_thread_name(home.path(), ThreadId::new(), "kept").await?;
+    assert_eq!(mode(&index)?, 0o600);
+
+    for existing_mode in [0o600, 0o640] {
+        fs::set_permissions(&index, fs::Permissions::from_mode(existing_mode))?;
+        let removed_id = ThreadId::new();
+        crate::append_thread_name(home.path(), removed_id, "removed").await?;
+        assert_eq!(mode(&index)?, existing_mode);
+        crate::remove_thread_name_entries(home.path(), removed_id).await?;
+        assert_eq!(mode(&index)?, existing_mode);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn opening_existing_rollout_preserves_modified_time() -> std::io::Result<()> {
     let home = TempDir::new().expect("temp dir");
