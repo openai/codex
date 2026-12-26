@@ -126,6 +126,7 @@ it("reports typed command and file changes with stable IDs and environment paths
         id: "item_0",
         command: "list",
         aggregated_output: "",
+        exit_code: null,
         status: "in_progress",
       },
     },
@@ -154,6 +155,22 @@ it("reports typed command and file changes with stable IDs and environment paths
   ]);
 });
 
+it.each([
+  { type: "commandExecution", command: "ls" },
+  { type: "webSearch", query: "example" },
+  { type: "dynamicToolCall", tool: "lookup" },
+])("keeps the $type ID when a consumer edits the start event", (raw) => {
+  const adapter = new AppServerEvents();
+  const item = { ...raw, id: "call" };
+  const [start] = adapter.handle(notification("item/started", { item }));
+  if (start?.type !== "item.started") throw new Error("Missing start event");
+  const id = start.item.id;
+  start.item.id = "edited";
+  expect(adapter.handle(notification("item/completed", { item }))).toMatchObject([
+    { type: "item.completed", item: { id } },
+  ]);
+});
+
 it("keeps the original exec statuses and IDs for pending patches and declined commands", () => {
   const patch = { type: "fileChange", id: "patch", changes: [] };
   const command = { type: "commandExecution", id: "cmd", command: "list" };
@@ -167,7 +184,7 @@ it("keeps the original exec statuses and IDs for pending patches and declined co
     { type: "item.started", item: { type: "file_change", id: "item_0", status: "in_progress" } },
     {
       type: "item.completed",
-      item: { type: "command_execution", id: "item_1", status: "declined" },
+      item: { type: "command_execution", id: "item_1", status: "declined", exit_code: null },
     },
     { type: "item.completed", item: { type: "file_change", id: "item_0", status: "failed" } },
   ]);
@@ -178,7 +195,14 @@ it("preserves MCP metadata and emits distinct progress updates without changing 
   const content = [{ type: "text", text: "done" }];
   const result = { content, structuredContent: { count: 1 }, _meta: { source: "test" } };
   const progress = notification("item/mcpToolCall/progress", { itemId: "m", message: "working" });
-  const sdk = { ...item, type: "mcp_tool_call", id: "item_0", status: "in_progress" };
+  const sdk = {
+    ...item,
+    type: "mcp_tool_call",
+    id: "item_0",
+    status: "in_progress",
+    result: null,
+    error: null,
+  };
   expect(
     events(
       notification("item/started", { item: { ...item, status: "inProgress" } }),
@@ -201,6 +225,37 @@ it("preserves MCP metadata and emits distinct progress updates without changing 
   ]);
 });
 
+it("keeps the null result on a failed MCP call", () => {
+  const error = { message: "Query failed" };
+  const item = { type: "mcpToolCall", id: "m", server: "server", tool: "query", arguments: {} };
+  expect(
+    events(notification("item/completed", { item: { ...item, status: "failed", error } })),
+  ).toEqual([
+    {
+      type: "item.completed",
+      item: { ...item, type: "mcp_tool_call", id: "item_0", status: "failed", result: null, error },
+    },
+  ]);
+});
+
+it("keeps MCP progress and nested arguments independent of earlier updates", () => {
+  const adapter = new AppServerEvents();
+  const item = { type: "mcpToolCall", id: "m", status: "inProgress", arguments: { key: "a" } };
+  const progress = (message: string) =>
+    notification("item/mcpToolCall/progress", { itemId: "m", message });
+  adapter.handle(notification("item/started", { item }));
+  const [update] = adapter.handle(progress("Reading"));
+  if (update?.type !== "item.updated" || update.item.type !== "mcp_tool_call") {
+    throw new Error("Missing progress event");
+  }
+  update.item.progress = "Edited";
+  (update.item.arguments as { key: string }).key = "edited";
+  expect(adapter.handle(progress("Reading"))).toEqual([]);
+  expect(adapter.handle(progress("Done"))).toMatchObject([
+    { type: "item.updated", item: { arguments: { key: "a" }, progress: "Done" } },
+  ]);
+});
+
 it("emits only public reasoning summaries and recovers a missing final message once", () => {
   const reasoning = { type: "reasoning", id: "r", content: ["private"] };
   const message = { type: "agentMessage", id: "m", phase: "final_answer", text: "answer" };
@@ -218,6 +273,22 @@ it("emits only public reasoning summaries and recovers a missing final message o
   expect(events(...summaries, notification("item/completed", { item: message }), end)).toEqual(
     expected,
   );
+});
+
+it("does not replay an earlier answer from the turn summary after commentary", () => {
+  const answer = { type: "agentMessage", id: "a", phase: "final_answer", text: "Answer" };
+  const comment = { type: "agentMessage", id: "b", phase: "commentary", text: "Progress" };
+  expect(
+    events(
+      notification("item/completed", { item: answer }),
+      notification("item/completed", { item: comment }),
+      notification("turn/completed", { turn: { status: "completed", items: [answer] } }),
+    ),
+  ).toEqual([
+    { type: "item.completed", item: { ...answer, type: "agent_message", id: "item_0" } },
+    { type: "item.completed", item: { ...comment, type: "agent_message", id: "item_1" } },
+    { type: "turn.completed", usage: expect.any(Object) },
+  ]);
 });
 
 it("finishes plans on failure and keeps nonfatal warnings distinct from turn errors", () => {
@@ -248,6 +319,20 @@ it("finishes plans on failure and keeps nonfatal warnings distinct from turn err
     { type: "error", message },
     { type: "item.completed", item },
     { type: "turn.failed", error: { message } },
+  ]);
+});
+
+it("keeps the final plan independent of edits to streamed steps", () => {
+  const adapter = new AppServerEvents();
+  const plan = [{ step: "Read", status: "inProgress" }];
+  const [start] = adapter.handle(notification("turn/plan/updated", { plan }));
+  if (start?.type !== "item.started" || start.item.type !== "todo_list") {
+    throw new Error("Missing plan");
+  }
+  start.item.items.length = 0;
+  expect(adapter.handle(completed)).toMatchObject([
+    { type: "item.completed", item: { items: [{ text: "Read", completed: false }] } },
+    { type: "turn.completed" },
   ]);
 });
 

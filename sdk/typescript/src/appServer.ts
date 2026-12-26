@@ -258,7 +258,10 @@ export async function* runAppServerTurn(
     });
     if (!line || finished) return;
     goals = new AppServerGoals(
-      finish,
+      (error) => {
+        if (error) enqueue(adapter.warning(error.message));
+        finish(error);
+      },
       !turn.outputSchema && result.collaborationMode?.mode !== "plan",
     );
     started = true;

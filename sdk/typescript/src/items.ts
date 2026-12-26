@@ -11,8 +11,8 @@ export type CommandExecutionItem = {
   command: string;
   /** Aggregated stdout and stderr captured while the command was running. */
   aggregated_output: string;
-  /** Set when the command exits; omitted while still running. */
-  exit_code?: number;
+  /** Exit code of the command, or null if no exit code is available. */
+  exit_code?: number | null;
   /** Current status of the command execution. */
   status: CommandExecutionStatus;
 };
@@ -102,16 +102,16 @@ export type McpToolCallItem = {
   arguments: unknown;
   /** Latest task status message on `item.updated` events. */
   progress?: string;
-  /** Result payload returned by the MCP server for successful calls. */
+  /** Result payload for a successful call, otherwise null. */
   result?: {
     content: McpContentBlock[];
     _meta?: unknown;
     structured_content: unknown;
-  };
-  /** Error message reported for failed calls. */
+  } | null;
+  /** Error message for a failed call, otherwise null. */
   error?: {
     message: string;
-  };
+  } | null;
   /** Current status of the tool invocation. */
   status: McpToolCallStatus;
 };

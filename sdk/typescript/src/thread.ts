@@ -2,13 +2,14 @@ import { runAppServerTurn } from "./appServer";
 import { ThreadEvent, Usage } from "./events";
 import type { CodexCli } from "./cli";
 import { TurnTools } from "./functionTools";
-import { ThreadItem } from "./items";
+import { AgentMessageItem, ThreadItem } from "./items";
 import { ThreadOptions } from "./threadOptions";
 import { TurnOptions } from "./turnOptions";
 
 /** Completed turn. */
 export type Turn = {
   items: ThreadItem[];
+  /** The last final answer, falling back to the last message without a phase or an empty string. */
   finalResponse: string;
   usage: Usage | null;
 };
@@ -91,14 +92,25 @@ export class Thread {
   async run(input: Input, turnOptions: TurnOptions = {}): Promise<Turn> {
     const generator = this.runStreamedInternal(input, turnOptions);
     const items: ThreadItem[] = [];
-    let finalResponse: string = "";
+    let finalAnswer: string | undefined;
+    let fallback: string | undefined;
+    let blank: AgentMessageItem | undefined;
     let usage: Usage | null = null;
     for await (const event of generator) {
       if (event.type === "turn.started") {
-        finalResponse = "";
+        finalAnswer = undefined;
+        fallback = undefined;
+        blank = undefined;
       } else if (event.type === "item.completed") {
         if (event.item.type === "agent_message") {
-          finalResponse = event.item.text;
+          const { phase, text } = event.item;
+          if (phase === "final_answer" || phase === undefined) {
+            // When all candidates are blank, use the same phase precedence.
+            if (!text.trim()) {
+              if (phase === "final_answer" || !blank?.phase) blank = event.item;
+            } else if (phase === "final_answer") finalAnswer = text;
+            else fallback = text;
+          }
         }
         items.push(event.item);
       } else if (event.type === "turn.completed") {
@@ -113,6 +125,6 @@ export class Thread {
         }
       }
     }
-    return { items, finalResponse, usage };
+    return { items, finalResponse: finalAnswer ?? fallback ?? blank?.text ?? "", usage };
   }
 }

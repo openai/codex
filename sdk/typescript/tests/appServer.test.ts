@@ -184,6 +184,32 @@ it("reads a queued goal continuation even when the completion fills the buffer",
   expect(turns).toHaveLength(2);
 });
 
+it("delivers the goal timeout warning before rejecting the next read", async () => {
+  const { thread, receive } = fakeServer();
+  const { events } = await thread.runStreamed("Hello");
+  await events.next();
+  receive({ method: "warning", params: { message: "Earlier warning" } });
+  receive({
+    method: "thread/goal/updated",
+    params: { threadId: "thread", turnId: turn.id, goal: { status: "active" } },
+  });
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+  try {
+    receive(completed);
+    jest.advanceTimersByTime(30_000);
+  } finally {
+    jest.useRealTimers();
+  }
+  expect((await events.next()).value).toMatchObject({ item: { id: "item_0" } });
+  expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+  const message = "Timed out waiting for the next goal turn to start.";
+  expect((await events.next()).value).toEqual({
+    type: "item.completed",
+    item: { id: "item_1", type: "error", severity: "warning", message },
+  });
+  await expect(events.next()).rejects.toThrow(message);
+});
+
 it("keeps useful startup errors without echoing secrets from stderr", async () => {
   const { child, thread } = fakeServer();
   const result = thread.run("Hello");
@@ -448,6 +474,62 @@ it.each(["exit", "eof", "malformed"])("rejects %s before completion", async (rea
   );
 });
 
+it.each([
+  { phases: ["final_answer", null], expected: "message 0" },
+  { phases: ["final_answer", "final_answer"], expected: "message 1" },
+  { phases: [null, null, "commentary"], expected: "message 1" },
+  { phases: ["commentary", "partial_answer"], expected: "" },
+  { phases: [null], texts: [" "], expected: " " },
+  { phases: ["final_answer"], texts: [" "], expected: " " },
+  { phases: [null, null], texts: ["\n", " "], expected: " " },
+  { phases: [null, "final_answer"], texts: ["\t", " "], expected: " " },
+  { phases: ["final_answer", "final_answer"], texts: ["\n", " "], expected: " " },
+  { phases: ["final_answer", null], texts: [" ", "\t"], expected: " " },
+  { phases: ["final_answer", null], texts: [" ", "answer"], expected: "answer" },
+  { phases: [null, "final_answer"], texts: ["answer", " "], expected: "answer" },
+])("selects the final response for %j", async ({ phases, texts, expected }) => {
+  const { thread, receive } = fakeServer();
+  const result = thread.run("Hello");
+  await new Promise(setImmediate);
+  const items = phases.map((phase, i) => ({
+    type: "agentMessage",
+    id: String(i),
+    text: texts?.[i] ?? `message ${i}`,
+    phase,
+  }));
+  for (const item of items) {
+    receive({ method: "item/completed", params: { threadId: "thread", turnId: turn.id, item } });
+  }
+  receive(completed);
+  await expect(result).resolves.toMatchObject({
+    finalResponse: expected,
+    items: items.map(({ text }) => ({ type: "agent_message", text })),
+  });
+});
+
+it.each([
+  { phase: null, blank: "" },
+  { phase: null, blank: " \t\n" },
+  { phase: "final_answer", blank: "" },
+  { phase: "final_answer", blank: " \t\n" },
+])("keeps the answer before a blank message %j", async ({ phase, blank }) => {
+  const { thread, receive } = fakeServer();
+  const result = thread.run("Hello");
+  await new Promise(setImmediate);
+  const answer = { type: "agentMessage", id: "a", text: "  Answer\n", phase };
+  for (const item of [answer, { ...answer, id: "b", text: blank }]) {
+    receive({ method: "item/completed", params: { threadId: "thread", turnId: turn.id, item } });
+  }
+  receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { ...turn, items: [answer] } },
+  });
+  await expect(result).resolves.toMatchObject({
+    finalResponse: answer.text,
+    items: [{ text: answer.text }, { text: blank }],
+  });
+});
+
 it("collects automatic goal continuations under the original prompt", async () => {
   const { thread, receive } = fakeServer();
   const result = thread.run("Hello");
@@ -456,7 +538,9 @@ it("collects automatic goal continuations under the original prompt", async () =
     ["t1", "active"],
     ["t2", "complete"],
   ]) {
-    const turn = { id, rootTurnId: "t1", items: [{ id, type: "agentMessage", text: id }] };
+    const phase = id === "t1" ? "final_answer" : null;
+    const item = { id: "answer", type: "agentMessage", text: id, phase };
+    const turn = { id, rootTurnId: "t1", items: [item] };
     receive({
       method: "turn/started",
       params: { threadId: "thread", turn: { ...turn, status: "inProgress" } },

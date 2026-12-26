@@ -232,6 +232,10 @@ You can keep using `run()` and `runStreamed()`. Check these settings when you sw
   rejects the turn before sending your prompt. If no title matches, it starts a new thread.
 - **Stream errors.** After `turn.failed`, the next read throws with the turn's error message.
   Use the event type to identify a failed turn instead of matching the old CLI exit message.
+- **Nullable fields.** A running command has `exit_code: null`. MCP calls use `null` for unavailable
+  `result` and `error` values. Earlier versions could also emit null. The types now reflect
+  that behavior, so strict TypeScript can reject code that checks only `!== undefined`.
+  Use `!= null` before reading any of these three values. This works with both versions.
 - **API keys.** The SDK keeps `apiKey` and `CODEX_API_KEY` in memory and leaves your saved login
   unchanged. If your organization blocks in-memory credential storage, the turn fails. Omit
   both keys to use your saved login.

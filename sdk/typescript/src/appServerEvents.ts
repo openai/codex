@@ -30,6 +30,11 @@ function toolName(namespace: string | null | undefined, name: string): string {
   return namespace && namespace !== "functions" ? namespace + name : name;
 }
 
+function inProgressEvent(type: "item.started" | "item.updated", item: ThreadItem): ThreadEvent {
+  // Consumers can edit streamed items. Keep the data used by later events private.
+  return { type, item: structuredClone(item) };
+}
+
 type PendingCall = {
   output: "function_call_output" | "custom_tool_call_output" | "tool_search_output";
   callId: string;
@@ -47,7 +52,7 @@ export class AppServerEvents {
   private pending: PendingCall[] = [];
   private spawned = new Set<string>();
   private plan?: TodoListItem;
-  private lastMessageId?: string;
+  private completedMessageIds = new Set<string>();
   private lastError?: string;
   private inTurn = false;
   private total = emptyUsage;
@@ -57,7 +62,7 @@ export class AppServerEvents {
     switch (method) {
       case "turn/started":
         this.inTurn = true;
-        this.lastMessageId = undefined;
+        this.completedMessageIds.clear();
         this.lastError = undefined;
         return [{ type: "turn.started" }];
       case "thread/tokenUsage/updated":
@@ -75,7 +80,7 @@ export class AppServerEvents {
             completed: status === "completed",
           })),
         };
-        return [{ type, item: this.plan }];
+        return [inProgressEvent(type, this.plan)];
       }
       case "item/mcpToolCall/progress": {
         const call = this.running.get(params.itemId);
@@ -88,7 +93,7 @@ export class AppServerEvents {
         }
         const item = { ...call, progress: params.message };
         this.running.set(params.itemId, item);
-        return [{ type: "item.updated", item }];
+        return [inProgressEvent("item.updated", item)];
       }
       case "rawResponseItem/completed":
         return this.rawTool(params.item);
@@ -104,12 +109,7 @@ export class AppServerEvents {
       case "deprecationNotice": {
         const message =
           "message" in params ? params.message : withDetails(params.summary, params.details);
-        return [
-          {
-            type: "item.completed",
-            item: { id: this.id(), type: "error", message, severity: "warning" },
-          },
-        ];
+        return [this.warning(message)];
       }
       case "model/rerouted": {
         const reason = params.reason.charAt(0).toUpperCase() + params.reason.slice(1);
@@ -124,6 +124,13 @@ export class AppServerEvents {
       default:
         return [];
     }
+  }
+
+  warning(message: string): ThreadEvent {
+    return {
+      type: "item.completed",
+      item: { id: this.id(), type: "error", message, severity: "warning" },
+    };
   }
 
   private id(): string {
@@ -166,7 +173,8 @@ export class AppServerEvents {
       }
     }
     if (turn.status === "completed") {
-      if (finalMessage && finalMessage.id !== this.lastMessageId) {
+      // The summary can select an earlier answer when commentary followed it.
+      if (finalMessage && !this.completedMessageIds.has(finalMessage.id)) {
         events.push(...this.itemEvents(threadId, finalMessage, "item.completed"));
       }
       events.push({ type: "turn.completed", usage: this.usage });
@@ -252,7 +260,7 @@ export class AppServerEvents {
         const text = raw.summary.join("\n");
         return text.trim() ? [{ type, item: { id: this.id(), type: "reasoning", text } }] : [];
       }
-      this.lastMessageId = raw.id;
+      this.completedMessageIds.add(raw.id);
       return [
         {
           type,
@@ -281,15 +289,18 @@ export class AppServerEvents {
       };
       // The child exists already. Cancellation can suppress the second notification.
       return [
-        { type: "item.started", item },
+        inProgressEvent("item.started", item),
         { type: "item.completed", item: { ...item, status: "completed" } },
       ];
     }
     // Keep exec's wire values without widening the published unions for exhaustive callers.
     const item = mapItem(raw, () => this.typedId(raw.id)) as ThreadItem | undefined;
     if (!item) return [];
-    if (type === "item.started") this.running.set(raw.id, item);
-    else this.running.delete(raw.id);
+    if (type === "item.started") {
+      this.running.set(raw.id, item);
+      return [inProgressEvent(type, item)];
+    }
+    this.running.delete(raw.id);
     return [{ type, item }];
   }
 
@@ -332,7 +343,7 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
         type: "command_execution",
         command: raw.command,
         aggregated_output: raw.aggregatedOutput ?? "",
-        ...(raw.exitCode != null && { exit_code: raw.exitCode }),
+        exit_code: raw.exitCode ?? null,
         status: raw.status === "inProgress" ? "in_progress" : raw.status,
       };
     case "fileChange":
@@ -360,15 +371,15 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
         server,
         tool,
         arguments: raw.arguments,
+        result: result
+          ? {
+              content: result.content as NonNullable<McpToolCallItem["result"]>["content"],
+              structured_content: result.structuredContent,
+              ...(result._meta != null && { _meta: result._meta }),
+            }
+          : null,
+        error: error ? { message: error.message } : null,
         status: raw.status === "inProgress" ? "in_progress" : raw.status,
-        ...(result && {
-          result: {
-            content: result.content as NonNullable<McpToolCallItem["result"]>["content"],
-            structured_content: result.structuredContent,
-            ...(result._meta != null && { _meta: result._meta }),
-          },
-        }),
-        ...(error && { error: { message: error.message } }),
       };
     }
     case "collabAgentToolCall": {
