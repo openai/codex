@@ -8,6 +8,7 @@ use codex_api::SearchRequest;
 use codex_api::SearchSettings;
 use codex_core::X_CODEX_TURN_METADATA_HEADER;
 use codex_core::web_search_action_detail;
+use codex_extension_api::ExtensionMetrics;
 use codex_extension_api::ExtensionTurnItem;
 use codex_extension_api::FunctionCallError;
 use codex_extension_api::ResponsesApiTool;
@@ -51,6 +52,7 @@ const RESULTS_PAYLOAD_BYTES_METRIC: &str = "codex.web_search.results.payload_byt
 const MAX_SEARCH_ERROR_BYTES: usize = 1024;
 
 pub(crate) struct WebSearchTool {
+    pub(crate) metrics: Option<Arc<dyn ExtensionMetrics>>,
     pub(crate) session_id: String,
     pub(crate) http_client_factory: HttpClientFactory,
     pub(crate) provider: SharedModelProvider,
@@ -173,11 +175,11 @@ impl WebSearchTool {
             Err(err) => (Err(search_error_message(err)), None),
         };
         if let Some(results) = results.as_ref()
-            && let Some(metrics) = codex_otel::global()
+            && let Some(metrics) = &self.metrics
             && let Ok(payload) = serde_json::to_vec(results)
         {
             let payload_bytes = i64::try_from(payload.len()).unwrap_or(i64::MAX);
-            let _ = metrics.histogram(RESULTS_PAYLOAD_BYTES_METRIC, payload_bytes, &[]);
+            metrics.histogram(RESULTS_PAYLOAD_BYTES_METRIC, payload_bytes, &[]);
         }
         let legacy_action = match &command_action {
             WebSearchAction::Search { query, queries } => CoreWebSearchAction::Search {

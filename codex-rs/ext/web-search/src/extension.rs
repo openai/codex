@@ -15,6 +15,7 @@ use codex_core::config::Config;
 use codex_extension_api::ConfigContributor;
 use codex_extension_api::ExtensionData;
 use codex_extension_api::ExtensionFuture;
+use codex_extension_api::ExtensionMetrics;
 use codex_extension_api::ExtensionRegistryBuilder;
 use codex_extension_api::McpToolContext;
 use codex_extension_api::McpToolSource;
@@ -163,6 +164,9 @@ impl ToolContributor for WebSearchExtension {
                 .any(|tool| tool == LITERATURE_SEARCH_QUERY)
         });
         vec![Arc::new(WebSearchTool {
+            metrics: step_store
+                .get::<Arc<dyn ExtensionMetrics>>()
+                .map(|metrics| Arc::clone(metrics.as_ref())),
             session_id: session_store.level_id().to_string(),
             http_client_factory: config.http_client_factory.clone(),
             provider: auth.model_provider(config.provider.clone()),
