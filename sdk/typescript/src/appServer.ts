@@ -4,11 +4,22 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { isDeepStrictEqual, types } from "node:util";
 
+import type { InitializeResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/InitializeResponse";
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
 import type { SandboxPolicy } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/SandboxPolicy";
-import { appServerApiKey, authenticateAppServer } from "./appServerAuth";
+import type { ThreadReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadReadResponse";
+import {
+  appServerApiKey,
+  authenticateAppServer,
+  checkCredentialStore,
+  configuredProvider,
+  isApiKeyVariable,
+  providerKeyConfig,
+  requireEphemeralStore,
+  needsEnvironmentLogin,
+} from "./appServerAuth";
 import { AppServerEvents } from "./appServerEvents";
 import { AppServerGoals } from "./appServerGoals";
 import { appServerOptions, resumeOverrides } from "./appServerOptions";
@@ -147,15 +158,51 @@ export async function* runAppServerTurn(
 ): AsyncGenerator<ThreadEvent> {
   const { signal } = turn;
   if (signal?.aborted) throw abortError(signal);
-  const { cwd, config, startParams, resumeParams, turnParams } = await appServerOptions(
-    input,
-    thread,
-    turn,
-    cli.options.env,
-  );
-  const apiKey = appServerApiKey(cli.options);
+  const options = await appServerOptions(input, thread, turn, cli.options.env);
+  const { cwd, config } = options;
+  const launch = cli.prepareAppServer(cwd, config);
+  const explicitKey = cli.options.apiKey;
+  const apiKey = appServerApiKey({ apiKey: explicitKey, env: launch.env });
   if (signal?.aborted) throw abortError(signal);
-  const child = cli.startAppServer(cwd, config, apiKey);
+  const context = { cli, requestedThread, thread, turn, tools, options };
+  const initialKey = explicitKey ? apiKey : undefined;
+  const restart = yield* runConnection(context, cli.startAppServer(launch, initialKey), {
+    apiKey: initialKey,
+    checkEnvironment: !!apiKey,
+  });
+  if (!restart || !apiKey) return;
+  if (signal?.aborted) throw abortError(signal);
+  // Only inherited keys and providers that consume CODEX_API_KEY need it
+  // in the environment. Keep the thread selected before the restart.
+  yield* runConnection(context, cli.startAppServer(launch, apiKey, "environment"), {
+    apiKey,
+    restart,
+  });
+}
+
+type TurnContext = {
+  cli: CodexCli;
+  requestedThread: string | null;
+  thread: ThreadOptions;
+  turn: TurnOptions;
+  tools: TurnTools;
+  options: Awaited<ReturnType<typeof appServerOptions>>;
+};
+
+type Restart = { resumeId: string | null; directory: string; deferLogin: boolean };
+
+async function* runConnection(
+  { cli, requestedThread, thread, turn, tools, options }: TurnContext,
+  child: ReturnType<CodexCli["startAppServer"]>,
+  {
+    apiKey,
+    checkEnvironment,
+    restart,
+  }: { apiKey?: string; checkEnvironment?: boolean; restart?: Restart },
+): AsyncGenerator<ThreadEvent, Restart | undefined> {
+  const { signal } = turn;
+  const { cwd, startParams, resumeParams, turnParams } = options;
+  let retry: Restart | undefined;
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   let initialized = false;
@@ -257,14 +304,16 @@ export async function* runAppServerTurn(
   }
 
   async function start() {
-    await request("initialize", {
+    const { codexHome } = (await request("initialize", {
       clientInfo: { name: "codex_sdk_ts", version: "0.0.0" },
       capabilities: { experimentalApi: true },
-    });
+    })) as InitializeResponse;
     initialized = true;
     stderr = "";
     send({ method: "initialized" });
-    const resumeId = await resolveThreadId(requestedThread, cwd, request);
+    const resumeId = restart
+      ? restart.resumeId
+      : await resolveThreadId(requestedThread, cwd, request);
     threadId = resumeId;
     // A child process starts in the physical cwd. Resolve caller-supplied roots
     // against the logical path even on the first turn through a symlink.
@@ -273,20 +322,35 @@ export async function* runAppServerTurn(
     const includeLayers = resumeId !== null || linkedDirectory;
     const readConfig = (directory?: string | null) =>
       request("config/read", {
-        includeLayers,
+        includeLayers: includeLayers || !!apiKey,
         excludeOrigins: true,
         cwd: directory,
       }) as Promise<ConfigReadResponse>;
     let overrides: typeof resumeParams = {};
+    // Check the restored project's credential store before login. A second
+    // resume just to discover that path would also start MCP servers twice.
+    const deferredKey = restart?.deferLogin ? apiKey : undefined;
     if (
       apiKey ||
+      checkEnvironment ||
       linkedDirectory ||
       (includeLayers &&
         (cli.options.config ||
           cli.options.configOverrides?.length ||
           thread.networkAccessEnabled !== undefined))
     ) {
-      const settings = await readConfig(includeLayers ? resumeParams.cwd : undefined);
+      let directory = restart?.directory ?? resumeParams.cwd ?? cwd;
+      let savedProvider: string | undefined;
+      if (resumeId && !restart && (checkEnvironment || !thread.workingDirectory)) {
+        const saved = (await request("thread/read", {
+          threadId: resumeId,
+          includeTurns: false,
+        })) as ThreadReadResponse;
+        savedProvider = saved.thread.modelProvider;
+        if (!thread.workingDirectory) directory = saved.thread.cwd;
+      }
+
+      const settings = await readConfig(directory);
       if (!resumeId && linkedDirectory) {
         // Starting with an explicit cwd could implicitly trust a project. Refuse to
         // run under another project's policy when spawning in the physical cwd.
@@ -297,7 +361,6 @@ export async function* runAppServerTurn(
           );
         }
       }
-      if (apiKey) await authenticateAppServer(apiKey, request, settings);
       if (includeLayers) {
         const resolved = resumeOverrides(settings, thread.sandboxMode);
         if (resumeId) {
@@ -308,19 +371,59 @@ export async function* runAppServerTurn(
           startParams.config = { "sandbox_workspace_write.writable_roots": resolved.writableRoots };
         }
       }
+      if (checkEnvironment) {
+        // App Server rejects provider changes on resume. Avoid sending the key
+        // to a login or launching a provider process for a rejected request.
+        if (savedProvider && overrides.modelProvider && savedProvider !== overrides.modelProvider) {
+          throw new Error(
+            "Cannot change this thread's model provider on resume. Remove the model_provider override or start a new thread.",
+          );
+        }
+        const provider = configuredProvider(settings, savedProvider);
+        // App Server uses a provider's own bearer credentials before account
+        // auth. Keep the workspace login and its policies in that case.
+        const needsKey = apiKey
+          ? isApiKeyVariable(provider?.env_key)
+          : provider?.requires_openai_auth !== false &&
+            typeof provider?.env_key !== "string" &&
+            typeof provider?.experimental_bearer_token !== "string" &&
+            (await needsEnvironmentLogin(request, codexHome, cwd, directory));
+        if (needsKey) {
+          if (apiKey) requireEphemeralStore(settings);
+          // The replacement server masks the caller's store with its own
+          // ephemeral flag. Decide now, using this launch's original key source.
+          const deferLogin =
+            !apiKey &&
+            resumeId !== null &&
+            !logicalCwd &&
+            checkCredentialStore(settings, "sessionFlags") === undefined;
+          retry = { resumeId, directory, deferLogin };
+          finish();
+          return;
+        }
+        const providers = apiKey && providerKeyConfig(settings, savedProvider, apiKey);
+        if (providers) {
+          const params = resumeId ? overrides : startParams;
+          (params.config ??= {}).model_providers = providers;
+        }
+      }
+      if (apiKey && !deferredKey) await authenticateAppServer(apiKey, request, settings);
     }
     if (resumeId !== null) {
       const params = { ...overrides, ...resumeParams, excludeTurns: true, threadId: resumeId };
-      if (!resumeParams.cwd && writableRoots?.length) {
+      if (!resumeParams.cwd && (writableRoots?.length || deferredKey)) {
         // thread/read canonicalizes symlinks. Only thread/resume returns the logical cwd.
         // Let the server resolve the launch flags there before replacing saved roots.
         delete params.config?.["sandbox_workspace_write.writable_roots"];
         const result = (await request("thread/resume", params)) as ThreadResponse;
-        if (!result.activePermissionProfile) {
-          writableRoots = resumeOverrides(
-            await readConfig(result.cwd),
-            thread.sandboxMode,
-          ).writableRoots;
+        if (!result.cwd) throw new Error("App Server did not return the saved working directory.");
+        const restored = await readConfig(result.cwd);
+        if (deferredKey) {
+          checkCredentialStore(restored, "project");
+          await authenticateAppServer(deferredKey, request, restored);
+        }
+        if (!result.activePermissionProfile && writableRoots?.length) {
+          writableRoots = resumeOverrides(restored, thread.sandboxMode).writableRoots;
         }
         startTurn(result);
       } else {
@@ -544,6 +647,7 @@ export async function* runAppServerTurn(
     await closed;
     clearTimeout(forceClose);
   }
+  return retry;
 }
 
 // A handler can still be pending after the server has finished and removed its abort listener.

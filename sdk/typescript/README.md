@@ -218,9 +218,39 @@ const codex = new Codex({
 });
 ```
 
-By default, Codex uses your existing login. If you supply `apiKey`, it takes precedence over
-`CODEX_API_KEY` in the CLI environment. If you set `baseUrl`, the SDK passes it as a
-`--config openai_base_url=...` override.
+By default, Codex uses your saved login. For the OpenAI provider, an inherited `CODEX_API_KEY`
+can replace a saved API key. If the SDK finds a workspace login or cannot identify a saved
+login in `auth.json`, it stops before sending your prompt.
+
+The CLI can report an unavailable keyring login as signed out. If your user or trusted
+project settings specify `cli_auth_credentials_store = "keyring"` or `"auto"`, the SDK
+rejects an inherited key when the CLI reports no account. This also applies when you
+are signed out. Unset `CODEX_API_KEY` to use your saved login and its workspace policies.
+
+If you resume without a `workingDirectory`, App Server can start configured MCP servers
+before it reports the saved path. The SDK checks that project's credential store before
+it signs in with an inherited key or sends your prompt. To check the project before
+resuming, pass its path as `workingDirectory`.
+
+To use a key instead, pass `apiKey` to `new Codex()`. This starts a separate API key session
+without the saved workspace's policies. For OpenAI, the SDK removes `CODEX_API_KEY`
+before it starts the CLI and sends the key to App Server over standard input.
+
+If a custom provider supplies its own key through `env_key` or `experimental_bearer_token`,
+the SDK keeps the saved login when you omit `apiKey`. This also applies when the provider
+sets `requires_openai_auth = true`.
+
+If a custom provider sets `env_key = "CODEX_API_KEY"`, the SDK passes `apiKey` through
+that variable. If you omit `apiKey`, the provider uses the inherited value. A resumed thread
+keeps its custom provider even if you switch the default to OpenAI. If you switch from
+OpenAI to a custom provider, pass `apiKey` when resuming an OpenAI thread to avoid
+using the saved login.
+
+Shell commands can read keys in the CLI environment. The CLI can also save them in shell
+snapshots under `CODEX_HOME`. If jobs must keep credentials private from each other,
+give each job its own `CODEX_HOME` and restrict access to that directory.
+
+If you set `baseUrl`, the SDK passes it as a `--config openai_base_url=...` override.
 
 ### Passing `--config` overrides
 
@@ -263,9 +293,10 @@ You can keep using `run()` and `runStreamed()`. Check these settings when you sw
   `result` and `error` values. Earlier versions could also emit null. The types now reflect
   that behavior, so strict TypeScript can reject code that checks only `!== undefined`.
   Use `!= null` before reading any of these three values. This works with both versions.
-- **API keys.** The SDK keeps `apiKey` and `CODEX_API_KEY` in memory and leaves your saved login
-  unchanged. If your organization blocks in-memory credential storage, the turn fails. Omit
-  both keys to use your saved login.
+- **API keys.** The SDK leaves your saved login unchanged. Wrappers for the OpenAI provider
+  no longer receive `apiKey` in the environment. If your organization blocks in-memory
+  credential storage, the API key login fails. Omit both `apiKey` and `CODEX_API_KEY` to use
+  your saved login.
 - **Network restrictions.** If you set `networkAccessEnabled: false` and the effective sandbox
   still allows network access, the SDK rejects the turn before sending your prompt. Set
   `sandboxMode` explicitly when starting or resuming the thread.

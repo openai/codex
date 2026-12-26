@@ -80,7 +80,7 @@ itWithSymlinks.each(["absolute", "relative", "PATH"])(
 );
 
 async function runCli(cli: CodexCli, project: string) {
-  const child = cli.startAppServer(project, {});
+  const child = cli.startAppServer(cli.prepareAppServer(project, {}));
   let output = "";
   child.stdout.setEncoding("utf8").on("data", (data) => (output += data));
   const [status] = await once(child, "close");

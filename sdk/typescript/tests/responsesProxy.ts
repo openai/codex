@@ -32,6 +32,7 @@ export type SseResponseBody = {
 export type ResponsesProxyOptions = {
   responseBodies: Generator<SseResponseBody> | SseResponseBody[];
   statusCode?: number;
+  workspaceBundle?: (headers: http.IncomingHttpHeaders) => object;
 };
 
 export type ResponsesProxy = {
@@ -92,6 +93,15 @@ export async function startResponsesTestProxy(
 
   const server = http.createServer((req, res) => {
     async function handle(): Promise<void> {
+      if (
+        req.method === "GET" &&
+        req.url === "/backend-api/wham/config/bundle" &&
+        options.workspaceBundle
+      ) {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify(options.workspaceBundle(req.headers)));
+        return;
+      }
       if (req.method === "POST" && req.url === "/responses") {
         const body = await readRequestBody(req);
         const json = JSON.parse(body);
@@ -121,6 +131,10 @@ export async function startResponsesTestProxy(
 
   // Tell the built-in provider to fall back to HTTP for this SSE-only server.
   server.on("upgrade", (_req, socket) => {
+    // A blocked resume can cancel the WebSocket preconnect during the 426 reply.
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ECONNRESET") throw error;
+    });
     socket.end("HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n");
   });
 

@@ -14,6 +14,7 @@ export function appServerSpy() {
   const previousImplementation = spawnMock.getMockImplementation() ?? actualChildProcess.spawn;
   const children: child_process.ChildProcess[] = [];
   const args: string[][] = [];
+  const hasApiKey: boolean[] = [];
   const cwd: (string | URL | undefined)[] = [];
   const inputs: { read: () => string; restore: () => void }[] = [];
 
@@ -22,6 +23,7 @@ export function appServerSpy() {
     args.push(Array.isArray(commandArgs) ? [...commandArgs] : []);
     const options = spawnArgs[2] as child_process.SpawnOptions | undefined;
     cwd.push(options?.cwd);
+    hasApiKey.push(Boolean(options?.env?.CODEX_API_KEY));
     const child = previousImplementation(...spawnArgs);
     children.push(child);
     if (child.stdin) {
@@ -36,9 +38,17 @@ export function appServerSpy() {
 
   return {
     args,
+    hasApiKey,
     cwd,
     children,
-    params(method: "thread/start" | "thread/resume" | "turn/start") {
+    params(
+      method:
+        | "thread/start"
+        | "thread/resume"
+        | "thread/list"
+        | "turn/start"
+        | "account/login/start",
+    ) {
       const requests = inputs.flatMap((input) => input.read().trim().split("\n"));
       return requests
         .map((line) => JSON.parse(line) as { method?: string; params: Record<string, unknown> })

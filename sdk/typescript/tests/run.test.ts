@@ -227,8 +227,10 @@ describe("Codex", () => {
     const spy = appServerSpy();
     try {
       const missing = client.resumeThread("01000000-0000-7000-8000-000000000000");
-      await expect(missing.run("continue")).rejects.toThrow("thread/resume");
+      // The credential check reads the saved provider before thread/resume.
+      await expect(missing.run("continue")).rejects.toThrow("thread/read");
       expect(spy.params("thread/start")).toHaveLength(0);
+      expect(spy.params("turn/start")).toHaveLength(0);
       expect(requests).toHaveLength(0);
     } finally {
       spy.restore();

@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-import { appServerAuthArgs } from "./appServerAuth";
+import { appServerAuthArgs, isApiKeyVariable } from "./appServerAuth";
 import type { CodexConfigObject, CodexConfigValue, CodexOptions } from "./codexOptions";
 import { envKey } from "./env";
 
@@ -49,7 +49,9 @@ export class CodexCli {
     }
   }
 
-  startAppServer(cwd: string, config: CodexConfigObject, apiKey?: string) {
+  // The account check and the subsequent key login must use the same home,
+  // executable and config even if the caller changes process.env meanwhile.
+  prepareAppServer(cwd: string, config: CodexConfigObject) {
     const { config: defaults, configOverrides, baseUrl } = this.options;
     const overrides = [
       ...serializeConfigOverrides(defaults ?? {}),
@@ -62,7 +64,6 @@ export class CodexCli {
       if (value !== undefined) env[key] = value;
     }
     env[envKey(env, INTERNAL_ORIGINATOR_ENV)] ||= TYPESCRIPT_SDK_ORIGINATOR;
-    if (apiKey) env[envKey(env, "CODEX_API_KEY")] = apiKey;
     let executable = this.executablePath;
     // Starting in a project must not redirect credentials or executable lookup into it.
     if (cwd !== process.cwd()) {
@@ -86,6 +87,25 @@ export class CodexCli {
       }
     }
     if (this.pathDirs.length) prependPathDirs(env, this.pathDirs);
+    return { executable, overrides, cwd, env };
+  }
+
+  startAppServer(
+    { executable, overrides, cwd, env }: ReturnType<CodexCli["prepareAppServer"]>,
+    apiKey?: string,
+    keySource: "login" | "environment" = "login",
+  ) {
+    if (apiKey) {
+      // A login key belongs on stdin. Shell commands and their snapshots can
+      // see the server environment, including a shadowed key on Windows.
+      env = { ...env };
+      for (const name of Object.keys(env)) {
+        if (isApiKeyVariable(name)) {
+          delete env[name];
+        }
+      }
+      if (keySource === "environment") env.CODEX_API_KEY = apiKey;
+    }
     return spawn(
       executable,
       [
