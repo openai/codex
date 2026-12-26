@@ -85,11 +85,23 @@ fn wait_for_bytes(terminal: &mut PtyCodex, start: usize, bytes: &[u8]) -> Result
 
 async fn open_preview_without_dimensions() -> Result<(PtyCodex, TempDir)> {
     use core_test_support::responses;
+    use wiremock::matchers::body_string_contains;
     let server = responses::start_mock_server().await;
     let (mut terminal, fixture) = start(Some(&server.uri()), /*editor*/ None)?;
     let path = fixture.path().join("sixel-check.png");
-    let _response = responses::mount_sse_once(
+    // Automatic title generation can race the visible turn for the first response.
+    let _title = responses::mount_sse_once_match(
         &server,
+        body_string_contains(r#"\"thread_source\":\"thread_title\""#),
+        responses::sse(vec![
+            responses::ev_assistant_message("title", r#"{"title":"Image preview test"}"#),
+            responses::ev_completed("title-response"),
+        ]),
+    )
+    .await;
+    let _response = responses::mount_sse_once_match(
+        &server,
+        body_string_contains(r#"\"thread_source\":\"user\""#),
         responses::sse(vec![
             responses::ev_assistant_message(
                 "image",
