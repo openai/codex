@@ -1,5 +1,7 @@
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 
+type GoalUpdate = Extract<ServerNotification, { method: "thread/goal/updated" }>;
+
 /** Follow automatic goal turns rooted in this prompt, as in exec/src/lib.rs. */
 export class AppServerGoals {
   private root?: string;
@@ -7,11 +9,13 @@ export class AppServerGoals {
   private active = false;
   private failed = false;
   private pending = new Map<string, boolean>();
+  private earlyUpdates = new Map<string, GoalUpdate[]>();
   private timer?: NodeJS.Timeout;
 
   constructor(
     private readonly finish: (error?: Error) => void,
     private readonly followContinuations = true,
+    private readonly notify?: (update: GoalUpdate) => void,
   ) {}
 
   get waiting() {
@@ -24,16 +28,25 @@ export class AppServerGoals {
   }
 
   /** The caller filters by thread first. Goal updates can precede their turn's start. */
-  accept({ method, params }: ServerNotification, turnId: string | undefined): boolean {
+  accept(message: ServerNotification, turnId: string | undefined): boolean {
+    const { method, params } = message;
     if (method === "thread/goal/updated") {
+      if (!params.threadId) return false;
       const active = params.goal.status === "active";
       if (params.turnId === null) {
         this.pending.clear();
         this.active = active;
       } else if (params.turnId === this.completed) {
+        // A final update can close the stream below, before the caller can enqueue it.
+        if (this.waiting && params.turnId === turnId) this.notify?.(message);
         this.active = active;
       } else {
         this.pending.set(params.turnId, active);
+        if (this.notify && this.followContinuations && params.turnId !== turnId) {
+          const updates = this.earlyUpdates.get(params.turnId) ?? [];
+          updates.push(message);
+          this.earlyUpdates.set(params.turnId, updates);
+        }
       }
     } else if (method === "thread/goal/cleared") {
       this.pending.clear();
@@ -53,6 +66,9 @@ export class AppServerGoals {
         this.finish();
         return false;
       }
+      // Only the matching root confirms that these updates belong to this run.
+      for (const update of this.earlyUpdates.get(params.turn.id) ?? []) this.notify?.(update);
+      this.earlyUpdates.delete(params.turn.id);
       return true;
     }
 

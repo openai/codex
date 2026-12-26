@@ -155,33 +155,51 @@ it("drains completed commands and the final plan before a server interruption", 
   await expect(events.next()).rejects.toThrow("Turn interrupted");
 });
 
-it("reads a queued goal continuation even when the completion fills the buffer", async () => {
+it("reads a queued goal continuation even when late notifications fill the buffer", async () => {
   const { child, thread, receive } = fakeServer();
-  const { events } = await thread.runStreamed("Hello");
-  await events.next();
-  receive({ method: "turn/started", params: { threadId: "thread", turn } });
-  receive({
-    method: "thread/goal/updated",
-    params: {
-      threadId: "thread",
-      turnId: turn.id,
-      goal: { status: "active" },
+  const seen: string[] = [];
+  const { events } = await thread.runStreamed("Hello", {
+    onNotification({ method }) {
+      seen.push(method);
     },
   });
-  // Fill the stream just before turn.completed. The reader may pause longer
-  // than the time limit for observing the next turn.
-  for (let i = 0; i < 14; i++) {
+  await events.next();
+  receive({ method: "turn/started", params: { threadId: "thread", turn } });
+  const active = {
+    method: "thread/goal/updated",
+    params: { threadId: "thread", turnId: turn.id, goal: { status: "active" } },
+  };
+  receive(active);
+  // Leave room for the completion notification and SDK event.
+  for (let i = 0; i < 11; i++) {
     receive({ method: "warning", params: { message: String(i) } });
   }
-  receive(completed);
-  expect(child.stdout.isPaused()).toBe(false);
   const next = { ...turn, id: "t2", rootTurnId: turn.id };
-  receive({ method: "turn/started", params: { threadId: "thread", turn: next } });
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+  try {
+    receive(completed);
+    expect(child.stdout.isPaused()).toBe(false);
+    receive(active);
+    receive({ method: "turn/started", params: { threadId: "thread", turn: next } });
+    // The reader may pause longer than the deadline for observing the next turn.
+    jest.advanceTimersByTime(30_000);
+  } finally {
+    jest.useRealTimers();
+  }
+  expect(child.stdout.isPaused()).toBe(true);
   receive({ method: "thread/goal/cleared", params: { threadId: "thread" } });
   receive({ method: "turn/completed", params: { threadId: "thread", turn: next } });
   const turns = [];
   for await (const event of events) if (event.type === "turn.completed") turns.push(event);
   expect(turns).toHaveLength(2);
+  expect(seen).toEqual([
+    "turn/started",
+    "thread/goal/updated",
+    "turn/completed",
+    "thread/goal/updated",
+    "turn/started",
+    "turn/completed",
+  ]);
 });
 
 it("delivers the goal timeout warning before rejecting the next read", async () => {
@@ -420,6 +438,263 @@ it("delivers turn.failed before rejecting the next read even if the server exits
   expect((await events.next()).value).toEqual({ type: "turn.failed", error });
   await expect(events.next()).rejects.toThrow(error.message);
   expect((await events.next()).done).toBe(true);
+});
+
+it("delivers only this turn's typed notifications in order without changing SDK events", async () => {
+  const { thread, receive, delayTurnReply } = fakeServer();
+  delayTurnReply();
+  const seen: string[] = [];
+  const { events } = await thread.runStreamed("Hello", {
+    async onNotification(event) {
+      await Promise.resolve();
+      seen.push(event.method);
+      if (event.method === "item/commandExecution/outputDelta")
+        expect(event.params.delta).toBe("ok");
+      if (event.method === "error") expect(event.params.willRetry).toBe(true);
+      if (event.method === "item/completed" && event.params.item.type === "dynamicToolCall") {
+        expect(event.params.item.arguments).toEqual({ value: "private" });
+        event.params.item.tool = "mutated";
+      }
+    },
+  });
+  expect((await events.next()).value.type).toBe("thread.started");
+  const params = { threadId: "thread", turnId: turn.id };
+  const method = "item/commandExecution/outputDelta";
+  receive({ method, params: { ...params, threadId: "other" } });
+  receive({ method, params: { ...params, turnId: "other" } });
+  receive({ method: "account/updated", params: {} });
+  receive({ method, params: { ...params, itemId: "cmd", delta: "ok" } });
+  receive({ id: "turn/start", result: { turn } });
+  receive({ method: "item/commandExecution/terminalInteraction", params });
+  receive({
+    method: "rawResponseItem/completed",
+    params: { ...params, item: { type: "message" } },
+  });
+  receive({
+    method: "item/completed",
+    params: {
+      ...params,
+      item: { type: "dynamicToolCall", id: "a", tool: "lookup", arguments: { value: "private" } },
+    },
+  });
+  receive({ method: "error", params: { ...params, error: { message: "Retry" }, willRetry: true } });
+  receive(completed);
+  const sdk = [];
+  for await (const event of events) sdk.push(event);
+  expect(seen).toEqual([
+    method,
+    "item/commandExecution/terminalInteraction",
+    "item/completed",
+    "error",
+    "turn/completed",
+  ]);
+  expect(sdk).toEqual([
+    { type: "item.completed", item: { type: "tool_call", tool: "lookup", id: "item_0" } },
+    { type: "error", message: "Retry" },
+    expect.objectContaining({ type: "turn.completed" }),
+  ]);
+});
+
+it.each(["complete", "paused"])(
+  "reports a late %s goal update before ending the run",
+  async (status) => {
+    const { thread, receive } = fakeServer();
+    const seen: string[] = [];
+    const result = thread.run("Hello", {
+      onNotification({ method, params }) {
+        seen.push(method === "thread/goal/updated" ? params.goal.status : method);
+      },
+    });
+    await new Promise(setImmediate);
+    const update = (turnId: string, status: string, threadId = "thread") =>
+      receive({ method: "thread/goal/updated", params: { threadId, turnId, goal: { status } } });
+    update(turn.id, "active");
+    receive(completed);
+    update("unconfirmed", "complete");
+    update(turn.id, "paused", "other");
+    update(turn.id, "paused", "");
+    update(turn.id, "active");
+    update(turn.id, status);
+    await result;
+    expect(seen).toEqual(["active", "turn/completed", "active", status]);
+  },
+);
+
+it("reports hooks and goal progress only for turns in the requested goal chain", async () => {
+  const { thread, receive, delayTurnReply } = fakeServer();
+  delayTurnReply();
+  const seen: string[] = [];
+  const { events } = await thread.runStreamed("Hello", {
+    async onNotification({ method, params }) {
+      await Promise.resolve();
+      if (method === "thread/goal/updated") {
+        seen.push(`${params.turnId} goal ${params.goal.status}`);
+        params.goal.status = "paused";
+      } else if (method === "hook/started" || method === "hook/completed") {
+        const elapsed: number | null = params.run.durationMs;
+        seen.push(`${params.turnId} ${method} ${params.run.id} ${elapsed}`);
+      } else {
+        seen.push(method);
+      }
+    },
+  });
+  await events.next();
+  const params = { threadId: "thread", turnId: turn.id };
+  const run = { id: "pre", durationMs: null };
+  receive({ method: "hook/started", params: { ...params, turnId: null, run } });
+  receive({ method: "hook/started", params: { ...params, threadId: "other", run } });
+  receive({ method: "hook/started", params: { ...params, turnId: "other", run } });
+  receive({ method: "hook/started", params: { ...params, run } });
+  receive({ id: "turn/start", result: { turn } });
+  receive({ method: "hook/completed", params: { ...params, run: { ...run, durationMs: 12 } } });
+  receive({ method: "thread/goal/updated", params: { ...params, goal: { status: "active" } } });
+  receive(completed);
+  const next = { ...turn, id: "t2", rootTurnId: turn.id };
+  for (const turnId of ["other", next.id]) {
+    for (const status of ["active", "paused"]) {
+      receive({ method: "thread/goal/updated", params: { ...params, turnId, goal: { status } } });
+    }
+  }
+  // A thread-wide snapshot changes the current status and preserves earlier callbacks.
+  receive({
+    method: "thread/goal/updated",
+    params: { ...params, turnId: null, goal: { status: "active" } },
+  });
+  receive({ method: "turn/started", params: { threadId: "thread", turn: next } });
+  receive({ method: "hook/completed", params: { ...params, run } });
+  receive({ method: "turn/completed", params: { threadId: "thread", turn: next } });
+  receive({
+    method: "thread/goal/updated",
+    params: { ...params, turnId: next.id, goal: { status: "complete" } },
+  });
+  const sdk = [];
+  for await (const event of events) sdk.push(event.type);
+  expect(sdk).toEqual(["turn.completed", "turn.started", "turn.completed"]);
+  expect(seen).toEqual([
+    "t1 hook/started pre null",
+    "t1 hook/completed pre 12",
+    "t1 goal active",
+    "turn/completed",
+    "t2 goal active",
+    "t2 goal paused",
+    "turn/started",
+    "turn/completed",
+    "t2 goal complete",
+  ]);
+});
+
+it("reports turn progress without exposing raw reasoning or moderation payloads", async () => {
+  const { thread, receive } = fakeServer();
+  const seen: string[] = [];
+  const { events } = await thread.runStreamed("Hello", {
+    onNotification({ method }) {
+      seen.push(method);
+    },
+  });
+  await events.next();
+  const params = { threadId: "thread", turnId: turn.id };
+  receive({ method: "thread/compacted", params });
+  receive({ method: "modelProvider/authRecoveryStarted", params: { ...params, message: "Start" } });
+  receive({ method: "item/reasoning/textDelta", params: { ...params, delta: "private" } });
+  receive({ method: "turn/moderationMetadata", params: { ...params, metadata: {} } });
+  receive({
+    method: "modelProvider/authRecoveryCompleted",
+    params: { ...params, message: "Done" },
+  });
+  receive({
+    method: "autoApprovalReview/strictReviewRequired",
+    params: { ...params, startedAtMs: 1 },
+  });
+  receive(completed);
+  expect((await events.next()).value.type).toBe("turn.completed");
+  expect((await events.next()).done).toBe(true);
+  expect(seen).toEqual([
+    "thread/compacted",
+    "modelProvider/authRecoveryStarted",
+    "modelProvider/authRecoveryCompleted",
+    "autoApprovalReview/strictReviewRequired",
+    "turn/completed",
+  ]);
+});
+
+it("keeps private fields out of item notifications and turn snapshots", async () => {
+  const { thread, receive } = fakeServer();
+  const reasoning = { type: "reasoning", id: "r", summary: ["Summary"], content: ["test marker"] };
+  const answer = {
+    type: "agentMessage",
+    id: "a",
+    text: "Answer",
+    moderation: { moderated: true, promptWellbeingResults: null, display: null },
+  };
+  const user = { type: "userMessage", id: "u", content: [{ type: "text", text: "Hello" }] };
+  const items = [user, reasoning, answer];
+  const seen: unknown[] = [];
+  const result = thread.run("Hello", {
+    onNotification({ params }) {
+      if ("turn" in params) seen.push(params.turn.items);
+      if ("item" in params) seen.push(params.item);
+    },
+  });
+  await new Promise(setImmediate);
+  const threadId = "thread";
+  receive({
+    method: "turn/started",
+    params: { threadId, turn: { ...turn, status: "inProgress", items } },
+  });
+  for (const item of items) {
+    const params = { threadId, turnId: turn.id, item };
+    receive({ method: "item/started", params });
+    receive({ method: "item/completed", params });
+  }
+  receive({ method: "turn/completed", params: { threadId, turn: { ...turn, items } } });
+  await expect(result).resolves.toMatchObject({
+    items: [
+      { type: "reasoning", text: "Summary" },
+      { type: "agent_message", text: "Answer" },
+    ],
+  });
+  const visible = [user, { ...reasoning, content: [] }, { ...answer, moderation: null }];
+  expect(seen).toEqual([visible, ...visible.flatMap((item) => [item, item]), visible]);
+});
+
+it("stops waiting for a notification handler when the caller aborts", async () => {
+  const { thread, receive } = fakeServer();
+  const controller = new AbortController();
+  let entered!: () => void;
+  const handling = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const result = thread.run("Hello", {
+    signal: controller.signal,
+    onNotification() {
+      entered();
+      return new Promise<void>(() => {});
+    },
+  });
+  await new Promise(setImmediate);
+  receive({
+    method: "item/agentMessage/delta",
+    params: { threadId: "thread", turnId: turn.id, delta: "hi" },
+  });
+  await handling;
+  controller.abort();
+  await expect(result).rejects.toMatchObject({ name: "AbortError" });
+});
+
+it("interrupts the turn if a notification handler rejects", async () => {
+  const { thread, receive, requests } = fakeServer();
+  const result = thread.run("Hello", {
+    async onNotification() {
+      throw new Error("Consumer failed");
+    },
+  });
+  await new Promise(setImmediate);
+  receive({
+    method: "item/agentMessage/delta",
+    params: { threadId: "thread", turnId: turn.id, delta: "hello" },
+  });
+  await expect(result).rejects.toThrow("Consumer failed");
+  expect(requests.some(({ method }) => method === "turn/interrupt")).toBe(true);
 });
 
 it("keeps streaming after a retryable error", async () => {

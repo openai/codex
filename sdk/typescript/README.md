@@ -110,6 +110,25 @@ for await (const event of events) {
 }
 ```
 
+For live command output, terminal interaction, and retry details, pass `onNotification` to
+`run()` or `runStreamed()`. The SDK awaits each handler in order as it consumes the stream.
+If the handler throws or rejects, the run stops. Notifications can contain file contents,
+command and hook output, and tool arguments. Only send them to trusted destinations.
+
+```typescript
+await thread.run("Run the unit tests", {
+  onNotification({ method, params }) {
+    if (method === "item/commandExecution/outputDelta") process.stdout.write(params.delta);
+    if (method === "error" && params.willRetry) console.warn("Retrying");
+  },
+});
+```
+
+The callback reports token usage, goal updates, hooks, approval reviews, and model changes for
+the requested turn and its automatic goal continuations. It skips notifications without a matching
+turn ID, including hooks that run outside a turn. Raw model responses and account events stay
+out of the callback. The regular SDK events still arrive through `runStreamed()`.
+
 ### Structured output
 
 The Codex agent can produce a JSON response that conforms to a specified schema. The schema can be provided for each turn as a plain JSON object.

@@ -66,7 +66,7 @@ export type ThreadError = {
   message: string;
 };
 
-/** Represents an unrecoverable error emitted directly by the event stream. */
+/** An error can precede a retry. Use turn.failed to detect terminal failure. */
 export type ThreadErrorEvent = {
   type: "error";
   message: string;

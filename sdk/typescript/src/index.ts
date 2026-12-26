@@ -42,4 +42,4 @@ export type {
   ModelReasoningEffort,
   WebSearchMode,
 } from "./threadOptions";
-export type { CyberAccessProgram, TurnOptions } from "./turnOptions";
+export type { CyberAccessProgram, TurnNotification, TurnOptions } from "./turnOptions";

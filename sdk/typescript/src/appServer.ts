@@ -17,7 +17,12 @@ import type { ThreadEvent } from "./events";
 import type { TurnTools } from "./functionTools";
 import type { Input } from "./thread";
 import type { ThreadOptions } from "./threadOptions";
-import type { TurnOptions } from "./turnOptions";
+import {
+  cloneTurnNotification,
+  isTurnNotification,
+  type ServerTurnNotification,
+  type TurnOptions,
+} from "./turnOptions";
 
 type Message =
   | ServerRequest
@@ -111,8 +116,8 @@ export async function* runAppServerTurn(
       if (!finished) lines.resume();
     },
   });
-  function enqueue(event: ThreadEvent) {
-    if (!events.push(event)) lines.pause();
+  function enqueue(event: ThreadEvent | ServerTurnNotification) {
+    if (!events.push(event) && !goals?.waiting) lines.pause();
   }
   const startupWarnings: ThreadEvent[] = [];
   const adapter = new AppServerEvents();
@@ -263,6 +268,7 @@ export async function* runAppServerTurn(
         finish(error);
       },
       !turn.outputSchema && result.collaborationMode?.mode !== "plan",
+      turn.onNotification ? enqueue : undefined,
     );
     started = true;
     enqueue({ type: "thread.started", thread_id: threadId });
@@ -380,6 +386,11 @@ export async function* runAppServerTurn(
       callbacks.get(callId)?.abort();
       callbacks.delete(callId);
     }
+    if (turn.onNotification && isTurnNotification(message)) {
+      const { params } = message;
+      const id = "turn" in params ? params.turn.id : params.turnId;
+      if (params.threadId === threadId && id === turnId) enqueue(message);
+    }
     for (const event of adapter.handle(message)) {
       enqueue(event);
       // Like exec's nonzero exit, reject only after the reader receives turn.failed.
@@ -417,7 +428,13 @@ export async function* runAppServerTurn(
   });
   try {
     void start().catch(fail);
-    for await (const event of events) yield event;
+    for await (const event of events) {
+      // Share the stream's backpressure and isolate callback mutations from SDK items.
+      if ("method" in event) {
+        const pending = turn.onNotification?.(cloneTurnNotification(event));
+        if (pending) await waitForNotification(pending, signal);
+      } else yield event;
+    }
     if (terminalError) throw terminalError;
   } catch (error) {
     if (!initialized && !signal?.aborted && error instanceof Error) {
@@ -431,5 +448,21 @@ export async function* runAppServerTurn(
     cancel();
     await closed;
     clearTimeout(forceClose);
+  }
+}
+
+// A handler can still be pending after the server has finished and removed its abort listener.
+async function waitForNotification(handler: Promise<void>, signal?: AbortSignal) {
+  if (!signal) return handler;
+  let onAbort: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(abortError(signal));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    await Promise.race([handler, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort!);
   }
 }
