@@ -86,6 +86,24 @@ describe("CodexCli", () => {
     },
   );
 
+  it("keeps the first client's settings when the caller reuses the options object", () => {
+    const options = {
+      codexPathOverride: "codex",
+      config: { sandbox_mode: "read-only" },
+      env: { CODEX_API_KEY: "first" },
+    };
+    const first = new CodexCli(options);
+    const initial = first.prepareAppServer(process.cwd(), {});
+    options.config = { sandbox_mode: "workspace-write" };
+    options.env = { CODEX_API_KEY: "second" };
+    const second = new CodexCli(options);
+    expect(second.prepareAppServer(process.cwd(), {})).toMatchObject({
+      overrides: ['sandbox_mode="workspace-write"'],
+      env: { CODEX_API_KEY: "second" },
+    });
+    expect(first.prepareAppServer(process.cwd(), {})).toEqual(initial);
+  });
+
   it("keeps raw overrides ordered and explicit login keys out of argv and the environment", () => {
     spawnMock.mockClear();
     const cli = new CodexCli({
@@ -140,6 +158,45 @@ describe("CodexCli", () => {
     });
     expect(env.CODEX_HOME).toBe("./.runtime");
   });
+
+  it("keeps helper paths and SSL_CERT_FILE relative only when the server starts in the caller", () => {
+    const env = {
+      NODE_OPTIONS: "--trace-warnings --require=./instrument.cjs",
+      PATH: "./bin",
+      SSL_CERT_FILE: "cert.pem",
+      CODEX_CA_CERTIFICATE: "ca.pem",
+    };
+    const cli = new CodexCli({ codexPathOverride: "./wrapper", env });
+    const project = path.resolve("project");
+    expect(cli.prepareAppServer(project, {}, process.cwd()).env).toMatchObject({
+      ...env,
+      CODEX_CA_CERTIFICATE: path.resolve("ca.pem"),
+    });
+    expect(cli.prepareAppServer(project, {}).env).toMatchObject({
+      SSL_CERT_FILE: path.resolve("cert.pem"),
+      CODEX_CA_CERTIFICATE: path.resolve("ca.pem"),
+      PATH: path.resolve("bin"),
+      NODE_OPTIONS: "--trace-warnings --require=" + JSON.stringify(path.resolve("instrument.cjs")),
+    });
+  });
+
+  if (process.platform !== "win32") {
+    it("never introduces a search directory from a colon in the caller path", () => {
+      const project = path.resolve("project");
+      const env = { PATH: ".:/bin" };
+      const cli = new CodexCli({ codexPathOverride: "codex", env });
+      const cwd = process.cwd();
+      const caller = path.join(process.env.CODEX_HOME!, "work:relative:other");
+      mkdirSync(caller);
+      process.chdir(caller);
+      try {
+        expect(cli.prepareAppServer(project, {}, process.cwd()).env.PATH).toBe(env.PATH);
+        expect(() => cli.prepareAppServer(project, {})).toThrow("absolute PATH");
+      } finally {
+        process.chdir(cwd);
+      }
+    });
+  }
 
   it("keeps rooted Windows paths on the caller's drive when the project is on another", () => {
     spawnMock.mockClear();

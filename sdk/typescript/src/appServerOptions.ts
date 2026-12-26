@@ -40,14 +40,40 @@ export async function appServerOptions(
     throw new Error("outputSchema must be a plain JSON object");
   }
 
+  // Snapshot the schema before the first await. Keep its wire key for custom toJSON methods.
+  const schema: TurnStartParams["outputSchema"] =
+    outputSchema && JSON.parse(JSON.stringify({ outputSchema })).outputSchema;
+
+  // Capture the caller and prompt before filesystem checks yield to other runs.
+  const serverCwd = process.cwd();
+  // As in exec, images precede one message containing all text segments.
+  const items: TurnStartParams["input"] = [];
+  const parts: string[] = [];
+  if (typeof input === "string") {
+    parts.push(input);
+  } else {
+    for (const item of input) {
+      if (item.type === "text") parts.push(item.text);
+      else if (item.type === "local_image") items.push({ type: "localImage", path: item.path });
+      else throw new Error("Unsupported input type");
+    }
+  }
+
   // exec validates the supplied path, then resolves ".." before following symlinks.
   // Keep the logical directory for relative --add-dir paths even when cwd is a link.
-  const logicalCwd = path.resolve(thread.workingDirectory ?? ".");
-  if (thread.workingDirectory && thread.workingDirectory !== logicalCwd) {
-    await stat(thread.workingDirectory);
+  const { workingDirectory } = thread;
+  const logicalCwd = path.resolve(serverCwd, workingDirectory ?? ".");
+  if (workingDirectory && workingDirectory !== logicalCwd) {
+    const supplied = path.isAbsolute(workingDirectory)
+      ? workingDirectory
+      : `${serverCwd}/${workingDirectory}`;
+    await stat(process.platform === "win32" ? logicalCwd : supplied);
   }
-  const cwd = thread.workingDirectory ? await realpath(logicalCwd) : logicalCwd;
-  if (!thread.skipGitRepoCheck) await checkGitRepo(cwd);
+  const cwd = workingDirectory ? await realpath(logicalCwd) : logicalCwd;
+  const gitRoot = thread.skipGitRepoCheck ? undefined : await findGitRoot(cwd);
+  if (!thread.skipGitRepoCheck && gitRoot === undefined) {
+    throw new Error("Not inside a trusted directory and --skip-git-repo-check was not specified.");
+  }
 
   const config: CodexConfigObject = {};
   const { networkAccessEnabled } = thread;
@@ -61,34 +87,41 @@ export async function appServerOptions(
   }
   if (thread.approvalPolicy) config.approval_policy = thread.approvalPolicy;
 
-  // Pass cwd to spawn. Setting thread/start.cwd can grant implicit trust to the project.
   const common: Pick<ThreadStartParams, "model" | "sandbox"> = {};
   if (thread.model) common.model = thread.model;
   if (thread.sandboxMode) common.sandbox = thread.sandboxMode;
   const startParams: ThreadStartParams = { ...common, threadSource: thread.threadSource ?? "user" };
+  if (serverCwd !== cwd) startParams.cwd = cwd;
   const resumeParams: Omit<ThreadResumeParams, "threadId"> = { ...common };
-  if (thread.workingDirectory) resumeParams.cwd = logicalCwd;
+  if (workingDirectory) resumeParams.cwd = logicalCwd;
   if (thread.approvalPolicy) {
     resumeParams.approvalPolicy =
       thread.approvalPolicy === "on-failure" ? "on-request" : thread.approvalPolicy;
   }
 
-  // As in exec, images precede one message containing all text segments.
-  const items: TurnStartParams["input"] = [];
-  const parts: string[] = [];
-  if (typeof input === "string") {
-    parts.push(input);
-  } else {
-    for (const item of input) {
-      if (item.type === "text") parts.push(item.text);
-      else items.push({ type: "localImage", path: localImagePath(item.path, cwd) });
+  // Older servers can persist trust for a writable thread with an explicit cwd.
+  // A thread-local decision prevents this, but setting one on an unconfigured
+  // project would turn its default read-only sandbox into workspace-write.
+  async function preserveTrust({ config, layers }: ConfigReadResponse) {
+    const mode = thread.sandboxMode ?? config.default_permissions ?? config.sandbox_mode;
+    if (!mode || mode === "read-only" || mode === ":read-only") return;
+    if (layers?.some(({ name, disabledReason }) => name.type === "project" && !disabledReason))
+      return;
+    const projects = config.projects;
+    if (projects && typeof projects === "object" && !Array.isArray(projects)) {
+      const root = thread.skipGitRepoCheck ? await findGitRoot(cwd) : gitRoot;
+      const saved = projects[cwd] ?? (root && projects[root]);
+      if (saved && typeof saved === "object" && "trust_level" in saved && saved.trust_level) return;
     }
+    (startParams.config ??= {}).projects = { [cwd]: { trust_level: "untrusted" } };
+    if (!config.approval_policy) startParams.approvalPolicy = "on-request";
   }
+
   // exec decodes the complete stdin prompt and strips one leading UTF-8 BOM.
   const text = toUSVString(parts.join("\n\n")).replace(/^\uFEFF/, "");
   // A second BOM is prompt content even though JavaScript's trim would remove it.
-  if (!/[\S\uFEFF]/u.test(text)) throw new Error("No prompt provided via stdin.");
-  items.push({ type: "text", text, text_elements: [] });
+  if (/[\S\uFEFF]/u.test(text)) items.push({ type: "text", text, text_elements: [] });
+  else if (!items.length) throw new Error("No prompt provided via stdin.");
 
   const directories = thread.additionalDirectories?.map((dir) => {
     if (dir !== "~" && !dir.startsWith("~/") && !dir.startsWith(`~${path.sep}`)) {
@@ -98,7 +131,7 @@ export async function appServerOptions(
     const key = process.platform === "win32" ? "USERPROFILE" : "HOME";
     const home = env ? env[envKey(env, key)] : homedir();
     if (!home) throw new Error(`Set ${key} to use ~ in additionalDirectories.`);
-    return path.resolve(path.join(home, dir.slice(1)));
+    return path.resolve(serverCwd, path.join(home, dir.slice(1)));
   });
   // turn/start replaces the saved roots. Build its parameters only after start or resume
   // has reported which roots to preserve.
@@ -126,10 +159,10 @@ export async function appServerOptions(
     if (logicalCwd !== cwd && roots[0] === cwd) roots = [logicalCwd, ...roots.slice(1)];
     return {
       input: items,
-      // Save the logical cwd for future resumes without granting trust on thread/start.
+      // Save the logical cwd for future resumes.
       cwd: logicalCwd !== cwd ? logicalCwd : undefined,
       effort: thread.modelReasoningEffort,
-      outputSchema: outputSchema as TurnStartParams["outputSchema"],
+      outputSchema: schema,
       cyberAccessProgram: cyberAccessProgram && cyberPrograms[cyberAccessProgram],
       runtimeWorkspaceRoots:
         replacementRoots || directories?.length
@@ -137,24 +170,20 @@ export async function appServerOptions(
           : undefined,
     };
   }
-  return { cwd, config, startParams, resumeParams, turnParams, directories };
-}
-
-function localImagePath(file: string, cwd: string): string {
-  // App Server includes the path in model input. Keep relative paths relative.
-  if (cwd === process.cwd()) return file;
-  if (process.platform === "win32") {
-    return path.parse(file).root ? path.resolve(file) : path.relative(cwd, path.resolve(file));
-  }
-  if (path.isAbsolute(file)) return file;
-  // Resolve only leading dots. After a symlink, .. must be evaluated by the OS.
-  const prefix = file.match(/^(?:\.{1,2}\/+)+/)?.[0] ?? "";
-  const dir = path.relative(cwd, path.resolve(prefix));
-  return (dir ? dir + "/" : "") + file.slice(prefix.length);
+  return {
+    cwd,
+    serverCwd,
+    config,
+    startParams,
+    resumeParams,
+    turnParams,
+    preserveTrust,
+    directories,
+  };
 }
 
 // Mirror codex_git_utils::get_git_repo_root, including worktrees with a .git file.
-async function checkGitRepo(cwd: string) {
+async function findGitRoot(cwd: string) {
   let dir = cwd;
   while (true) {
     const git = path.join(dir, ".git");
@@ -163,14 +192,11 @@ async function checkGitRepo(cwd: string) {
       entry &&
       (!entry.isDirectory() || (await stat(path.join(git, "HEAD")).catch(() => undefined)))
     ) {
-      return;
+      // A linked checkout uses the main repository's trust root.
+      return entry.isDirectory() ? dir : null;
     }
     const parent = path.dirname(dir);
-    if (parent === dir) {
-      throw new Error(
-        "Not inside a trusted directory and --skip-git-repo-check was not specified.",
-      );
-    }
+    if (parent === dir) return undefined;
     dir = parent;
   }
 }

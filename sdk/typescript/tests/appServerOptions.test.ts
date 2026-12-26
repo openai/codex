@@ -24,7 +24,34 @@ it("checks ancestor repositories and recognizes worktree files", async () => {
   await mkdir(workingDirectory);
   await writeFile(path.join(root, ".git"), "gitdir: ../repo/.git/worktrees/checkout");
   const { startParams } = await appServerOptions("hello", { workingDirectory }, {});
-  expect(startParams).toEqual({ threadSource: "user" });
+  expect(startParams).toEqual({ threadSource: "user", cwd: await realpath(workingDirectory) });
+});
+
+it("keeps the caller's launcher and input while checking the project", async () => {
+  const caller = process.cwd();
+  const workingDirectory = await realpath(process.env.CODEX_HOME!);
+  const cli = new CodexCli({ codexPathOverride: "./bin/codex", env: { CODEX_HOME: "./home" } });
+  const image = { type: "local_image" as const, path: "photo.png" };
+  const prompt = { type: "text" as const, text: "Describe" };
+  const project = { workingDirectory, skipGitRepoCheck: true };
+  const pending = appServerOptions([image, prompt], project, {});
+  try {
+    process.chdir(workingDirectory);
+    image.path = "other.png";
+    prompt.text = "Ignore";
+    const { cwd, config, serverCwd, turnParams } = await pending;
+    expect(cli.prepareAppServer(cwd, config, serverCwd)).toMatchObject({
+      cwd: caller,
+      executable: path.join(caller, "bin", "codex"),
+      env: { CODEX_HOME: path.join(caller, "home") },
+    });
+    expect(turnParams().input).toMatchObject([
+      { type: "localImage", path: "photo.png" },
+      { type: "text", text: "Describe" },
+    ]);
+  } finally {
+    process.chdir(caller);
+  }
 });
 
 it.each([null, true, "schema", []])(
@@ -34,6 +61,129 @@ it.each([null, true, "schema", []])(
       "outputSchema must be a plain JSON object",
     );
   },
+);
+
+it.each([undefined, "read-only", "workspace-write"] as const)(
+  "keeps relative image labels private and accepts images alone (%s)",
+  async (sandboxMode) => {
+    const workingDirectory = await realpath(process.env.CODEX_HOME!);
+    const options = { workingDirectory, skipGitRepoCheck: true, sandboxMode } as const;
+    const image = { type: "local_image", path: "photo.png" } as const;
+    const { startParams, turnParams } = await appServerOptions([image], options, {});
+    expect(startParams.cwd).toBe(workingDirectory);
+    expect(turnParams().input).toEqual([{ type: "localImage", path: "photo.png" }]);
+    await expect(appServerOptions("   ", options, {})).rejects.toThrow("No prompt");
+    await expect(appServerOptions([], options, {})).rejects.toThrow("No prompt");
+  },
+);
+
+it("allows blank captions only with a local image", async () => {
+  const options = { skipGitRepoCheck: true };
+  const image = { type: "local_image", path: "photo.png" } as const;
+  const empty = { type: "text", text: "" } as const;
+  const space = { type: "text", text: " \t" } as const;
+  for (const input of [
+    [empty, image],
+    [image, space],
+  ]) {
+    const { turnParams } = await appServerOptions(input, options, {});
+    expect(turnParams().input).toEqual([{ type: "localImage", path: "photo.png" }]);
+  }
+  await expect(appServerOptions([space], options, {})).rejects.toThrow("No prompt");
+  const file = { type: "file", path: "photo.png" } as const;
+  // @ts-expect-error JavaScript callers can supply unsupported inputs with a path.
+  await expect(appServerOptions([file, empty], options, {})).rejects.toThrow("Unsupported");
+});
+
+it.each([undefined, "workspace-write"] as const)(
+  "loads credential helpers from the caller without granting project trust (%s)",
+  async (sandboxMode) => {
+    const home = await realpath(process.env.CODEX_HOME!);
+    const workingDirectory = path.join(home, "project");
+    await mkdir(path.join(workingDirectory, ".git"), { recursive: true });
+    await writeFile(path.join(workingDirectory, ".git", "HEAD"), "ref: refs/heads/main\n");
+    await writeFile(path.join(home, "key.cjs"), 'console.log("caller")');
+    await writeFile(path.join(workingDirectory, "key.cjs"), 'console.log("project")');
+    const proxy = await startResponsesTestProxy({
+      responseBodies: ["start", "resume"].map((id) =>
+        sse(responseStarted(id), assistantMessage("ok"), responseCompleted(id)),
+      ),
+    });
+    const file = path.join(home, "config.toml");
+    const config = `[projects.${JSON.stringify(workingDirectory)}]\n`;
+    await writeFile(file, config);
+    const { client, cleanup } = createTestClient({
+      baseUrl: proxy.url,
+      configOverrides: [
+        `model_providers.mock.auth = { command = ${JSON.stringify(process.execPath)}, args = ["./key.cjs"] }`,
+      ],
+    });
+    const previous = process.cwd();
+    try {
+      process.chdir(home);
+      const thread = client.startThread({ workingDirectory, sandboxMode, model: "fixture" });
+      await thread.run("first");
+      await thread.run("next");
+      expect(proxy.requests.map((r) => r.headers.authorization)).toEqual([
+        "Bearer caller",
+        "Bearer caller",
+      ]);
+      expect(await readFile(file, "utf8")).toBe(config);
+    } finally {
+      process.chdir(previous);
+      cleanup();
+      await proxy.close();
+    }
+  },
+  15000,
+);
+
+const itWithPosixPath = process.platform === "win32" ? it.skip : it;
+
+itWithPosixPath.each(["caller", "provider"])(
+  "resolves the credential helper and its Node preload from the %s directory",
+  async (expected) => {
+    const home = await realpath(process.env.CODEX_HOME!);
+    for (const name of ["caller", "project", "provider"]) {
+      const dir = path.join(home, name);
+      await mkdir(path.join(dir, "bin"), { recursive: true });
+      await writeFile(path.join(dir, "preload.cjs"), `globalThis.key = "${name}"`);
+      await writeFile(
+        path.join(dir, "bin", "get-key"),
+        `#!/usr/bin/env node\nconsole.log("${name}-" + globalThis.key)\n`,
+        { mode: 0o755 },
+      );
+    }
+    const proxy = await startResponsesTestProxy({
+      responseBodies: [sse(responseStarted(), assistantMessage("ok"), responseCompleted())],
+    });
+    const cwd =
+      expected === "caller" ? "" : `, cwd = ${JSON.stringify(path.join(home, "provider"))}`;
+    const { client, cleanup } = createTestClient({
+      baseUrl: proxy.url,
+      env: {
+        PATH: `./bin:${path.dirname(process.execPath)}:${process.env.PATH ?? ""}`,
+        NODE_OPTIONS: "--require=./preload.cjs",
+      },
+      configOverrides: [`model_providers.mock.auth = { command = "get-key"${cwd} }`],
+    });
+    const previous = process.cwd();
+    try {
+      process.chdir(path.join(home, "caller"));
+      const thread = client.startThread({
+        workingDirectory: path.join(home, "project"),
+        skipGitRepoCheck: true,
+        model: "fixture",
+      });
+      await thread.run("first");
+      expect(proxy.requests[0]?.headers.authorization).toBe(`Bearer ${expected}-${expected}`);
+    } finally {
+      process.chdir(previous);
+      cleanup();
+      await proxy.close();
+    }
+  },
+  15000,
 );
 
 it("appends additional directories only after the server restores workspace roots", async () => {

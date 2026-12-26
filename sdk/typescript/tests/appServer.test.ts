@@ -404,6 +404,20 @@ it("closes an idle server instead of invoking an old tool callback", async () =>
   expect(child.stdin.writableEnded).toBe(true);
 });
 
+it("keeps the running command when only the order of environment entries changes", async () => {
+  const server = fakeServer();
+  server.cli.options.env = { A: "1", B: "2" };
+  await leaveCommandRunning(server);
+  server.cli.options.env = { B: "2", A: "1" };
+  const poll = server.thread.run("Read the output");
+  await new Promise(setImmediate);
+  expect(server.child.stdin.writableEnded).toBe(false);
+  server.receive(completed);
+  await poll;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  await server.thread.close();
+});
+
 it.each(["apiKey", "environment"])("starts a fresh server when the %s changes", async (setting) => {
   const server = fakeServer();
   let key: string | undefined;

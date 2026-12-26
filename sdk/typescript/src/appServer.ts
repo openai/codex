@@ -151,8 +151,7 @@ export async function* runAppServerTurn(
   if (signal?.aborted) throw abortError(signal);
   const generation = session.generation;
   const options = await appServerOptions(input, thread, turn, cli.options.env);
-  const { cwd, config } = options;
-  const launch = cli.prepareAppServer(cwd, config);
+  const launch = cli.prepareAppServer(options.cwd, options.config, options.serverCwd);
   const explicitKey = cli.options.apiKey;
   const apiKey = appServerApiKey({ apiKey: explicitKey, env: launch.env });
   if (signal?.aborted) throw abortError(signal);
@@ -245,6 +244,8 @@ async function* runConnection(
     if (!events.push(event) && !goals?.waiting) lines.pause();
   }
   const startupWarnings: ThreadEvent[] = [];
+  let brokenRules: string | undefined;
+  const rulesError = "Error loading rules. Fix the custom command rules before running a turn.";
   const adapter = new AppServerEvents();
   const callbacks = new Map<string, AbortController>();
   type ToolCall = Extract<ServerRequest, { method: "item/tool/call" }>;
@@ -353,6 +354,14 @@ async function* runConnection(
     finish(error instanceof Error ? error : new Error("App Server failed"));
   }
 
+  function readConfig(cwd: string, includeLayers = true) {
+    return request("config/read", {
+      cwd,
+      includeLayers,
+      excludeOrigins: true,
+    }) as Promise<ConfigReadResponse>;
+  }
+
   async function start() {
     const { codexHome } = (await request("initialize", {
       clientInfo: { name: "codex_sdk_ts", version: "0.0.0" },
@@ -377,17 +386,12 @@ async function* runConnection(
       }
       await held.close();
     }
-    // A child process starts in the physical cwd. Resolve caller-supplied roots
+    // The thread starts in the physical cwd. Resolve caller-supplied roots
     // against the logical path even on the first turn through a symlink.
     const logicalCwd = resumeParams.cwd;
     const linkedDirectory = logicalCwd != null && logicalCwd !== cwd;
-    const includeLayers = resumeId !== null || linkedDirectory;
-    const readConfig = (directory?: string | null) =>
-      request("config/read", {
-        includeLayers: includeLayers || !!apiKey,
-        excludeOrigins: true,
-        cwd: directory,
-      }) as Promise<ConfigReadResponse>;
+    const checkTrust = !resumeId && !!startParams.cwd && thread.sandboxMode !== "read-only";
+    const includeLayers = resumeId !== null || linkedDirectory || checkTrust;
     let overrides: typeof resumeParams = {};
     // Check the restored project's credential store before login. A second
     // resume just to discover that path would also start MCP servers twice.
@@ -395,6 +399,7 @@ async function* runConnection(
     if (
       apiKey ||
       checkEnvironment ||
+      checkTrust ||
       linkedDirectory ||
       (includeLayers &&
         (cli.options.config ||
@@ -412,11 +417,11 @@ async function* runConnection(
         if (!thread.workingDirectory) directory = saved.thread.cwd;
       }
 
-      const settings = await readConfig(directory);
+      const settings = await readConfig(directory, includeLayers || !!apiKey);
+      let physical = settings;
       if (!resumeId && linkedDirectory) {
-        // Starting with an explicit cwd could implicitly trust a project. Refuse to
-        // run under another project's policy when spawning in the physical cwd.
-        const physical = await readConfig(cwd);
+        // Refuse to run under another project's policy when resolving a symlink.
+        physical = await readConfig(cwd);
         if (!(await sameProjectConfig(settings, physical))) {
           throw new Error(
             "The working directory and its symlink target load different Codex project settings. Set workingDirectory to the intended project directly.",
@@ -433,6 +438,7 @@ async function* runConnection(
           startParams.config = { "sandbox_workspace_write.writable_roots": resolved.writableRoots };
         }
       }
+      if (checkTrust) await options.preserveTrust(physical);
       if (checkEnvironment) {
         // App Server rejects provider changes on resume. Avoid sending the key
         // to a login or launching a provider process for a rejected request.
@@ -497,6 +503,7 @@ async function* runConnection(
         method: "thread/start",
         params: {
           ...startParams,
+          disableImplicitProjectTrust: startParams.cwd ? true : undefined,
           experimentalRawEvents: true,
           dynamicTools: tools.definitions.length ? tools.definitions : undefined,
         },
@@ -504,9 +511,46 @@ async function* runConnection(
     }
   }
 
-  // Handle the reply synchronously. The next line in the same stdout chunk
+  // The launcher loads its own project first. On resume only the reply identifies
+  // the saved directory, and thread/start can deduplicate a shared rule warning.
+  async function checkRuleSource(folder: string, directory: string) {
+    if (!directory || directory === options.serverCwd) throw new Error(rulesError);
+    const caller = await readConfig(options.serverCwd);
+    if (
+      !caller.layers?.some(
+        ({ name, disabledReason }) =>
+          !disabledReason && name.type === "project" && name.dotCodexFolder === folder,
+      )
+    )
+      throw new Error(rulesError);
+
+    const active = await readConfig(directory);
+    if (!active.layers?.length) throw new Error(rulesError);
+    const origin = await realpath(folder);
+    for (const { name, disabledReason } of active.layers) {
+      if (disabledReason) continue;
+      if (name.type === "project" || name.type === "user") {
+        const root = name.type === "project" ? name.dotCodexFolder : path.dirname(name.file);
+        if ((await realpath(root)) === origin) throw new Error(rulesError);
+      } else if ("file" in name && path.dirname(name.file) === folder) {
+        throw new Error(rulesError);
+      }
+    }
+  }
+
+  // Keep normal startup synchronous. The next line in the same stdout chunk
   // can already contain a notification belonging to the new thread.
   function startTurn(result: ThreadResponse) {
+    if (brokenRules) {
+      void checkRuleSource(brokenRules, result.cwd)
+        .then(() => sendTurn(result))
+        .catch(fail);
+    } else {
+      sendTurn(result);
+    }
+  }
+
+  function sendTurn(result: ThreadResponse) {
     threadId = result.thread.id;
     if (!threadId) throw new Error("Missing App Server thread ID");
     // A title or alternate UUID spelling can resolve to a known thread.
@@ -635,13 +679,41 @@ async function* runConnection(
     const { params } = message;
     if (params && "threadId" in params && params.threadId && params.threadId !== threadId) return;
     if (!started) {
+      // Only drop startup warnings about the caller's own project. A shared
+      // parent can also supply the thread's rules, so keep its warning.
+      if (
+        startParams.cwd &&
+        message.method === "configWarning" &&
+        message.params.summary.startsWith(
+          "Project-local config, hooks, and exec policies are disabled",
+        )
+      ) {
+        const folders = [...message.params.summary.matchAll(/^ +\d+\. (.+[\\/])\.codex\r?$/gm)];
+        if (
+          folders.length &&
+          folders.every(
+            ([, root]) =>
+              (options.serverCwd + path.sep).startsWith(root!) &&
+              !(cwd + path.sep).startsWith(root!),
+          )
+        )
+          return;
+      }
       // Match exec's refusal to run without the user's command rules. App Server
       // reports this as a startup warning and provides no structured error code.
       if (
         message.method === "configWarning" &&
         message.params.summary === "Error parsing rules; custom rules not applied."
       ) {
-        throw new Error("Error loading rules. Fix the custom command rules before running a turn.");
+        const file = message.params.path;
+        if (brokenRules || !(startParams.cwd || requestedThread) || !file || !path.isAbsolute(file))
+          throw new Error(rulesError);
+        const rules = path.dirname(file);
+        const folder = path.dirname(rules);
+        if (path.basename(rules) !== "rules" || path.basename(folder) !== ".codex")
+          throw new Error(rulesError);
+        brokenRules = folder;
+        return;
       }
       if (
         message.method === "configWarning" ||

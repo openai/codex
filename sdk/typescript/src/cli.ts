@@ -40,7 +40,8 @@ export class CodexCli {
   readonly options: CodexOptions;
 
   constructor(options: CodexOptions) {
-    this.options = options;
+    const { baseUrl, apiKey, config, configOverrides, env } = options;
+    this.options = { baseUrl, apiKey, config, configOverrides, env };
     const executable = options.codexPathOverride;
     if (executable) {
       this.executablePath =
@@ -57,7 +58,9 @@ export class CodexCli {
 
   // The account check and the subsequent key login must use the same home,
   // executable and config even if the caller changes process.env meanwhile.
-  prepareAppServer(cwd: string, config: CodexConfigObject) {
+  prepareAppServer(cwd: string, config: CodexConfigObject, serverCwd?: string) {
+    const callerCwd = serverCwd ?? process.cwd();
+    serverCwd ??= cwd;
     const { config: defaults, configOverrides, baseUrl } = this.options;
     const overrides = [
       ...serializeConfigOverrides(defaults ?? {}),
@@ -66,20 +69,43 @@ export class CodexCli {
       ...serializeConfigOverrides(config),
     ];
     const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(this.options.env ?? process.env)) {
+    const source = this.options.env ?? process.env;
+    // A change in key order must not invalidate a running command's launch settings.
+    for (const key of Object.keys(source).sort()) {
+      const value = source[key];
       if (value !== undefined) env[key] = value;
     }
     env[envKey(env, INTERNAL_ORIGINATOR_ENV)] ||= TYPESCRIPT_SDK_ORIGINATOR;
     let executable = this.executablePath;
     // Starting in a project must not redirect credentials or executable lookup into it.
-    if (cwd !== process.cwd()) {
-      for (const name of ["CODEX_HOME", "HOME", "USERPROFILE"]) {
+    if (cwd !== callerCwd) {
+      for (const name of ["CODEX_HOME", "HOME", "USERPROFILE", "CODEX_CA_CERTIFICATE"]) {
         const key = envKey(env, name);
         const value = env[key];
-        if (value) env[key] = resolveCallerPath(value);
+        if (value) env[key] = resolveCallerPath(value, callerCwd);
+      }
+    }
+    // When the server starts in the caller, leave relative paths for credential
+    // helpers to resolve in their configured auth.cwd.
+    if (serverCwd !== callerCwd) {
+      const cert = envKey(env, "SSL_CERT_FILE");
+      if (env[cert]) env[cert] = resolveCallerPath(env[cert], callerCwd);
+      // Node preloads run before a caller-supplied CLI wrapper can change directory.
+      const node = envKey(env, "NODE_OPTIONS");
+      if (env[node]) {
+        env[node] = env[node].replace(
+          /((?:^|\s)(?:--require(?:=|\s+)|-r\s+))(?:"(\.\.?[\\/][^"]+)"|(\.\.?[\\/]\S+))/g,
+          (_, flag, quoted, file) => flag + JSON.stringify(resolveCallerPath(quoted ?? file)),
+        );
       }
       const key = envKey(env, "PATH");
       const dirs = env[key] === undefined ? undefined : resolveSearchPath(env[key]);
+      // POSIX PATH cannot quote a colon without adding search entries.
+      if (dirs && process.platform !== "win32" && dirs.some((dir) => dir.includes(":"))) {
+        throw new Error(
+          "Cannot resolve relative PATH entries from a directory containing ':'. Use an absolute PATH.",
+        );
+      }
       if (dirs) {
         env[key] = dirs
           .map((dir) => (dir.includes(path.delimiter) ? `"${dir}"` : dir))
@@ -93,7 +119,7 @@ export class CodexCli {
       }
     }
     if (this.pathDirs.length) prependPathDirs(env, this.pathDirs);
-    return { executable, overrides, cwd, env };
+    return { executable, overrides, cwd: serverCwd, env };
   }
 
   startAppServer(
@@ -126,17 +152,19 @@ export class CodexCli {
   }
 }
 
-function resolveCallerPath(dir: string): string {
+function resolveCallerPath(dir: string, cwd = process.cwd()): string {
   // Windows considers \home absolute, but its drive changes with the working directory.
-  if (process.platform === "win32") return path.resolve(dir);
+  if (process.platform === "win32") return path.resolve(cwd, dir);
   if (path.isAbsolute(dir)) return dir;
   // POSIX follows symlinks before evaluating .., whereas path.resolve collapses them.
-  if (dir.split("/").includes("..")) return `${process.cwd()}/${dir}`;
-  return path.resolve(dir);
+  if (dir.split("/").includes("..")) return `${cwd}/${dir}`;
+  return path.resolve(cwd, dir);
 }
 
 function resolveSearchPath(searchPath: string): string[] {
-  if (process.platform !== "win32") return searchPath.split(path.delimiter).map(resolveCallerPath);
+  if (process.platform !== "win32") {
+    return searchPath.split(path.delimiter).map((dir) => resolveCallerPath(dir));
+  }
 
   // Like libuv, skip separators inside quoted Windows paths. Strip the quotes
   // before resolving a relative entry against the caller's directory.
