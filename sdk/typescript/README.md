@@ -197,6 +197,14 @@ const thread = codex.startThread({
 });
 ```
 
+In `additionalDirectories`, `~` and `~/` use the CLI child's home directory. If you supply a
+custom `env`, include `HOME` (`USERPROFILE` on Windows) or pass absolute paths.
+
+If `workingDirectory` is a symlink, the SDK uses the path you supplied to resolve relative
+write permissions. If the link and its target load different project settings or different
+`.codex` directories, the SDK stops before starting the thread. Even an empty config file
+can sit next to command rules. Set `workingDirectory` directly to the intended project.
+
 ### Controlling the Codex CLI environment
 
 By default, the Codex CLI inherits the Node.js process environment. Provide the optional `env` parameter when instantiating the

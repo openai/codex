@@ -1,12 +1,13 @@
+import { realpath } from "node:fs/promises";
+import path from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import { types } from "node:util";
+import { isDeepStrictEqual, types } from "node:util";
 
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
 import type { SandboxPolicy } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/SandboxPolicy";
-import type { ThreadReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadReadResponse";
 import { appServerApiKey, authenticateAppServer } from "./appServerAuth";
 import { AppServerEvents } from "./appServerEvents";
 import { AppServerGoals } from "./appServerGoals";
@@ -32,10 +33,67 @@ type Message =
 
 type ThreadResponse = {
   thread: { id: string };
+  cwd: string;
   sandbox: SandboxPolicy;
+  activePermissionProfile?: { id: string } | null;
   runtimeWorkspaceRoots?: string[];
   collaborationMode?: { mode: string } | null;
 };
+
+// Only path settings can change spelling. Compare instructions and other strings literally.
+const projectPathSettings = new Set([
+  "model_instructions_file",
+  "experimental_compact_prompt_file",
+  "js_repl_node_path",
+  "js_repl_node_module_dirs",
+  "log_dir",
+  "sqlite_home",
+  "sandbox_workspace_write.writable_roots",
+  "skills.config.path",
+]);
+
+function projectLayers({ layers }: ConfigReadResponse) {
+  return (layers ?? []).flatMap(({ name, config, disabledReason }) =>
+    name.type === "project" && !disabledReason ? [{ folder: name.dotCodexFolder, config }] : [],
+  );
+}
+
+async function sameProjectConfig(logical: ConfigReadResponse, physical: ConfigReadResponse) {
+  const projects = projectLayers(logical);
+  const targets = projectLayers(physical);
+  if (projects.length !== targets.length) return false;
+  for (const [index, { folder, config }] of projects.entries()) {
+    const target = targets[index]!;
+    // Project rules and hooks can differ even when the config files are empty.
+    if ((await realpath(folder)) !== (await realpath(target.folder))) return false;
+    if (isDeepStrictEqual(config, target.config)) continue;
+
+    // App Server resolves paths relative to .codex, including paths outside the cwd.
+    // Only substitute the verified project prefix. Its parent may differ through a link.
+    const root = path.dirname(folder);
+    const resolved = await realpath(root);
+    const normalize = (value: unknown, field = ""): unknown => {
+      if (Array.isArray(value)) return value.map((item) => normalize(item, field));
+      if (value && typeof value === "object") {
+        return Object.fromEntries(
+          Object.entries(value).map(([key, item]) => [
+            key,
+            normalize(item, field ? field + "." + key : key),
+          ]),
+        );
+      }
+      if (!projectPathSettings.has(field) && !/^agents\.[^.]+\.config_file$/.test(field))
+        return value;
+      if (typeof value !== "string" || path.normalize(value) !== value) return value;
+      if (value === root) return resolved;
+      return value.startsWith(root + path.sep)
+        ? path.join(resolved, value.slice(root.length))
+        : value;
+    };
+    if (!isDeepStrictEqual(normalize(config), normalize(target.config))) return false;
+  }
+  return true;
+}
 
 // serde_json drops a whole line without replying on invalid Unicode or excessive nesting.
 function serializeRequest(message: unknown) {
@@ -93,6 +151,7 @@ export async function* runAppServerTurn(
     input,
     thread,
     turn,
+    cli.options.env,
   );
   const apiKey = appServerApiKey(cli.options);
   if (signal?.aborted) throw abortError(signal);
@@ -125,6 +184,7 @@ export async function* runAppServerTurn(
   type ToolCall = Extract<ServerRequest, { method: "item/tool/call" }>;
   const beforeTurnReply: (ServerNotification | ToolCall)[] = [];
   let threadId: string | null = null;
+  let writableRoots: string[] | undefined;
   let turnId: string | undefined;
   let goals: AppServerGoals | undefined;
   let forceClose: NodeJS.Timeout | undefined;
@@ -206,37 +266,66 @@ export async function* runAppServerTurn(
     send({ method: "initialized" });
     const resumeId = await resolveThreadId(requestedThread, cwd, request);
     threadId = resumeId;
-    let overrides = {};
+    // A child process starts in the physical cwd. Resolve caller-supplied roots
+    // against the logical path even on the first turn through a symlink.
+    const logicalCwd = resumeParams.cwd;
+    const linkedDirectory = logicalCwd != null && logicalCwd !== cwd;
+    const includeLayers = resumeId !== null || linkedDirectory;
+    const readConfig = (directory?: string | null) =>
+      request("config/read", {
+        includeLayers,
+        excludeOrigins: true,
+        cwd: directory,
+      }) as Promise<ConfigReadResponse>;
+    let overrides: typeof resumeParams = {};
     if (
       apiKey ||
-      (resumeId &&
+      linkedDirectory ||
+      (includeLayers &&
         (cli.options.config ||
           cli.options.configOverrides?.length ||
           thread.networkAccessEnabled !== undefined))
     ) {
-      const settings = (await request("config/read", {
-        includeLayers: resumeId !== null,
-        excludeOrigins: true,
-      })) as ConfigReadResponse;
+      const settings = await readConfig(includeLayers ? resumeParams.cwd : undefined);
+      if (!resumeId && linkedDirectory) {
+        // Starting with an explicit cwd could implicitly trust a project. Refuse to
+        // run under another project's policy when spawning in the physical cwd.
+        const physical = await readConfig(cwd);
+        if (!(await sameProjectConfig(settings, physical))) {
+          throw new Error(
+            "The working directory and its symlink target load different Codex project settings. Set workingDirectory to the intended project directly.",
+          );
+        }
+      }
       if (apiKey) await authenticateAppServer(apiKey, request, settings);
-      if (resumeId) {
-        const resumeDirectory = async () => {
-          if (thread.workingDirectory) return cwd;
-          const saved = (await request("thread/read", {
-            threadId: resumeId,
-            includeTurns: false,
-          })) as ThreadReadResponse;
-          return saved.thread.cwd;
-        };
-        overrides = await resumeOverrides(settings, resumeDirectory, thread.sandboxMode);
+      if (includeLayers) {
+        const resolved = resumeOverrides(settings, thread.sandboxMode);
+        if (resumeId) {
+          overrides = resolved.params;
+          writableRoots = resolved.writableRoots;
+        } else if (resolved.writableRoots) {
+          // Correct a symlink-relative root before the server grants the physical sibling.
+          startParams.config = { "sandbox_workspace_write.writable_roots": resolved.writableRoots };
+        }
       }
     }
     if (resumeId !== null) {
-      send({
-        id: "thread/resume",
-        method: "thread/resume",
-        params: { ...overrides, ...resumeParams, excludeTurns: true, threadId: resumeId },
-      });
+      const params = { ...overrides, ...resumeParams, excludeTurns: true, threadId: resumeId };
+      if (!resumeParams.cwd && writableRoots?.length) {
+        // thread/read canonicalizes symlinks. Only thread/resume returns the logical cwd.
+        // Let the server resolve the launch flags there before replacing saved roots.
+        delete params.config?.["sandbox_workspace_write.writable_roots"];
+        const result = (await request("thread/resume", params)) as ThreadResponse;
+        if (!result.activePermissionProfile) {
+          writableRoots = resumeOverrides(
+            await readConfig(result.cwd),
+            thread.sandboxMode,
+          ).writableRoots;
+        }
+        startTurn(result);
+      } else {
+        send({ id: "thread/resume", method: "thread/resume", params });
+      }
     } else {
       send({
         id: "thread/start",
@@ -255,11 +344,17 @@ export async function* runAppServerTurn(
   function startTurn(result: ThreadResponse) {
     threadId = result.thread.id;
     if (!threadId) throw new Error("Missing App Server thread ID");
+    // Named profiles ignore legacy writable_roots, including on a fresh resume.
+    const replacementRoots =
+      writableRoots && !result.activePermissionProfile ? [result.cwd, ...writableRoots] : undefined;
     // A rejected first prompt leaves no saved thread to resume on retry.
     const line = encode({
       id: "turn/start",
       method: "turn/start",
-      params: { ...turnParams(result.runtimeWorkspaceRoots, result.sandbox), threadId },
+      params: {
+        ...turnParams(result.runtimeWorkspaceRoots, result.sandbox, replacementRoots),
+        threadId,
+      },
     });
     if (!line || finished) return;
     goals = new AppServerGoals(

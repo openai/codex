@@ -314,18 +314,18 @@ it("looks up a flag-like title across pages and sends images on turn/start", asy
   });
   expect(requests.find((r) => r.method === "turn/start")?.params).toMatchObject({
     input: [
-      { type: "localImage", path: expect.stringContaining("img.png") },
+      { type: "localImage", path: "img.png" },
       { type: "text", text: "Hello" },
     ],
   });
 });
 
 it.each([
-  { firstMessage: "A", name: null, olderMessage: "A" },
+  { firstMessage: "A", name: null, olderMessage: "AA" },
   { firstMessage: "A", name: "A", olderMessage: "AA" },
   { firstMessage: "B", name: "A", olderMessage: "AA" },
 ])(
-  "resumes the newest clear title or a unique display name ($firstMessage, $name, $olderMessage)",
+  "resumes a unique title or display name ($firstMessage, $name, $olderMessage)",
   async ({ firstMessage, name, olderMessage }) => {
     const { history, requests, thread } = fakeServer("A");
     history.push(
@@ -342,6 +342,27 @@ it.each([
 );
 
 it.each([
+  { firstMessage: "\uFEFFdiagnose", title: "diagnose", expected: "thread" },
+  { firstMessage: "\uFEFFdiagnose", title: "\uFEFFdiagnose", expected: "saved" },
+  { firstMessage: "\u0085diagnose\u0085", title: "diagnose", expected: "saved" },
+])(
+  "matches saved title whitespace like the CLI ($firstMessage, $title)",
+  async ({ firstMessage, title, expected }) => {
+    const { history, requests, thread } = fakeServer(title);
+    history.push({ id: "saved", name: null, firstMessage, historyMode: "legacy" });
+    const { events } = await thread.runStreamed("Follow up");
+    await events.next();
+    await events.return(undefined);
+    expect(requests.find((r) => r.method === "turn/start")?.params).toMatchObject({
+      threadId: expected,
+    });
+  },
+);
+
+it.each([
+  // A matching opening message on the first page does not rule out a second match.
+  { value: "A", name: null, preview: "A", historyMode: "paginated" },
+  { value: "A", name: null, preview: "A", historyMode: "legacy" },
   // A rename before migration changes the stored title. A later one changes only the name.
   { value: "A", name: "B", preview: "A", historyMode: "paginated" },
   { value: "B", name: "B", preview: "A", historyMode: "paginated" },

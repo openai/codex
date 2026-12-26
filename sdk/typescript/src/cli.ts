@@ -37,10 +37,9 @@ export class CodexCli {
     this.options = options;
     const executable = options.codexPathOverride;
     if (executable) {
-      // Preserve relative overrides when the server starts in a different working directory.
       this.executablePath =
         executable.includes("/") || executable.includes(path.sep)
-          ? path.resolve(executable)
+          ? resolveCallerPath(executable)
           : executable;
       this.pathDirs = [];
     } else {
@@ -103,7 +102,11 @@ export class CodexCli {
 
 function resolveCallerPath(dir: string): string {
   // Windows considers \home absolute, but its drive changes with the working directory.
-  return process.platform === "win32" || !path.isAbsolute(dir) ? path.resolve(dir) : dir;
+  if (process.platform === "win32") return path.resolve(dir);
+  if (path.isAbsolute(dir)) return dir;
+  // POSIX follows symlinks before evaluating .., whereas path.resolve collapses them.
+  if (dir.split("/").includes("..")) return `${process.cwd()}/${dir}`;
+  return path.resolve(dir);
 }
 
 function resolveSearchPath(searchPath: string): string[] {

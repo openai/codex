@@ -42,7 +42,7 @@ export async function resolveThreadId(
       "unknown",
     ],
   };
-  let displayNameMatch: string | null = null;
+  let match: string | null = null;
   do {
     const page = (await request("thread/list", params)) as ThreadListResponse;
     // searchTerm also matches previews and substrings. A goal or image preview
@@ -51,29 +51,35 @@ export async function resolveThreadId(
       // A name can come from the legacy index or a rename before or after
       // migration. None of those fields reliably identifies the stored title.
       if (thread.name !== null) {
-        if (thread.name !== value || displayNameMatch !== null) throw ambiguousTitle();
-        // Check later pages for competing titles before resuming by name.
-        displayNameMatch = thread.id;
-        continue;
+        if (thread.name !== value) throw ambiguousTitle();
+      } else {
+        const matchesTitle = (await firstMessageTitle(thread.id, request)) === value;
+        // Legacy listings hide a name equal to the preview. A goal or image
+        // can supply that preview before the first text message sets the title.
+        if (
+          thread.historyMode === "legacy" &&
+          (trimTitle(thread.preview) === value) !== matchesTitle
+        ) {
+          throw ambiguousTitle();
+        }
+        if (!matchesTitle) continue;
       }
-
-      const matchesTitle = (await firstMessageTitle(thread.id, request)) === value;
-      // Legacy listings hide a name equal to the preview. A goal or image
-      // can supply that preview before the first text message sets the title.
-      if (thread.historyMode === "legacy" && (thread.preview.trim() === value) !== matchesTitle) {
-        throw ambiguousTitle();
-      }
-      if (!matchesTitle) continue;
-      if (displayNameMatch !== null) throw ambiguousTitle();
-      return thread.id;
+      // An opening message can collide with another title on a later page.
+      if (match !== null && match !== thread.id) throw ambiguousTitle();
+      match = thread.id;
     }
     params.cursor = page.nextCursor;
   } while (params.cursor);
-  return displayNameMatch;
+  return match;
 }
 
 function ambiguousTitle() {
   return new Error("Ambiguous thread title. Pass the thread ID to resumeThread().");
+}
+
+// Rust's str::trim preserves a BOM and removes NEXT LINE. JavaScript does the opposite.
+function trimTitle(text: string) {
+  return text.match(/\P{White_Space}(?:.*\P{White_Space})?/su)?.[0] ?? "";
 }
 
 // The local store derives the initial title from the first nonempty user text.
@@ -93,7 +99,7 @@ async function firstMessageTitle(threadId: string, request: Request) {
         const text = item.content
           .map((input) => (input.type === "text" ? input.text : ""))
           .join("");
-        const title = text.replace(/^[\s\S]*?## My request for Codex:/, "").trim();
+        const title = trimTitle(text.replace(/^[\s\S]*?## My request for Codex:/, ""));
         if (title) return title;
       }
     }

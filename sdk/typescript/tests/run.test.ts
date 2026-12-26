@@ -688,11 +688,23 @@ describe("Codex", () => {
     });
 
     const { params, restore } = appServerSpy();
-    const { client, cleanup } = createMockClient(url);
+    const home = process.env.CODEX_HOME!;
+    const { client, cleanup } = createTestClient({
+      baseUrl: url,
+      config: { sandbox_workspace_write: { writable_roots: [] } },
+      env: { HOME: home, USERPROFILE: home },
+    });
 
     try {
       const thread = client.startThread({
-        additionalDirectories: ["../backend", "/tmp/shared"],
+        additionalDirectories: [
+          "../backend",
+          "/tmp/shared",
+          "~",
+          "~/shared",
+          "~//shared",
+          "~other",
+        ],
       });
       await thread.run("test additional dirs");
 
@@ -702,6 +714,9 @@ describe("Codex", () => {
             process.cwd(),
             path.resolve("../backend"),
             path.resolve("/tmp/shared"),
+            home,
+            path.join(home, "shared"),
+            path.resolve("~other"),
           ],
         },
       ]);
@@ -762,6 +777,12 @@ describe("Codex", () => {
   });
   it.each([
     { kind: "string", input: "😀 and " + "😀".slice(0, 1), expected: "😀 and \uFFFD" },
+    { kind: "double BOM", input: "\uFEFF\uFEFF", expected: "\uFEFF" },
+    {
+      kind: "BOM-prefixed",
+      input: "\uFEFF  hello\n\uFEFFthere  ",
+      expected: "  hello\n\uFEFFthere  ",
+    },
     {
       kind: "structured",
       input: [
@@ -770,7 +791,7 @@ describe("Codex", () => {
       ],
       expected: "\uFFFD\n\n😀",
     },
-  ])("replaces only unpaired surrogates in a $kind prompt", async ({ input, expected }) => {
+  ])("matches exec's UTF-8 decoding for a $kind prompt", async ({ input, expected }) => {
     const { url, close, requests } = await startResponsesTestProxy({
       responseBodies: [sse(responseStarted(), assistantMessage("ok"), responseCompleted())],
     });
@@ -814,6 +835,45 @@ describe("Codex", () => {
       await close();
     }
   });
+  const itWithSymlinks = process.platform === "win32" ? it.skip : it;
+  itWithSymlinks(
+    "keeps caller-relative image bytes and paths in another working directory",
+    async () => {
+      const home = fs.realpathSync(process.env.CODEX_HOME!);
+      const project = path.join(home, "project");
+      fs.mkdirSync(project);
+      fs.mkdirSync(path.join(home, "photos", "child"), { recursive: true });
+      fs.symlinkSync("photos/child", path.join(home, "link"));
+      const png =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      const image = path.join(home, "photos", "image.png");
+      fs.writeFileSync(image, Buffer.from(png, "base64"));
+      fs.writeFileSync(path.join(home, "image.png"), "decoy");
+      const { url, close, requests } = await startResponsesTestProxy({
+        responseBodies: [sse(responseStarted(), assistantMessage("ok"), responseCompleted())],
+      });
+      const { client, cleanup } = createMockClient(url);
+      try {
+        const thread = client.startThread({ workingDirectory: project, skipGitRepoCheck: true });
+        const relative = path.relative(process.cwd(), home) + "/link/../image.png";
+        await thread.run([
+          { type: "local_image", path: relative },
+          { type: "local_image", path: image },
+          { type: "text", text: "Describe" },
+        ]);
+        const content = requests[0]?.json.input.at(-1)?.content;
+        expect(content?.[1]?.type).toBe("input_image");
+        expect(content?.[1]).toEqual(content?.[4]);
+        expect(content?.[0]?.text).toContain("link/../image.png");
+        expect(content?.[0]?.text).not.toContain('path="/');
+        expect(content?.[0]?.text).not.toContain(process.cwd());
+      } finally {
+        cleanup();
+        await close();
+      }
+    },
+  );
+
   it("forwards images to App Server", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,

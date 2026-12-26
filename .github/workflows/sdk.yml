@@ -80,12 +80,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Linux bwrap build dependencies
+      - name: Install Bubblewrap and its build dependencies
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -y
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libcap-dev
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends pkg-config libcap-dev bubblewrap
 
       - name: Setup pnpm
         uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
