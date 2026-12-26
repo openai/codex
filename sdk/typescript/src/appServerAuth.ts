@@ -1,4 +1,4 @@
-import { lstat } from "node:fs/promises";
+import { lstat, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { GetAuthStatusResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/GetAuthStatusResponse";
@@ -126,9 +126,14 @@ export function configuredProvider(
   provider = config.model_provider,
 ) {
   const providers = config.model_providers;
-  if (!provider || provider === "openai" || !isObject(providers)) return;
-  const entry = providers[provider];
-  if (isObject(entry)) return entry;
+  if (!provider || provider === "openai") return;
+  const entry = isObject(providers) ? providers[provider] : undefined;
+  const settings = isObject(entry) ? entry : undefined;
+  // config/read returns overrides, while Bedrock also uses AWS without an explicit aws table.
+  if (provider === "amazon-bedrock" || provider === "amazon-bedrock-runtime") {
+    return { ...settings, aws: settings?.aws ?? {} };
+  }
+  return settings;
 }
 
 // Send login-only keys over stdin. Putting the key in the CLI environment
@@ -160,6 +165,127 @@ export function providerKeyConfig(
     ...providers,
     [name]: { ...(isObject(selected) ? selected : {}), http_headers: headers },
   };
+}
+
+function hasCommand(value: JsonValue | undefined) {
+  return isObject(value) && typeof value.command === "string";
+}
+
+function usesKeyHeader(headers: JsonValue | undefined) {
+  return isObject(headers) && Object.values(headers).includes("CODEX_API_KEY");
+}
+
+function mcpNeedsEnvironmentKey({ config: { mcp_servers: servers }, layers }: ConfigReadResponse) {
+  if (!isObject(servers)) return false;
+  return Object.entries(servers).some(([name, server]) => {
+    if (!isObject(server) || server.enabled === false) return false;
+    if (server.bearer_token_env_var === "CODEX_API_KEY" || usesKeyHeader(server.env_http_headers))
+      return true;
+    if (typeof server.http_headers_helper === "string") {
+      // config/read merges the grant even if a higher layer revoked it by changing the URL or helper.
+      for (const { config, disabledReason } of layers ?? []) {
+        if (disabledReason || !isObject(config) || !isObject(config.mcp_servers)) continue;
+        const entry = config.mcp_servers[name];
+        if (!isObject(entry)) continue;
+        const vars = entry.http_headers_helper_env_vars;
+        if (
+          entry.url === undefined &&
+          entry.http_headers_helper === undefined &&
+          vars === undefined
+        )
+          continue;
+        return (
+          entry.url === server.url &&
+          entry.http_headers_helper === server.http_headers_helper &&
+          Array.isArray(vars) &&
+          vars.some(isApiKeyVariable)
+        );
+      }
+    }
+    return (
+      Array.isArray(server.env_vars) &&
+      server.env_vars.some((entry) =>
+        isObject(entry)
+          ? entry.name === "CODEX_API_KEY" && entry.source !== "remote"
+          : entry === "CODEX_API_KEY",
+      )
+    );
+  });
+}
+
+async function awsUsesCredentialProcess(
+  profile: JsonValue | undefined,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+) {
+  const get = (name: string) => env[envKey(env, name)];
+  // Bedrock only consults the default profile after checking direct credentials.
+  if (
+    profile == null &&
+    (get("AWS_BEARER_TOKEN_BEDROCK")?.trim() ||
+      (get("AWS_ACCESS_KEY_ID")?.trim() && get("AWS_SECRET_ACCESS_KEY")?.trim()))
+  )
+    return false;
+  const home = get(process.platform === "win32" ? "USERPROFILE" : "HOME");
+  const name = profile ?? get("AWS_PROFILE") ?? "default";
+  for (const [variable, file] of [
+    ["AWS_CONFIG_FILE", "config"],
+    ["AWS_SHARED_CREDENTIALS_FILE", "credentials"],
+  ] as const) {
+    const source = get(variable) ?? (home && path.join(home, ".aws", file));
+    if (!source) continue;
+    const location = path.isAbsolute(source) ? source : `${cwd}${path.sep}${source}`;
+    try {
+      if (!(await stat(location)).isFile()) continue;
+      const target = file === "config" ? `profile ${name}` : name;
+      let section;
+      let found = false;
+      let defaultProcess = false;
+      for (const line of (await readFile(location, "utf8")).split("\n")) {
+        if (line.trimStart().startsWith("[")) {
+          section = /^\s*\[([^\]]*)\]\s*(?:[#;].*)?$/
+            .exec(line)?.[1]
+            ?.trim()
+            .replace(/^profile\s+/, "profile ");
+          found ||= section === target;
+        } else if (/^\s*credential_process\s*=\s*\S/i.test(line)) {
+          if (section === target) return true;
+          if (section === "default") defaultProcess = true;
+        }
+      }
+      // In the config file [profile default] shadows [default], in either order.
+      if (!found && name === "default" && defaultProcess) return true;
+    } catch {
+      // A missing or unreadable profile is not a reason to expose the key.
+    }
+  }
+  return false;
+}
+
+export async function providerNeedsEnvironmentKey(
+  provider: ReturnType<typeof configuredProvider>,
+  apiKey: string,
+  env: NodeJS.ProcessEnv,
+  settings?: ConfigReadResponse,
+  cwd = process.cwd(),
+) {
+  if (isApiKeyVariable(provider?.env_key)) return true;
+  // Never turn a login-only key into an environment variable for a header or helper.
+  if (env[envKey(env, "CODEX_API_KEY")]?.trim() !== apiKey) return false;
+  if (settings && mcpNeedsEnvironmentKey(settings)) return true;
+  if (!provider) return false;
+  const { aws, gateway_oauth: gateway } = provider;
+  if (
+    hasCommand(provider.auth) ||
+    (isObject(provider.env_http_headers) &&
+      Object.values(provider.env_http_headers).some(isApiKeyVariable))
+  )
+    return true;
+  if (isObject(gateway) && hasCommand(gateway.credential_export)) return true;
+  return (
+    isObject(aws) &&
+    (hasCommand(aws.credential_export) || awsUsesCredentialProcess(aws.profile, env, cwd))
+  );
 }
 
 export function requireEphemeralStore({ config }: { config: Record<string, unknown> }) {

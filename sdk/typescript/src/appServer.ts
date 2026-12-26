@@ -14,10 +14,10 @@ import {
   authenticateAppServer,
   checkCredentialStore,
   configuredProvider,
-  isApiKeyVariable,
   providerKeyConfig,
   requireEphemeralStore,
   needsEnvironmentLogin,
+  providerNeedsEnvironmentKey,
 } from "./appServerAuth";
 import {
   AppServerConnection,
@@ -185,7 +185,7 @@ export async function* runAppServerTurn(
   const server = new AppServerConnection(cli.startAppServer(launch, initialKey), settings);
   const next = yield* runConnection(context, server, {
     apiKey: initialKey,
-    checkEnvironment: !!apiKey,
+    checkEnvironment: apiKey ? launch.env : undefined,
   });
   if (!next) return;
   if (signal?.aborted) throw abortError(signal);
@@ -222,7 +222,7 @@ async function* runConnection(
     apiKey,
     checkEnvironment,
     restart,
-  }: { apiKey?: string; checkEnvironment?: boolean; restart?: Restart },
+  }: { apiKey?: string; checkEnvironment?: NodeJS.ProcessEnv; restart?: Restart },
 ): AsyncGenerator<ThreadEvent, Restart | AppServerConnection | undefined> {
   const { signal } = turn;
   const { cwd, startParams, resumeParams, turnParams } = options;
@@ -393,6 +393,8 @@ async function* runConnection(
     const checkTrust = !resumeId && !!startParams.cwd && thread.sandboxMode !== "read-only";
     const includeLayers = resumeId !== null || linkedDirectory || checkTrust;
     let overrides: typeof resumeParams = {};
+    const followUpModel = session.hasStarted && !thread.modelReasoningEffort && resumeParams.model;
+    let savedModel: string | null | undefined;
     // Check the restored project's credential store before login. A second
     // resume just to discover that path would also start MCP servers twice.
     const deferredKey = restart?.deferLogin ? apiKey : undefined;
@@ -401,6 +403,7 @@ async function* runConnection(
       checkEnvironment ||
       checkTrust ||
       linkedDirectory ||
+      followUpModel ||
       (includeLayers &&
         (cli.options.config ||
           cli.options.configOverrides?.length ||
@@ -408,13 +411,14 @@ async function* runConnection(
     ) {
       let directory = restart?.directory ?? resumeParams.cwd ?? cwd;
       let savedProvider: string | undefined;
-      if (resumeId && !restart && (checkEnvironment || !thread.workingDirectory)) {
+      if (resumeId) {
         const saved = (await request("thread/read", {
           threadId: resumeId,
           includeTurns: false,
         })) as ThreadReadResponse;
         savedProvider = saved.thread.modelProvider;
-        if (!thread.workingDirectory) directory = saved.thread.cwd;
+        savedModel = saved.thread.model;
+        if (!thread.workingDirectory && !restart) directory = saved.thread.cwd;
       }
 
       const settings = await readConfig(directory, includeLayers || !!apiKey);
@@ -432,6 +436,11 @@ async function* runConnection(
         const resolved = resumeOverrides(settings, thread.sandboxMode);
         if (resumeId) {
           overrides = resolved.params;
+          // Repeating the provider, model or effort can reset other saved settings.
+          if (overrides.modelProvider === savedProvider) delete overrides.modelProvider;
+          if (overrides.model === savedModel) delete overrides.model;
+          if (overrides.config?.model_reasoning_effort && savedModel)
+            overrides.model ??= savedModel;
           writableRoots = resolved.writableRoots;
         } else if (resolved.writableRoots) {
           // Correct a symlink-relative root before the server grants the physical sibling.
@@ -451,7 +460,13 @@ async function* runConnection(
         // App Server uses a provider's own bearer credentials before account
         // auth. Keep the workspace login and its policies in that case.
         const needsKey = apiKey
-          ? isApiKeyVariable(provider?.env_key)
+          ? await providerNeedsEnvironmentKey(
+              provider,
+              apiKey,
+              checkEnvironment,
+              settings,
+              options.serverCwd,
+            )
           : provider?.requires_openai_auth !== false &&
             typeof provider?.env_key !== "string" &&
             typeof provider?.experimental_bearer_token !== "string" &&
@@ -479,6 +494,9 @@ async function* runConnection(
     }
     if (resumeId !== null) {
       const params = { ...overrides, ...resumeParams, excludeTurns: true, threadId: resumeId };
+      // Repeating the thread's model on a follow-up resets its saved effort to the current default.
+      if (followUpModel && followUpModel === savedModel && !params.config?.model_reasoning_effort)
+        delete params.model;
       if (!resumeParams.cwd && (writableRoots?.length || deferredKey)) {
         // thread/read canonicalizes symlinks. Only thread/resume returns the logical cwd.
         // Let the server resolve the launch flags there before replacing saved roots.

@@ -190,6 +190,7 @@ export class AppServerConnection {
 /** Only idle servers are shared by handles for the same thread on one Codex client. */
 export class AppServerSession {
   generation = 0;
+  hasStarted = false;
   private readonly closing = new Set<Promise<void>>();
 
   constructor(
@@ -198,6 +199,7 @@ export class AppServerSession {
   ) {}
 
   select(threadId: string) {
+    this.hasStarted = true;
     if (threadId !== this.threadId) {
       this.closeOwned();
       this.threadId = threadId;

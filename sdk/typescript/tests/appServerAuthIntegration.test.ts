@@ -537,3 +537,91 @@ it.each([
   },
   25000,
 );
+
+async function startAndResume(flag: string, apiKey?: string) {
+  const home = process.env.CODEX_HOME!;
+  const proxy = await startResponsesTestProxy({
+    responseBodies: ["first", "second"].map((id) =>
+      sse(responseStarted(id), assistantMessage("Hi"), responseCompleted(id)),
+    ),
+  });
+  try {
+    await writeFile(
+      path.join(home, "config.toml"),
+      `model = "gpt-5.4"
+model_provider = "mock"
+model_reasoning_effort = "medium"
+[model_providers.mock]
+name = "Mock"
+wire_api = "responses"
+base_url = "${proxy.url}"
+`,
+    );
+    const client = () =>
+      createTestClient({
+        apiKey,
+        inheritEnv: false,
+        env: {
+          HOME: home,
+          CODEX_HOME: home,
+          PATH: process.env.PATH ?? "",
+          ...(apiKey ? { CODEX_API_KEY: apiKey } : {}),
+        },
+        configOverrides: [flag],
+      }).client;
+    const thread = client().startThread({ model: "gpt-5.2", modelReasoningEffort: "high" });
+    await thread.run("first");
+    await thread.close();
+    const resumed = client().resumeThread(thread.id!, { workingDirectory: process.cwd() });
+    await resumed.run("second");
+    await resumed.close();
+    return proxy.requests;
+  } finally {
+    await proxy.close();
+  }
+}
+
+const printApiKey = `{ command = ${JSON.stringify(process.execPath)}, args = ["-e", "console.log(process.env.CODEX_API_KEY ?? 'missing')"] }`;
+
+it.each([
+  {
+    name: "provider header",
+    flag: 'model_providers.mock.env_http_headers = { "X-Provider-Key" = "CODEX_API_KEY" }',
+    header: "x-provider-key",
+    keys: ["matching", " matching "],
+    expected: "matching",
+  },
+  {
+    name: "auth command",
+    flag: `model_providers.mock.auth = ${printApiKey}`,
+    header: "authorization",
+    keys: ["matching", "matching\n"],
+    expected: "Bearer matching",
+  },
+  {
+    name: "gateway credential exporter",
+    flag: `model_providers.mock.gateway_oauth.credential_export = ${printApiKey}`,
+    header: "authorization",
+    keys: ["matching"],
+    expected: "Bearer matching",
+  },
+])(
+  "restores an inherited copy of the explicit key for the $name",
+  async ({ flag, header, keys, expected }) => {
+    for (const key of keys) {
+      const requests = await startAndResume(flag, key);
+      expect(requests.map((request) => request.headers[header])).toEqual([expected, expected]);
+    }
+  },
+  20000,
+);
+
+it.each(['model_provider="mock"', 'model_reasoning_effort="high"', 'model="gpt-5.2"'])(
+  "keeps the saved model and effort when the client repeats %s",
+  async (flag) => {
+    const requests = await startAndResume(flag);
+    const expected = { model: "gpt-5.2", reasoning: { effort: "high" } };
+    expect(requests.map((request) => request.json)).toMatchObject([expected, expected]);
+  },
+  20000,
+);

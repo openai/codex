@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "@jest/globals";
 
-import { appServerApiKey, isApiKeyVariable } from "../src/appServerAuth";
+import { appServerApiKey, providerNeedsEnvironmentKey } from "../src/appServerAuth";
 import { CodexCli, prependPathDirs, resolveNativePackage } from "../src/cli";
 import type { CodexConfigObject } from "../src/codexOptions";
 
@@ -273,7 +273,7 @@ describe("CodexCli", () => {
     }
   });
 
-  it.each(["linux", "win32"])("resolves environment names as Node does on %s", (platform) => {
+  it.each(["linux", "win32"])("resolves environment names as Node does on %s", async (platform) => {
     spawnMock.mockClear();
     const env = {
       Codex_Home: "./.runtime",
@@ -287,7 +287,11 @@ describe("CodexCli", () => {
     Object.defineProperty(process, "platform", { value: platform });
     try {
       const cli = new CodexCli({ codexPathOverride: "./bin/codex", env });
-      expect(isApiKeyVariable("codex_api_key")).toBe(platform === "win32");
+      expect(await providerNeedsEnvironmentKey({ env_key: "codex_api_key" }, "login", {})).toBe(
+        platform === "win32",
+      );
+      const header = { env_http_headers: { "api-key": "codex_api_key" } };
+      expect(await providerNeedsEnvironmentKey(header, "from-env", env)).toBe(platform === "win32");
       const key = appServerApiKey(cli.options);
       expect(key).toBe(platform === "win32" ? "from-env" : undefined);
       cli.startAppServer(cli.prepareAppServer(path.resolve("project"), {}));

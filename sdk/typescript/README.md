@@ -260,8 +260,13 @@ it signs in with an inherited key or sends your prompt. To check the project bef
 resuming, pass its path as `workingDirectory`.
 
 To use a key instead, pass `apiKey` to `new Codex()`. This starts a separate API key session
-without the saved workspace's policies. For OpenAI, the SDK removes `CODEX_API_KEY`
-before it starts the CLI and sends the key to App Server over standard input.
+without the saved workspace's policies. For OpenAI, the SDK sends the key to App Server
+over standard input. By default, it removes `CODEX_API_KEY` from the CLI environment.
+
+If `CODEX_API_KEY` already matches `apiKey`, the SDK keeps it in the CLI environment
+when an enabled MCP server requests it or a provider uses it for a header or credential
+helper. This includes an AWS profile with a `credential_process`. To keep the key private
+from other commands, pass only `apiKey` and give the helper a separate variable.
 
 If a custom provider supplies its own key through `env_key` or `experimental_bearer_token`,
 the SDK keeps the saved login when you omit `apiKey`. This also applies when the provider
@@ -321,9 +326,9 @@ You can keep using `run()` and `runStreamed()`. Check these settings when you sw
   that behavior, so strict TypeScript can reject code that checks only `!== undefined`.
   Use `!= null` before reading any of these three values. This works with both versions.
 - **API keys.** The SDK leaves your saved login unchanged. Wrappers for the OpenAI provider
-  no longer receive `apiKey` in the environment. If your organization blocks in-memory
-  credential storage, the API key login fails. Omit both `apiKey` and `CODEX_API_KEY` to use
-  your saved login.
+  no longer receive `apiKey` in the environment by default. If your organization blocks
+  in-memory credential storage, the API key login fails. Omit both `apiKey` and
+  `CODEX_API_KEY` to use your saved login.
 - **Network restrictions.** If you set `networkAccessEnabled: false` and the effective sandbox
   still allows network access, the SDK rejects the turn before sending your prompt. Set
   `sandboxMode` explicitly when starting or resuming the thread.

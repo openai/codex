@@ -324,6 +324,32 @@ trust_level = "trusted"
   }
 }, 30000);
 
+it("keeps the saved effort on follow-ups when the default changes", async () => {
+  const file = path.join(process.env.CODEX_HOME!, "config.toml");
+  const proxy = await startResponsesTestProxy({
+    responseBodies: ["first", "next", "resume", "new"].map((id) =>
+      sse(responseStarted(id), assistantMessage("ok"), responseCompleted(id)),
+    ),
+  });
+  const { client, cleanup } = createTestClient({ baseUrl: proxy.url });
+  try {
+    const options = { model: "gpt-5.2" };
+    await writeFile(file, 'model_reasoning_effort = "medium"\n');
+    const thread = client.startThread(options);
+    await thread.run("first");
+    await writeFile(file, 'model_reasoning_effort = "high"\n');
+    await thread.run("next");
+    await client.resumeThread(thread.id!, options).run("resume");
+    await client.startThread(options).run("new");
+    expect(proxy.requests.map((request) => request.json)).toMatchObject(
+      ["medium", "medium", "high", "high"].map((effort) => ({ ...options, reasoning: { effort } })),
+    );
+  } finally {
+    cleanup();
+    await proxy.close();
+  }
+}, 20000);
+
 it("keeps project trust unchanged and honors explicit overrides on resume", async () => {
   const home = await realpath(process.env.CODEX_HOME!);
   const configFile = path.join(home, "config.toml");
