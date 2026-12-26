@@ -1,10 +1,86 @@
 #![cfg(test)]
 
 use super::*;
+use crate::sidebar_file::ChooserAck;
 #[cfg(not(windows))]
 use crate::sidebar_file::Viewer;
 use pretty_assertions::assert_eq;
 use tokio::sync::oneshot;
+
+#[test]
+fn empty_folder_opens_from_footer_or_shortcut_unless_the_list_owns_the_key() {
+    let mut actions = PathActions::default();
+    let folder = LocalFile::folder((1, 2));
+    let open = FileAction::Desktop(folder, Action::Reveal);
+    let mut keys = RuntimeKeymap::defaults();
+    let key = KeyCode::Char('f');
+    actions.set_local_file(Some(folder));
+    assert_eq!(actions.desktop_key(key.into(), &keys), None);
+    let mut footer = |focus| {
+        actions.begin_frame(&FrameRequester::test_dummy());
+        let hints = sidebar_chooser::Directory::default().hints(&keys, /*height*/ 5);
+        let rows = actions.footer_lines(
+            hints,
+            Rect::new(0, 0, 36, 5),
+            usize::from(actions.footer_limit()),
+            &keys,
+            available(&keys),
+            focus,
+        );
+        assert_eq!(actions.targets[0].0, open);
+        ratatui::text::Text::from(rows).to_string()
+    };
+    let rows = [footer(HintFocus::Active), footer(HintFocus::Inactive)].join("\n\n");
+    #[cfg(target_os = "macos")]
+    insta::assert_snapshot!(rows, @"
+    esc close · f show in Finder
+    c copy path · p show path
+
+    show in Finder · copy path
+    show path
+    ");
+    #[cfg(windows)]
+    insta::assert_snapshot!(rows, @"
+    esc close · f open in Explorer
+    c copy path · p show path
+
+    open in Explorer · copy path
+    show path
+    ");
+    #[cfg(target_os = "linux")]
+    insta::assert_snapshot!(rows, @"
+    esc close · f open in file manager
+    c copy path · p show path
+
+    open in file manager · copy path
+    show path
+    ");
+    assert_eq!(actions.desktop_key(key.into(), &keys), Some(open));
+    assert_eq!(actions.desktop_key(KeyCode::Char('o').into(), &keys), None);
+    let config = toml::from_str("[list]\nmove_down = 'f'").unwrap();
+    keys = RuntimeKeymap::from_config(&config).unwrap();
+    assert_eq!(actions.desktop_key(key.into(), &keys), None);
+    assert!(keys.list.reveal_in_file_manager.is_empty());
+
+    let config = toml::from_str("[list]\nmove_down = 'f'\nreveal_in_file_manager = 'r'").unwrap();
+    keys = RuntimeKeymap::from_config(&config).unwrap();
+    assert_eq!(actions.desktop_key(key.into(), &keys), None);
+    assert_eq!(
+        actions.desktop_key(KeyCode::Char('r').into(), &keys),
+        Some(open)
+    );
+    actions.begin_frame(&FrameRequester::test_dummy());
+    let rows = actions.footer_lines(
+        Vec::new(),
+        Rect::new(0, 0, 60, 5),
+        /*max_rows*/ 4,
+        &keys,
+        available(&keys),
+        HintFocus::Active,
+    );
+    assert!(rows[0].to_string().starts_with("r "));
+    assert_eq!(actions.targets[0].0, open);
+}
 
 #[test]
 fn launch_and_copy_do_not_hide_each_others_errors() {
@@ -31,11 +107,44 @@ fn launch_and_copy_do_not_hide_each_others_errors() {
         result: rx,
     };
     actions.copy_result(&Ok(CopyStatus::Unconfirmed));
-    tx.send(Ok(())).unwrap();
+    let (confirmation, mut accepted) = oneshot::channel();
+    tx.send(Ok(Some(ChooserAck {
+        accepted: confirmation,
+        status: Default::default(),
+    })))
+    .unwrap();
+    assert_eq!(
+        accepted.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    );
     actions.begin_frame(&frames);
+    assert_eq!(accepted.try_recv(), Ok(()));
     assert_eq!(
         actions.feedback_hint().unwrap().to_string(),
         "Copy unconfirmed"
+    );
+}
+
+#[test]
+fn queued_chooser_acknowledgement_can_be_invalidated_before_paint() {
+    let (tx, result) = oneshot::channel();
+    let mut request = DesktopRequest::Pending {
+        deadline: Instant::now(),
+        result,
+    };
+    let (confirmation, mut accepted) = oneshot::channel();
+    let status = std::sync::Arc::new(std::sync::OnceLock::new());
+    tx.send(Ok(Some(ChooserAck {
+        accepted: confirmation,
+        status: status.clone(),
+    })))
+    .unwrap();
+    status.set(Err("File changed. Reopen preview.")).unwrap();
+    request.advance(Instant::now(), &FrameRequester::test_dummy());
+    assert_eq!(request.error(), Some("File changed. Reopen preview."));
+    assert_eq!(
+        accepted.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
     );
 }
 
@@ -94,12 +203,13 @@ async fn local_media_keeps_click_targets_when_shortcuts_conflict() -> color_eyre
         deadline: Instant::now(),
         result: rx,
     };
-    tx.send(Ok(())).unwrap();
+    tx.send(Ok(None)).unwrap();
     actions.begin_frame(&FrameRequester::test_dummy());
     let narrow = actions.footer_lines(
         vec![Hint::Key("esc".into(), "close".into())],
         Rect::new(0, 0, 34, 5),
         usize::from(actions.footer_limit()),
+        &RuntimeKeymap::defaults(),
         |_| true,
         HintFocus::Active,
     );
@@ -131,6 +241,7 @@ async fn local_media_keeps_click_targets_when_shortcuts_conflict() -> color_eyre
         ],
         Rect::new(0, 0, 34, 5),
         usize::from(actions.footer_limit()),
+        &RuntimeKeymap::defaults(),
         |_| true,
         HintFocus::Active,
     );
@@ -150,6 +261,7 @@ async fn local_media_keeps_click_targets_when_shortcuts_conflict() -> color_eyre
             base.into_iter().collect(),
             Rect::new(2, 3, 96, 4),
             usize::from(actions.footer_limit()),
+            keys,
             available(keys),
             focus,
         );
@@ -184,7 +296,7 @@ async fn local_media_keeps_click_targets_when_shortcuts_conflict() -> color_eyre
         result: rx,
     };
     actions.copy_result(&Ok(CopyStatus::Pending(7)));
-    tx.send(Ok(())).unwrap();
+    tx.send(Ok(None)).unwrap();
     actions.begin_frame(&FrameRequester::test_dummy());
     assert_eq!(
         actions.feedback_hint().unwrap().to_string(),
@@ -222,6 +334,7 @@ async fn failed_reveal_keeps_finder_and_path_buttons_available() -> color_eyre::
         vec![Hint::Key("esc".into(), "close".into())],
         Rect::new(0, 0, 34, 5),
         usize::from(actions.footer_limit()),
+        &RuntimeKeymap::defaults(),
         |_| true,
         HintFocus::Active,
     );
@@ -417,6 +530,7 @@ async fn windows_files_use_notepad_only_for_text_and_reject_replacements() -> co
         Vec::new(),
         Rect::new(0, 0, 45, 3),
         usize::from(actions.footer_limit()),
+        &RuntimeKeymap::defaults(),
         available(&RuntimeKeymap::defaults()),
         HintFocus::Active,
     );

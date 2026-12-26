@@ -295,8 +295,8 @@ impl App {
         let doc = document.and_then(|id| self.sidebar()?.documents.get(&id));
         let folder = doc.and_then(sidebar_document::Document::directory);
         let action = folder.and_then(|_| self.keymap.list.action_for(key));
-        let document_shortcut =
-            folder.is_none() && doc.is_some_and(|doc| doc.allows_tab_shortcut(key, &self.keymap));
+        let allows_shortcut = doc.is_some_and(|doc| doc.allows_tab_shortcut(key, &self.keymap));
+        let document_shortcut = folder.is_none() && allows_shortcut;
         let navigation = if let Some(dir) = folder
             && action == Some(ListAction::Accept)
             && dir.visible_entry(dir.choice).is_some()
@@ -312,7 +312,7 @@ impl App {
         .filter(|_| self.sidebar_chooser_available());
         let close = if let Some(id) = document {
             (bindings.close_sidebar_tab.is_pressed(key)
-                || action == Some(ListAction::Cancel)
+                || (allows_shortcut && action == Some(ListAction::Cancel))
                 || (document_shortcut
                     && (crate::key_hint::plain(KeyCode::Esc).is_press(key)
                         || (doc.is_some_and(sidebar_document::Document::is_diff)

@@ -618,6 +618,7 @@ impl Document {
                         Vec::new(),
                         footer,
                         /*max_rows*/ 1,
+                        keymap,
                         |_| true,
                         hint_focus,
                     )
@@ -662,7 +663,7 @@ impl Document {
             let (mut base, max_rows) = match &mut self.state {
                 State::Directory(directory) => {
                     // Hiding Open for an offscreen selection must not move that row back into view.
-                    let reserved = body.height.saturating_sub(2).min(2);
+                    let reserved = body.height.saturating_sub(2).min(footer_limit);
                     (directory.hints(keymap, body.height - reserved), reserved)
                 }
                 State::Image(_) => (
@@ -695,9 +696,13 @@ impl Document {
                         base,
                         body,
                         usize::from(max_rows),
+                        keymap,
                         |code| {
+                            let key = code.into();
                             path_actions::available(keymap)(code)
-                                && (!folder || keymap.list.action_for(code.into()).is_none())
+                                && (!folder
+                                    || (keymap.list.action_for(key).is_none()
+                                        && !keymap.list.reveal_in_file_manager.is_pressed(key)))
                         },
                         hint_focus,
                     )
@@ -804,6 +809,7 @@ impl Document {
                                 hints,
                                 body,
                                 max_rows,
+                                keymap,
                                 |code| available(code) && path_actions::available(keymap)(code),
                                 hint_focus,
                             )
@@ -1009,7 +1015,7 @@ impl App {
             && let Ok(path) = crate::app_server_session::fs::resolve_preview_path(&original, &cwd)
         {
             let request = desktop_request::DesktopRequest::start(
-                tui, server, source, original, path, /*preview*/ None, action,
+                tui, server, source, original, path, /*desktop_preview*/ None, action,
             );
             let tx = self.app_event_tx.clone();
             let backend_id = server.backend_id();

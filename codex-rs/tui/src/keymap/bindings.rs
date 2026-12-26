@@ -103,6 +103,11 @@ pub(crate) struct KeymapActionId {
 }
 
 impl KeymapActionId {
+    pub(crate) const REVEAL_IN_FILE_MANAGER: Self = Self {
+        context: KeymapContext::List,
+        action: "reveal_in_file_manager",
+    };
+
     pub(crate) const HIDE_ALL_SIDEBARS: Self = Self {
         context: KeymapContext::Global,
         action: "hide_all_sidebars",
@@ -156,6 +161,14 @@ impl KeymapActionId {
             || other.is_side_pane() && matches!(self.context, List | KeymapContext::Pager)
         {
             return true;
+        }
+        // Only the sidebar folder list handles reveal. Other lists have their own shortcuts.
+        if self == Self::REVEAL_IN_FILE_MANAGER || other == Self::REVEAL_IN_FILE_MANAGER {
+            return self.context == List && other.context == List
+                || matches!(
+                    (self.context, other.context),
+                    (Global, List) | (List, Global)
+                );
         }
         let edit = |id: Self| {
             id.context == KeymapContext::Composer && matches!(id.action, "undo" | "redo")
@@ -529,6 +542,7 @@ define_runtime_action_bindings! {
         page_down,
         jump_top,
         jump_bottom,
+        reveal_in_file_manager,
         accept,
         cancel,
     ],

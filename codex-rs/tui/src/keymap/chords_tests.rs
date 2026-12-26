@@ -672,6 +672,30 @@ fn activity_context_preserves_list_chords_and_its_remapped_focus_toggle() {
 }
 
 #[test]
+fn folder_reveal_chord_only_runs_in_the_sidebar_folder() {
+    let config = toml::from_str("[list]\nreveal_in_file_manager = 'ctrl-x r'").unwrap();
+    let runtime = RuntimeKeymap::from_config(&config).unwrap();
+    let mut matcher = KeyChordMatcher::default();
+    let prefix = KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL);
+    assert!(matches!(
+        matcher.advance(
+            prefix,
+            &runtime.chords,
+            KeymapContextSet::new(KeymapContext::List)
+        ),
+        KeyChordMatch::PassThrough
+    ));
+    let folder = KeymapContextSet::sidebar_folder();
+    matcher.advance(prefix, &runtime.chords, folder);
+    let KeyChordMatch::Completed(event) =
+        matcher.advance(KeyCode::Char('r').into(), &runtime.chords, folder)
+    else {
+        panic!("expected folder reveal");
+    };
+    assert!(runtime.list.reveal_in_file_manager.is_pressed(event));
+}
+
+#[test]
 fn warning_context_keeps_local_chords_ahead_of_copy_and_hides_unreachable_hints() {
     let config = serde_json::from_value(serde_json::json!({
         "global":{"copy":"ctrl-x c", "open_agents":"ctrl-x a"},

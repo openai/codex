@@ -48,6 +48,7 @@ const LIST_RESERVED_BINDINGS: &[(&str, KeyBinding)] = &[
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct KeymapContextSet(u64);
 
+const SIDEBAR_FOLDER: u64 = 1 << 36;
 const ACTIVITY_FOCUS: u64 = 1 << 13;
 const TRANSCRIPT_CLOSE: u64 = 1 << 15;
 const WARNINGS_FOCUS: u64 = 1 << 16;
@@ -89,6 +90,10 @@ impl KeymapContextSet {
 
     pub(crate) const fn new(context: KeymapContext) -> Self {
         Self(context_bit(context))
+    }
+
+    pub(crate) const fn sidebar_folder() -> Self {
+        Self(context_bit(KeymapContext::List) | SIDEBAR_FOLDER)
     }
 
     /// Activity navigation combines list actions with global focus and Find.
@@ -258,6 +263,9 @@ impl KeymapContextSet {
 
     /// Whether this input path can dispatch the action, including focus-specific exclusions.
     pub(crate) fn contains_action(self, action: KeymapActionId) -> bool {
+        if action == KeymapActionId::REVEAL_IN_FILE_MANAGER {
+            return self.0 & SIDEBAR_FOLDER != 0;
+        }
         if self.0 & COMPOSER_SUBMIT != 0
             && action.context == KeymapContext::Composer
             && action.action == "submit"

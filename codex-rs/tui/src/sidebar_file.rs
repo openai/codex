@@ -5,6 +5,14 @@ use crate::terminal_hyperlinks::SAFE_WORKSPACE_EXTENSIONS;
 use codex_utils_path_uri::PathUri;
 use std::path::Path;
 
+/// The explicit Linux chooser can outlive its tab only once the tab accepts
+/// the handoff. The monitor can still report failure until that point.
+#[derive(Debug)]
+pub(crate) struct ChooserAck {
+    pub(crate) accepted: tokio::sync::oneshot::Sender<()>,
+    pub(crate) status: std::sync::Arc<std::sync::OnceLock<Result<(), &'static str>>>,
+}
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
@@ -27,11 +35,18 @@ pub(crate) enum Viewer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct LocalFile {
+enum Identity {
     #[cfg(unix)]
-    identity: (u64, u64, i64, i64),
+    File(u64, u64, i64, i64),
     #[cfg(windows)]
-    identity: (u32, u64, u64, u64),
+    File(u32, u64, u64, u64),
+    // Changing the contents of a listed directory doesn't replace the directory.
+    Folder((u64, u64)),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LocalFile {
+    identity: Identity,
     pub(crate) viewer: Option<Viewer>,
 }
 
@@ -76,11 +91,48 @@ pub(crate) fn default_action(path: &Path, image_preview: bool) -> Option<Action>
 }
 
 impl LocalFile {
+    pub(crate) fn folder(identity: (u64, u64)) -> Self {
+        Self {
+            identity: Identity::Folder(identity),
+            viewer: None,
+        }
+    }
+
+    pub(crate) fn is_folder(self) -> bool {
+        matches!(self.identity, Identity::Folder(_))
+    }
+
+    // Folder listings follow symlinks. Resolve them on the worker, then check the
+    // listed identity against the path and the platform handle before dispatch.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn desktop_path(self, path: &Path) -> std::io::Result<std::path::PathBuf> {
+        if self.is_folder() {
+            path.canonicalize()
+        } else {
+            Ok(path.to_owned())
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn matches_metadata(self, path: &Path, metadata: &std::fs::Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        match self.identity {
+            Identity::Folder(id) => metadata.is_dir() && (metadata.dev(), metadata.ino()) == id,
+            Identity::File(..) => {
+                Self::from_metadata(path, metadata).is_some_and(|file| self.matches(file))
+            }
+        }
+    }
+
     /// A transcript click has no previous preview. Establish file identity now,
     /// before the platform rechecks it at handoff. Never launch executable files.
     pub(crate) async fn inspect_transcript(path: &PathUri, action: Action) -> Option<Self> {
         let native = path.to_abs_path().ok()?;
         let native = native.as_path();
+        #[cfg(windows)]
+        if !Self::supports_explorer(path) {
+            return None;
+        }
         if default_action(native, /*image_preview*/ false) != Some(action) {
             return None;
         }
@@ -110,7 +162,11 @@ impl LocalFile {
             Some(Viewer::Preview) => Some("open in Preview"),
         }
         .map(|label| ('o', label, Action::Open));
-        let reveal = if cfg!(windows) {
+        let reveal = if cfg!(windows) && self.is_folder() {
+            "open in Explorer"
+        } else if cfg!(target_os = "linux") && self.is_folder() {
+            "open in file manager"
+        } else if cfg!(windows) {
             "show in Explorer"
         } else if cfg!(target_os = "linux") {
             "show in folder"
@@ -179,7 +235,7 @@ impl LocalFile {
         }
         Some(Self {
             #[cfg(unix)]
-            identity: (
+            identity: Identity::File(
                 metadata.dev(),
                 metadata.ino(),
                 metadata.ctime(),
@@ -206,9 +262,10 @@ impl LocalFile {
         self,
         action: Action,
         path: &PathUri,
+        selected_entry: Option<&str>,
         canceled: impl Fn() -> bool,
     ) -> Result<(), &'static str> {
-        self.open_command(action, path, canceled)?
+        self.open_command(action, path, selected_entry, canceled)?
             .output()
             .is_ok_and(|output| output.status.success())
             .then_some(())
@@ -223,6 +280,7 @@ impl LocalFile {
         self,
         action: Action,
         path: &PathUri,
+        selected_entry: Option<&str>,
         canceled: impl Fn() -> bool,
     ) -> Result<std::process::Command, &'static str> {
         use objc2_app_kit::NSWorkspace;
@@ -250,6 +308,7 @@ impl LocalFile {
         ];
         objc2::rc::autoreleasepool(|_| {
             let path = path.to_abs_path().map_err(|_| CHANGED)?;
+            let path = self.desktop_path(path.as_path()).map_err(|_| CHANGED)?;
             let path = path.as_path();
             let reference = NSURL::from_file_path(path)
                 .and_then(|url| url.fileReferenceURL())
@@ -261,8 +320,7 @@ impl LocalFile {
                     .ok_or(CHANGED)?;
                 for current in [path, resolved.as_path()] {
                     let metadata = current.symlink_metadata().map_err(|_| CHANGED)?;
-                    let observed = Self::from_metadata(current, &metadata).ok_or(CHANGED)?;
-                    if !self.matches(observed) {
+                    if !self.matches_metadata(current, &metadata) {
                         return Err(CHANGED);
                     }
                 }
@@ -275,9 +333,29 @@ impl LocalFile {
             let mut command = codex_utils_process::background_command("/usr/bin/open");
             command.current_dir("/");
             check()?;
+            // Revealing a folder stays safe if it is renamed to an application bundle.
             if action == Action::Reveal {
                 // NSWorkspace can queue a worker's reveal on the main run loop,
                 // which the TUI doesn't drive. Give open the same file reference.
+                let url = if let Some(name) = selected_entry {
+                    // Reveal only a direct child of the verified listing. A file
+                    // reference must not resolve through a link to another folder.
+                    let child = path.join(name);
+                    let item = NSURL::from_file_path(&child)
+                        .and_then(|url| url.fileReferenceURL())
+                        .ok_or(CHANGED)?;
+                    let resolved = item
+                        .filePathURL()
+                        .and_then(|url| url.to_file_path())
+                        .ok_or(CHANGED)?;
+                    if !self.is_folder() || child.parent() != Some(path) || resolved != child {
+                        return Err(CHANGED);
+                    }
+                    check()?;
+                    item.absoluteString().ok_or(CHANGED)?.to_string()
+                } else {
+                    url
+                };
                 command.args(["-R", "--", &url]);
                 return Ok(command);
             }

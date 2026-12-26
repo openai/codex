@@ -6144,7 +6144,8 @@
               "move_right": null,
               "move_up": null,
               "page_down": null,
-              "page_up": null
+              "page_up": null,
+              "reveal_in_file_manager": null
             },
             "pager": {
               "close": null,
@@ -7461,7 +7462,8 @@
             "move_right": null,
             "move_up": null,
             "page_down": null,
-            "page_up": null
+            "page_up": null,
+            "reveal_in_file_manager": null
           }
         },
         "pager": {
@@ -7680,6 +7682,14 @@
             }
           ],
           "description": "Move list selection up by one page."
+        },
+        "reveal_in_file_manager": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Show the current sidebar folder in the system file manager (default `f`)."
         }
       },
       "type": "object"

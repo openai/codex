@@ -540,6 +540,8 @@ pub struct TuiListKeymap {
     pub jump_top: Option<KeybindingsSpec>,
     /// Jump to the last list item.
     pub jump_bottom: Option<KeybindingsSpec>,
+    /// Show the current sidebar folder in the system file manager (default `f`).
+    pub reveal_in_file_manager: Option<KeybindingsSpec>,
     /// Accept current selection.
     pub accept: Option<KeybindingsSpec>,
     /// Cancel and close selection view.

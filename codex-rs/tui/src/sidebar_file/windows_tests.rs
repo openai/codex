@@ -1,7 +1,9 @@
 #![cfg(test)]
 
 use super::Action;
+use super::LocalFile;
 use super::inspect;
+use cap_fs_ext::MetadataExt;
 use codex_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 
@@ -64,6 +66,19 @@ async fn preview_holds_parents_and_file_until_the_server_read_finishes() -> std:
     assert!(std::fs::rename(&parent, &moved).is_err());
     assert!(std::fs::write(&path, "changed").is_err());
     drop(guard);
+    let meta = LocalFile::pin_directory(&parent)
+        .unwrap()
+        .0
+        .dir_metadata()?;
+    let folder = LocalFile::folder((meta.dev(), meta.ino()));
+    let child = parent.join("dec");
+    std::fs::create_dir(&child)?;
+    let guard = folder.pin_path(&parent).expect("guarded folder");
+    assert!(std::fs::rename(&parent, &moved).is_err());
+    // The child listing can still acquire its own handles under the parent guard.
+    assert!(LocalFile::pin_directory(&child).is_some());
+    assert!(std::fs::rename(&parent, &moved).is_err());
+    drop(guard);
     std::fs::rename(&parent, &moved)?;
     // The file ID is unchanged when a junction points back to the moved folder.
     let junction = codex_utils_process::background_command("cmd.exe")
@@ -73,10 +88,13 @@ async fn preview_holds_parents_and_file_until_the_server_read_finishes() -> std:
     assert!(junction.status.success(), "mklink /J failed: {junction:?}");
     assert_eq!(std::fs::read_to_string(&path)?, "original");
     assert!(file.pin_text_preview(&uri).await.is_none());
+    assert!(LocalFile::pin_directory(&parent).is_none());
+    assert!(folder.pin_path(&parent).is_none());
     std::fs::remove_dir(&parent)?;
     std::fs::create_dir(&parent)?;
     std::fs::write(&path, "replacement")?;
     assert!(file.pin_text_preview(&uri).await.is_none());
+    assert!(folder.pin_path(&parent).is_none());
     Ok(())
 }
 

@@ -1,6 +1,7 @@
 //! One guarded Windows read per file tab. The UI can stop waiting before the
 //! server replies. Only the read worker can release its handles and slot.
 
+use super::AppServerFileSystem;
 use super::AppServerPath;
 use super::AppServerSession;
 use super::LocalFile;
@@ -44,6 +45,26 @@ impl WindowsPreview {
         self.tab.has_changed().is_ok() && self.slot.available_permits() != 0
     }
 
+    pub(crate) async fn checked_workspace(
+        fs: &AppServerFileSystem,
+        source: ThreadId,
+        original: &AppServerPath,
+        path: &PathUri,
+    ) -> Result<PathUri> {
+        let workspace = fs
+            .preview_workspace(source)
+            .await
+            .map_err(|_| PreviewError::Temporary)?;
+        let native = path.to_abs_path()?;
+        let root = workspace.to_abs_path()?;
+        color_eyre::eyre::ensure!(
+            native.as_path().starts_with(root.as_path())
+                && same_document_path(&resolve_preview_path(original, &workspace)?, path),
+            PreviewError::OutsideWorkspace
+        );
+        Ok(workspace)
+    }
+
     pub(crate) async fn read(
         &self,
         server: &AppServerSession,
@@ -63,17 +84,7 @@ impl WindowsPreview {
         );
         color_eyre::eyre::ensure!(file.viewer.is_some(), PreviewUnavailable::Binary);
         let fs = server.file_system();
-        let workspace = fs
-            .preview_workspace(source)
-            .await
-            .map_err(|_| PreviewError::Temporary)?;
-        let native = path.to_abs_path()?;
-        let root = workspace.to_abs_path()?;
-        color_eyre::eyre::ensure!(
-            native.as_path().starts_with(root.as_path())
-                && same_document_path(&resolve_preview_path(original, &workspace)?, path),
-            PreviewError::OutsideWorkspace
-        );
+        let workspace = Self::checked_workspace(&fs, source, original, path).await?;
         color_eyre::eyre::ensure!(self.can_start(), PreviewError::Temporary);
         let handles = file
             .pin_text_preview(path)

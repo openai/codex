@@ -1299,6 +1299,28 @@ async fn folder_retry_symlink_updates_and_matching_tabs() -> Result<()> {
     wait_for_preview(&mut app, &mut tui, &mut server, "· alias.txt").await?;
     assert!(pending.has_changed().is_err());
 
+    // Escape cancels a pending desktop request before the list can close the tab.
+    let (sender, result) = oneshot::channel();
+    let doc = app.sidebar_mut().active_document().unwrap();
+    doc.path_actions.desktop = desktop_request::DesktopRequest::Pending {
+        deadline: Instant::now() + std::time::Duration::from_secs(10),
+        result,
+    };
+    let (confirmation, mut accepted) = oneshot::channel();
+    sender
+        .send(Ok(Some(crate::sidebar_file::ChooserAck {
+            accepted: confirmation,
+            status: Default::default(),
+        })))
+        .unwrap();
+    Box::pin(app.handle_tui_event(&mut tui, &mut server, TuiEvent::Key(KeyCode::Esc.into())))
+        .await?;
+    assert_eq!(
+        accepted.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
+    assert_eq!(app.visible_sidebar_tab(), Some(root));
+
     // Watch the target's parent across writes through both names and atomic saves.
     app.handle_file_action(&mut tui, &server, FileAction::OpenEntry(/*index*/ 0));
     wait_for_preview(&mut app, &mut tui, &mut server, "first version").await?;

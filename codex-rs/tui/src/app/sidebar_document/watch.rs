@@ -36,12 +36,20 @@ pub(in crate::app) struct Subscription {
 enum Status {
     Reading,
     FolderComplete,
+    Listed {
+        // A live descriptor prevents Linux from recycling the inode of a deleted
+        // directory while this tab can still open it on the desktop.
+        _directory: cap_std::fs::Dir,
+    },
     SymlinkTarget(uuid::Uuid, PathUri),
 }
 
 impl Subscription {
     pub(super) fn folder_complete(&self) -> bool {
-        matches!(*self.status.borrow(), Status::FolderComplete)
+        matches!(
+            *self.status.borrow(),
+            Status::FolderComplete | Status::Listed { .. }
+        )
     }
 
     pub(in crate::app) fn changed(
@@ -81,9 +89,17 @@ async fn folder_io<T: Send + 'static>(
     rx.await?
 }
 
-fn read_directory(path: &std::path::Path, pending: watch::Receiver<()>) -> Result<DocumentContent> {
+fn read_directory(
+    path: &std::path::Path,
+    pending: watch::Receiver<()>,
+) -> Result<(Status, DocumentContent)> {
+    #[cfg(windows)]
+    let (dir, _parents) =
+        LocalFile::pin_directory(path).ok_or(PreviewUnavailable::TargetChanged)?;
+    #[cfg(not(windows))]
     let dir = cap_std::fs::Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
     let meta = dir.dir_metadata()?;
+    ensure!(meta.ino() != 0, PreviewUnavailable::TargetChanged);
     let mut entries = Vec::new();
     let mut bytes = 0;
     for (index, entry) in dir.entries()?.enumerate() {
@@ -98,7 +114,7 @@ fn read_directory(path: &std::path::Path, pending: watch::Receiver<()>) -> Resul
         let Ok(mut kind) = entry.file_type() else {
             continue;
         };
-        if kind.is_symlink() {
+        if !cfg!(windows) && kind.is_symlink() {
             let Ok(target) = std::fs::metadata(path.join(&name)) else {
                 continue;
             };
@@ -109,9 +125,14 @@ fn read_directory(path: &std::path::Path, pending: watch::Receiver<()>) -> Resul
         }
     }
     entries.sort_unstable();
-    Ok(DocumentContent::Directory(
-        (meta.dev(), meta.ino()),
-        entries,
+    let status = if cfg!(target_os = "linux") {
+        Status::Listed { _directory: dir }
+    } else {
+        Status::FolderComplete
+    };
+    Ok((
+        status,
+        DocumentContent::Directory((meta.dev(), meta.ino()), entries),
     ))
 }
 
@@ -211,7 +232,7 @@ impl Document {
             let windows_files = reader.supports_local_windows_file_tabs();
             #[cfg(windows)]
             let preview = WindowsPreview::new(changes.clone());
-            let load = || async {
+            let read_file = || async {
                 let local_file = if windows_files || reader.can_use_local_desktop() {
                     LocalFile::inspect(&path).await
                 } else {
@@ -244,7 +265,9 @@ impl Document {
             let publish = |local_file: Option<LocalFile>, result| {
                 // Keep the identity for Windows polling without offering desktop actions.
                 #[cfg(windows)]
-                let local_file = local_file.filter(|_| reader.can_use_local_desktop());
+                let local_file = local_file.filter(|_| {
+                    reader.can_use_local_desktop() && LocalFile::supports_explorer(&path)
+                });
                 tx.send(AppEvent::SidebarDocumentLoaded {
                     backend_id,
                     parent,
@@ -271,42 +294,63 @@ impl Document {
                 return;
             }
 
-            // Do not register a path-based server watch through an unchecked junction.
-            // Compare the same Windows identity used to guard the read.
-            #[cfg(windows)]
-            if windows_files {
-                if target == PreviewTarget::Folder {
-                    publish(
-                        /*local_file*/ None,
-                        Err(PreviewUnavailable::Windows.into()),
-                    );
-                    return;
-                }
-                poll_windows_file(&path, &mut changes, &preview, load, publish).await;
-                return;
-            }
-
-            let check_parent = async |expected| {
+            let check_parent = async || {
+                let Some(expected) = listed_parent() else {
+                    return Ok(None);
+                };
                 let parent = path
                     .to_abs_path()?
                     .parent()
                     .ok_or(PreviewUnavailable::TargetChanged)?;
                 folder_io(&reader, move || {
-                    let meta =
-                        cap_std::fs::Metadata::from_just_metadata(std::fs::metadata(parent)?);
-                    ensure!(
-                        (meta.dev(), meta.ino()) == expected,
-                        PreviewUnavailable::TargetChanged
-                    );
-                    Ok(())
+                    #[cfg(windows)]
+                    {
+                        let handles = LocalFile::folder(expected)
+                            .pin_path(&parent)
+                            .ok_or(PreviewUnavailable::TargetChanged)?;
+                        Ok(Some(handles))
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let meta =
+                            cap_std::fs::Metadata::from_just_metadata(std::fs::metadata(parent)?);
+                        ensure!(
+                            (meta.dev(), meta.ino()) == expected,
+                            PreviewUnavailable::TargetChanged
+                        );
+                        Ok(Some(()))
+                    }
                 })
                 .await
             };
-
+            let check_row = async || {
+                timeout(FOLDER_TIMEOUT, check_parent())
+                    .await
+                    .map_err(|_| PreviewUnavailable::Busy)?
+            };
+            let load = || async {
+                // Windows polls without a parent watch. Retry busy parent checks
+                // with the file read instead of ending the subscription.
+                #[cfg(windows)]
+                if windows_files {
+                    return match check_row().await {
+                        Ok(_parent) => read_file().await,
+                        Err(error) => (None, Err(error)),
+                    };
+                }
+                let loaded = read_file().await;
+                // A changed parent also invalidates desktop actions on a failed decode.
+                if let Err(error) = check_row().await {
+                    return (None, Err(error));
+                }
+                loaded
+            };
             let mut probe_busy = false;
             let folder = async {
                 let explicit = target == PreviewTarget::Folder;
-                if matches!(target, PreviewTarget::File(_)) && listed_parent().is_none() {
+                if matches!(target, PreviewTarget::File(_))
+                    && (windows_files || listed_parent().is_none())
+                {
                     return Ok(None);
                 }
                 if reader.uses_remote_workspace() {
@@ -318,6 +362,9 @@ impl Document {
                 if target == PreviewTarget::Unknown {
                     // Only a positive probe can divert a plain link from the live file reader.
                     let target = local.clone();
+                    #[cfg(windows)]
+                    let probe = folder_io(&reader, move || Ok(LocalFile::is_directory(&target)));
+                    #[cfg(not(windows))]
                     let probe = folder_io(&reader, move || Ok(target.is_dir()));
                     match timeout_at(deadline, probe).await {
                         Ok(Ok(true)) => {}
@@ -329,12 +376,18 @@ impl Document {
                     }
                 }
                 timeout_at(deadline, async {
-                    if let Some(expected) = listed_parent() {
-                        check_parent(expected).await?;
-                        if !explicit {
-                            return Ok(None);
-                        }
+                    // Hold the Windows handles across both workspace lookups and the child read.
+                    let parent = check_parent().await?;
+                    if parent.is_some() && !explicit {
+                        return Ok(None);
                     }
+                    #[cfg(windows)]
+                    let cwd = {
+                        ensure!(windows_files, PreviewUnavailable::Windows);
+                        WindowsPreview::checked_workspace(&fs, source, &original_path, &path)
+                            .await?
+                    };
+                    #[cfg(not(windows))]
                     let cwd = fs
                         .checked_preview_workspace(source, &original_path, &path)
                         .await?;
@@ -342,21 +395,45 @@ impl Document {
                     let content =
                         folder_io(&reader, move || read_directory(&local, pending)).await?;
                     ensure!(
-                        fs.preview_workspace(source).await? == cwd,
+                        crate::app_server_session::fs::same_document_path(
+                            &fs.preview_workspace(source).await?,
+                            &cwd
+                        ),
                         PreviewUnavailable::TargetChanged
                     );
-                    if let Some(expected) = listed_parent() {
-                        check_parent(expected).await?;
-                    }
+                    #[cfg(not(windows))]
+                    let _ = check_parent().await?;
                     Ok(Some(content))
                 })
                 .await
                 .map_err(|_| PreviewUnavailable::Busy)?
             };
             if let Some(result) = folder.await.transpose() {
+                let (complete, folder, result) = match result {
+                    Ok((complete, content @ DocumentContent::Directory(identity, _)))
+                        if reader.can_use_local_desktop() =>
+                    {
+                        (complete, Some(LocalFile::folder(identity)), Ok(content))
+                    }
+                    other => (
+                        Status::FolderComplete,
+                        None,
+                        other.map(|(_, content)| content),
+                    ),
+                };
                 // A timed-out worker can still hold a cancellation receiver.
-                status.send_replace(Status::FolderComplete);
-                publish(/*local_file*/ None, result);
+                status.send_replace(complete);
+                publish(folder, result);
+                return;
+            }
+            // Do not register a path-based server watch through an unchecked junction.
+            #[cfg(windows)]
+            if windows_files {
+                if probe_busy {
+                    // Keep polling files, but retry folder detection if the tab is revisited.
+                    status.send_replace(Status::FolderComplete);
+                }
+                poll_windows_file(&path, &mut changes, &preview, load, publish).await;
                 return;
             }
             if changes.has_changed().is_err() {
@@ -371,17 +448,7 @@ impl Document {
                     || (!reader.uses_remote_workspace()
                         && watch_symlink(&reader, &path, &status).await.is_err());
                 probe_busy = false;
-                let (mut file, mut result) = load().await;
-                // Keep checking the selected row's parent until a preview succeeds.
-                // A changed parent also invalidates desktop actions on a failed decode.
-                if let Some(expected) = listed_parent()
-                    && let Err(error) = timeout(FOLDER_TIMEOUT, check_parent(expected))
-                        .await
-                        .unwrap_or_else(|_| Err(PreviewUnavailable::Busy.into()))
-                {
-                    file = None;
-                    result = Err(error);
-                }
+                let (file, result) = load().await;
                 // A busy parent check can recover without a filesystem change.
                 let retry = result
                     .as_ref()
@@ -440,13 +507,15 @@ pub(super) async fn poll_windows_file<F>(
             if changes.has_changed().is_err() {
                 return;
             }
-            retry = matches!(
-                result
-                    .as_ref()
-                    .err()
-                    .and_then(|err| err.downcast_ref::<PreviewError>()),
-                Some(PreviewError::Timeout | PreviewError::Temporary)
-            );
+            retry = result.as_ref().is_err_and(|err| {
+                matches!(
+                    err.downcast_ref::<PreviewError>(),
+                    Some(PreviewError::Timeout | PreviewError::Temporary)
+                ) || matches!(
+                    err.downcast_ref::<PreviewUnavailable>(),
+                    Some(PreviewUnavailable::Busy)
+                )
+            });
             before = file;
             publish(file, result);
         }
@@ -461,3 +530,7 @@ pub(super) async fn poll_windows_file<F>(
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "watch_tests.rs"]
+mod tests;

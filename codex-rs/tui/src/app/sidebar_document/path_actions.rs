@@ -5,12 +5,14 @@ use super::AppServerSession;
 use super::DocumentSource;
 use super::PaneFocus;
 use super::SidebarContent;
+use super::desktop_request::DesktopPreview;
 use super::desktop_request::DesktopRequest;
 use crate::clipboard_copy::CopyFormat;
 use crate::clipboard_copy::CopyStatus;
 use crate::clipboard_copy::worker::CopyResult;
 use crate::footer_hint::Hint;
 use crate::footer_hint::HintFocus;
+use crate::key_hint::KeyBindingListExt;
 use crate::key_hint::plain;
 use crate::keymap::KeymapContext;
 use crate::keymap::ListAction;
@@ -165,8 +167,22 @@ impl App {
                 let Some(doc) = self.sidebar_mut().active_document() else {
                     return;
                 };
-                doc.path_actions.desktop =
-                    DesktopRequest::start(tui, server, thread, original, path, Some(file), action);
+                let preview = DesktopPreview {
+                    file,
+                    #[cfg(target_os = "macos")]
+                    selected_entry: doc.directory().and_then(|dir| {
+                        dir.visible_entry(dir.choice).map(|(_, name)| name.clone())
+                    }),
+                };
+                doc.path_actions.desktop = DesktopRequest::start(
+                    tui,
+                    server,
+                    thread,
+                    original,
+                    path,
+                    Some(preview),
+                    action,
+                );
             }
         }
         self.sidebar_mut().show(content, PaneFocus::Sidebar);
@@ -195,17 +211,31 @@ impl PathActions {
             })
     }
 
+    pub(in crate::app) fn can_reveal_folder(&self) -> bool {
+        !self.awaiting_paint
+            && self.local_file.is_some_and(LocalFile::is_folder)
+            && self.desktop_actions().next().is_some()
+    }
+
     pub(in crate::app) fn desktop_key(
         &self,
         key: KeyEvent,
         keymap: &RuntimeKeymap,
     ) -> Option<FileAction> {
-        if self.awaiting_paint || key.kind != KeyEventKind::Press {
+        if self.awaiting_paint
+            || key.kind != KeyEventKind::Press
+            || (self.local_file.is_some_and(LocalFile::is_folder)
+                && keymap.list.action_for(key).is_some())
+        {
             return None;
         }
         self.desktop_actions().find_map(|(ch, _, action)| {
-            (plain(KeyCode::Char(ch)).is_press(key) && available(keymap)(key.code))
-                .then_some(action)
+            let pressed = if self.local_file.is_some_and(LocalFile::is_folder) {
+                keymap.list.reveal_in_file_manager.is_pressed(key)
+            } else {
+                plain(KeyCode::Char(ch)).is_press(key) && available(keymap)(key.code)
+            };
+            pressed.then_some(action)
         })
     }
 
@@ -278,6 +308,7 @@ impl PathActions {
         base: Vec<Hint<FileAction>>,
         area: Rect,
         max_rows: usize,
+        keymap: &RuntimeKeymap,
         available: impl Fn(KeyCode) -> bool,
         focus: HintFocus,
     ) -> Vec<Line<'static>> {
@@ -302,11 +333,14 @@ impl PathActions {
             before_focus: true,
         };
         let desktop = self.desktop_actions().map(|(ch, label, action)| {
-            button(
-                available(KeyCode::Char(ch)).then(|| ch.to_string()),
-                label,
-                action,
-            )
+            let key = if self.local_file.is_some_and(LocalFile::is_folder) {
+                keymap
+                    .primary_hint(KeymapContext::List, "reveal_in_file_manager")
+                    .map(crate::key_hint::ShortcutHint::display_label)
+            } else {
+                available(KeyCode::Char(ch)).then(|| ch.to_string())
+            };
+            button(key, label, action)
         });
         let showing = self.scroll.is_some();
         let copy = ('c', "copy path", FileAction::CopyPath);

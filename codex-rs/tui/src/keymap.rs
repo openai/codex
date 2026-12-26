@@ -452,6 +452,7 @@ pub(crate) struct ListKeymap {
     pub(crate) page_down: Vec<KeyBinding>,
     pub(crate) jump_top: Vec<KeyBinding>,
     pub(crate) jump_bottom: Vec<KeyBinding>,
+    pub(crate) reveal_in_file_manager: Vec<KeyBinding>,
     pub(crate) accept: Vec<KeyBinding>,
     pub(crate) cancel: Vec<KeyBinding>,
     chord_hints: Arc<RuntimeChordKeymap>,
@@ -1900,6 +1901,7 @@ impl RuntimeKeymap {
                 &configured_bindings_to_preserve,
                 "tui.keymap.list.jump_bottom",
             )?,
+            reveal_in_file_manager: resolve_local!(keymap, defaults, list, reveal_in_file_manager),
             accept: list_accept,
             cancel: list_cancel,
             chord_hints: Arc::clone(&chords),
@@ -2045,6 +2047,21 @@ impl RuntimeKeymap {
                 .extend(pane_chords);
         }
         chords::leader_defaults::register(keymap, &mut resolved, workspace);
+        // Adding a folder shortcut must not invalidate an existing list or pane remap.
+        if keymap.list.reveal_in_file_manager.is_none() {
+            let reveal = KeymapActionId::REVEAL_IN_FILE_MANAGER;
+            let defaults = &resolved.list.reveal_in_file_manager;
+            let claimed = runtime_action_bindings(&resolved).any(|other| {
+                other.id != reveal
+                    && other.id.overlaps(reveal)
+                    && other.bindings.iter().any(|key| defaults.contains(key))
+            }) || resolved.chords.bindings.iter().any(|binding| {
+                binding.action.overlaps(reveal) && defaults.contains(&binding.chord.prefix)
+            });
+            if claimed {
+                resolved.list.reveal_in_file_manager.clear();
+            }
+        }
         resolved.validate_conflicts()?;
         chords::validate_chord_conflicts(&resolved)?;
         chords::install_dispatch_bindings(&mut resolved)?;
@@ -2430,6 +2447,7 @@ impl RuntimeKeymapData {
                 page_down: default_bindings![plain(KeyCode::PageDown), ctrl(KeyCode::Char('f'))],
                 jump_top: default_bindings![plain(KeyCode::Home)],
                 jump_bottom: default_bindings![plain(KeyCode::End)],
+                reveal_in_file_manager: default_bindings![plain(KeyCode::Char('f'))],
                 accept: default_bindings![plain(KeyCode::Enter)],
                 cancel: default_bindings![plain(KeyCode::Esc)],
                 chord_hints: Arc::default(),

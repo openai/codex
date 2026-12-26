@@ -299,6 +299,7 @@ define_keymap_actions! {
         page_down => "Move list selection down by one page.",
         jump_top => "Jump to the first list item.",
         jump_bottom => "Jump to the last list item.",
+        reveal_in_file_manager [Workspace] => "Show the sidebar folder in the system file manager.",
         accept => "Accept the current list selection.",
         cancel => "Cancel and close selection views.",
     }
