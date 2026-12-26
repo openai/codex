@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import { isDeepStrictEqual, types } from "node:util";
 
 import type { InitializeResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/InitializeResponse";
+import type { ResponseItem } from "../../../codex-rs/app-server-protocol/schema/typescript/ResponseItem";
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
@@ -19,6 +20,7 @@ import {
   needsEnvironmentLogin,
   providerNeedsEnvironmentKey,
 } from "./appServerAuth";
+import { AppServerCells } from "./appServerCells";
 import {
   AppServerConnection,
   type AppServerSession,
@@ -40,6 +42,9 @@ import {
   type ServerTurnNotification,
   type TurnOptions,
 } from "./turnOptions";
+
+// Replaced by the npm release build. Source checkouts have no published version.
+declare const __CODEX_SDK_VERSION__: string;
 
 // Only path settings can change spelling. Compare instructions and other strings literally.
 const projectPathSettings = new Set([
@@ -247,8 +252,13 @@ async function* runConnection(
   let brokenRules: string | undefined;
   const rulesError = "Error loading rules. Fix the custom command rules before running a turn.";
   const adapter = new AppServerEvents();
-  const callbacks = new Map<string, AbortController>();
+  const cells = new AppServerCells(
+    connection.cells,
+    tools.definitions.map((tool) => tool.name),
+  );
+  const callbacks = new Map<string, { turnId: string; controller: AbortController }>();
   type ToolCall = Extract<ServerRequest, { method: "item/tool/call" }>;
+  const beforeWait: ToolCall[] = [];
   const beforeTurnReply: (ServerNotification | ToolCall)[] = [];
   let threadId: string | null = null;
   let writableRoots: string[] | undefined;
@@ -258,6 +268,7 @@ async function* runConnection(
   // Keep each call until its tool result arrives, even if the process exits first.
   const commands = new Map<string, string | null>();
   let retain = reusing;
+  let resumedCodeMode = false;
   // An idle writer stays with its previous handle until the new prompt passes validation.
   let released = reusing;
   let finalEvent: ThreadEvent | ServerTurnNotification | undefined;
@@ -294,12 +305,18 @@ async function* runConnection(
     finish(signal?.aborted ? abortError(signal) : undefined, true);
   }
 
+  function rejectTool(id: ToolCall["id"]) {
+    send({ id, error: { code: -32602, message: "Tool request outside the active turn" } });
+  }
+
   function cancelCallbacks() {
-    for (const callback of callbacks.values()) callback.abort();
+    for (const { id } of beforeWait.splice(0)) rejectTool(id);
+    for (const callback of callbacks.values()) callback.controller.abort();
     callbacks.clear();
   }
 
   function release() {
+    if (released) return true;
     if (
       !retain ||
       !connection.open ||
@@ -310,6 +327,10 @@ async function* runConnection(
     session.keep(connection);
     released = true;
     return true;
+  }
+
+  function trackCodeMode(item: ResponseItem) {
+    if (item.type === "custom_tool_call" && item.name === "exec") retain = true;
   }
 
   function finish(error?: Error, interrupt = false) {
@@ -327,16 +348,17 @@ async function* runConnection(
       };
       // The server can save a session ID before the SDK sees the tool result.
       if (commands.size) retain = true;
-      if (retain) {
+      // A slow reader can leave the first Code Mode call queued behind other events.
+      if (retain || lines.isPaused()) {
         interruption = connection
-          .waitForInterrupt(turnId, turnAnnounced, beforeTurnReply, interruptTurn)
+          .waitForInterrupt(turnId, turnAnnounced, beforeTurnReply, interruptTurn, trackCodeMode)
           .then(async (idle) => {
             if (!idle || !release()) await connection.close();
           });
       } else interruptTurn(turnId ?? "");
     }
-    finished = true;
     cancelCallbacks();
+    finished = true;
     goals?.close();
     pending?.reject(error ?? new Error("App Server closed"));
     // Destroying a Readable drops unread items. Only the caller can discard
@@ -364,7 +386,10 @@ async function* runConnection(
 
   async function start() {
     const { codexHome } = (await request("initialize", {
-      clientInfo: { name: "codex_sdk_ts", version: "0.0.0" },
+      clientInfo: {
+        name: "codex_sdk_ts",
+        version: typeof __CODEX_SDK_VERSION__ === "string" ? __CODEX_SDK_VERSION__ : "0.0.0",
+      },
       capabilities: { experimentalApi: true },
     })) as InitializeResponse;
     initialized = true;
@@ -398,17 +423,7 @@ async function* runConnection(
     // Check the restored project's credential store before login. A second
     // resume just to discover that path would also start MCP servers twice.
     const deferredKey = restart?.deferLogin ? apiKey : undefined;
-    if (
-      apiKey ||
-      checkEnvironment ||
-      checkTrust ||
-      linkedDirectory ||
-      followUpModel ||
-      (includeLayers &&
-        (cli.options.config ||
-          cli.options.configOverrides?.length ||
-          thread.networkAccessEnabled !== undefined))
-    ) {
+    if (apiKey || checkEnvironment || includeLayers) {
       let directory = restart?.directory ?? resumeParams.cwd ?? cwd;
       let savedProvider: string | undefined;
       if (resumeId) {
@@ -436,6 +451,14 @@ async function* runConnection(
         const resolved = resumeOverrides(settings, thread.sandboxMode);
         if (resumeId) {
           overrides = resolved.params;
+          // Resumes omit raw exec calls, so the first cell can run without a notification.
+          const features = settings.config.features;
+          if (features && typeof features === "object" && "code_mode" in features) {
+            const mode = features.code_mode;
+            resumedCodeMode =
+              mode === true ||
+              (!!mode && typeof mode === "object" && "enabled" in mode && mode.enabled === true);
+          }
           // Repeating the provider, model or effort can reset other saved settings.
           if (overrides.modelProvider === savedProvider) delete overrides.modelProvider;
           if (overrides.model === savedModel) delete overrides.model;
@@ -493,6 +516,7 @@ async function* runConnection(
       if (apiKey && !deferredKey) await authenticateAppServer(apiKey, request, settings);
     }
     if (resumeId !== null) {
+      connection.cells.resumedTurns = new Map();
       const params = { ...overrides, ...resumeParams, excludeTurns: true, threadId: resumeId };
       // Repeating the thread's model on a follow-up resets its saved effort to the current default.
       if (followUpModel && followUpModel === savedModel && !params.config?.model_reasoning_effort)
@@ -579,7 +603,6 @@ async function* runConnection(
     // Named profiles ignore legacy writable_roots, including on a fresh resume.
     const replacementRoots =
       writableRoots && !result.activePermissionProfile ? [result.cwd, ...writableRoots] : undefined;
-    // A rejected first prompt leaves no saved thread to resume on retry.
     const params = turnParams(result.runtimeWorkspaceRoots, result.sandbox, replacementRoots);
     const line = encode({
       id: "turn/start",
@@ -606,17 +629,25 @@ async function* runConnection(
       turn.onNotification ? enqueue : undefined,
     );
     started = true;
+    retain ||= resumedCodeMode || (!!connection.cells.resumedTurns && tools.definitions.length > 0);
     enqueue({ type: "thread.started", thread_id: threadId });
     for (const warning of startupWarnings) enqueue(warning);
     startupWarnings.length = 0;
     child.stdin.write(line);
   }
 
-  function dispatchTool({ id, params }: ToolCall) {
-    if (!started || goals?.waiting || params.threadId !== threadId || params.turnId !== turnId) {
-      send({ id, error: { code: -32602, message: "Tool request outside the active turn" } });
+  function dispatchTool(call: ToolCall) {
+    const { id, params } = call;
+    const allowed =
+      started &&
+      !goals?.waiting &&
+      params.threadId === threadId &&
+      (params.turnId === turnId || cells.accept(params));
+    if (allowed === "pending") {
+      beforeWait.push(call);
       return;
     }
+    if (!allowed) return rejectTool(id);
     // Code Mode can be waiting for multiple calls. Reply to each by RPC ID,
     // even when the callbacks finish in a different order.
     if (callbacks.has(params.callId)) {
@@ -624,7 +655,7 @@ async function* runConnection(
       return;
     }
     const callback = new AbortController();
-    callbacks.set(params.callId, callback);
+    callbacks.set(params.callId, { turnId: params.turnId, controller: callback });
     // Finish replaying early notifications before entering host code. A later
     // notification in that same batch may already have cancelled this call.
     void Promise.resolve()
@@ -638,8 +669,9 @@ async function* runConnection(
   function handle(message: Message) {
     if ("error" in message) {
       const error = new Error(`${message.id}: ${message.error.message}`);
-      // A rejected prompt never started a turn and cannot own earlier commands.
       if (message.id === "turn/start" && !turnId) {
+        // A new thread has no saved rollout until the server accepts a prompt.
+        if (requestedThread === null) retain = true;
         started = false;
         return finish(error);
       }
@@ -748,16 +780,26 @@ async function* runConnection(
       beforeTurnReply.push(message);
       return;
     }
-    if (!goals?.accept(message, turnId)) return;
-    if (message.method === "turn/started") {
-      turnId = message.params.turn.id;
-      turnAnnounced = true;
+    if (
+      (message.method === "item/started" || message.method === "item/completed") &&
+      message.params.turnId !== turnId &&
+      message.params.threadId === threadId
+    ) {
+      cells.track(message.params.item, message.params.turnId, message.method === "item/started");
     }
     if (message.method === "item/completed" && message.params.item.type === "dynamicToolCall") {
       // Code Mode can terminate a single cell while other calls are still running.
       const callId = message.params.item.id;
-      callbacks.get(callId)?.abort();
-      callbacks.delete(callId);
+      const callback = callbacks.get(callId);
+      if (callback?.turnId === message.params.turnId) {
+        callback.controller.abort();
+        callbacks.delete(callId);
+      }
+    }
+    if (!goals?.accept(message, turnId)) return;
+    if (message.method === "turn/started") {
+      turnId = message.params.turn.id;
+      turnAnnounced = true;
     }
     if (
       message.method === "item/started" &&
@@ -778,24 +820,45 @@ async function* runConnection(
       } else {
         commands.set(id, processId);
       }
-    } else if (
-      message.method === "rawResponseItem/completed" &&
-      message.params.item.type === "function_call_output" &&
-      message.params.item.call_id !== undefined &&
-      commands.has(message.params.item.call_id)
-    ) {
-      // A delayed batch can report a session after its command has exited.
-      // Match only the tool header, never text printed by the command.
-      const { call_id, output } = message.params.item;
-      const processId = commands.get(call_id);
-      const header = typeof output === "string" ? output.split("\nOutput:", 1)[0] : undefined;
-      if (
-        processId === null ||
-        header?.split("\n").includes(`Process running with session ID ${processId}`)
-      ) {
-        retain = true;
+    } else if (message.method === "rawResponseItem/completed") {
+      // Code Mode keeps cell IDs and stored values in the server, even without a shell command.
+      const item = message.params.item;
+      if (cells.observe(item, turnId)) {
+        for (const call of beforeWait.splice(0)) dispatchTool(call);
       }
-      commands.delete(call_id);
+      trackCodeMode(item);
+      if (item.type === "custom_tool_call_output" && commands.size) {
+        retain = true;
+      } else if (
+        item.type === "function_call_output" &&
+        item.call_id !== undefined &&
+        commands.has(item.call_id)
+      ) {
+        // A delayed batch can report a session after its command has exited.
+        // Match only the tool header, never text printed by the command.
+        const { call_id, output } = item;
+        const processId = commands.get(call_id);
+        const header = typeof output === "string" ? output.split("\nOutput:", 1)[0] : undefined;
+        if (
+          processId === null ||
+          header?.split("\n").includes(`Process running with session ID ${processId}`)
+        ) {
+          retain = true;
+        }
+        commands.delete(call_id);
+      }
+    } else if (
+      (message.method === "item/started" || message.method === "item/completed") &&
+      (message.params.item.type === "mcpToolCall" ||
+        (message.params.item.type === "subAgentActivity" &&
+          message.params.item.kind === "started") ||
+        (message.params.item.type === "collabAgentToolCall" &&
+          message.params.item.tool === "spawnAgent" &&
+          message.params.item.status === "completed"))
+    ) {
+      // Subagents and MCP state live in this process. A failed or interrupted
+      // call may already have changed the state needed by a retry.
+      retain = true;
     }
     if (message.method === "turn/completed") {
       if (commands.size) retain = true;
@@ -821,11 +884,18 @@ async function* runConnection(
       }
     }
     if (message.method === "turn/completed") {
+      if (message.params.turn.status === "completed") cells.complete(turnId);
       cancelCallbacks();
       if (message.params.turn.status === "interrupted") throw new Error("Turn interrupted");
       // Keep reading the next turn ID while the goal continuation timer is running.
       if (goals?.waiting) lines.resume();
-      else finish();
+      else {
+        finish();
+        // Hand off the writer even if the reader paused before the last event.
+        // Goal chains can have earlier completions still buffered for the caller.
+        const { id, rootTurnId } = message.params.turn;
+        if (!rootTurnId || rootTurnId === id) release();
+      }
     }
   }
 

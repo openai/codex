@@ -1,7 +1,8 @@
-import { createInterface } from "node:readline";
+import type { ResponseItem } from "../../../codex-rs/app-server-protocol/schema/typescript/ResponseItem";
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
 import type { SandboxPolicy } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/SandboxPolicy";
+import type { CellHistory } from "./appServerCells";
 import type { CodexCli } from "./cli";
 
 export type Message =
@@ -31,11 +32,53 @@ const abandoned = new FinalizationRegistry<AppServerConnection>((connection) => 
   void connection.close();
 });
 
+function parseMessage(line: string): Message {
+  const message: Message = JSON.parse(line);
+  if (!("method" in message) || !/\d{16}/.test(line)) return message;
+  const { method, params } = message;
+  if (
+    method !== "item/tool/call" &&
+    method !== "item/started" &&
+    method !== "item/completed" &&
+    method !== "turn/started" &&
+    method !== "turn/completed"
+  )
+    return message;
+
+  // Node 18's JSON.parse cannot expose the original digits. Skip quoted JSON strings
+  // and preserve only integers that would lose precision or change digits on output.
+  let quoted = false;
+  const exact = line.replace(/\\.|"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, (token) => {
+    if (token === '"') quoted = !quoted;
+    if (!quoted && /^-?\d{16,}$/.test(token)) {
+      // String prints the shortest decimal, while BigInt exposes the stored integer.
+      const value = Number(token);
+      if (String(value) !== token || BigInt(value).toString() !== token)
+        return JSON.stringify(token);
+    }
+    return token;
+  });
+  if (exact === line) return message;
+  const data = JSON.parse(exact).params;
+  if (method === "item/tool/call") params.arguments = data.arguments;
+  else {
+    const items = "item" in params ? [params.item] : params.turn.items;
+    items?.forEach((item, index) => {
+      if (item.type !== "mcpToolCall" && item.type !== "dynamicToolCall") return;
+      const original = "item" in params ? data.item : data.turn.items[index];
+      item.arguments = original.arguments;
+      if (item.type === "mcpToolCall") item.result = original.result;
+    });
+  }
+  return message;
+}
+
 /** Keep the stdio reader alive independently of any one turn's callbacks. */
 export class AppServerConnection {
   readonly lines;
   readonly closed: Promise<void>;
   thread?: ThreadResponse;
+  readonly cells: CellHistory = { yielded: new Map() };
   stderr = "";
   private closing = false;
   private clearIdle?: () => void;
@@ -46,9 +89,15 @@ export class AppServerConnection {
     readonly settings: string,
   ) {
     this.closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-    this.lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    this.lines = child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       if (!this.thread) this.stderr = (this.stderr + chunk).slice(-4096);
+    });
+    // Drain pending startup diagnostics, but don't wait for helpers that inherited stderr.
+    child.once("exit", () => {
+      if (this.thread) return child.stderr.destroy();
+      const timer = setTimeout(() => child.stderr.destroy(), 100).unref();
+      void this.closed.then(() => clearTimeout(timer));
     });
     const fail = (error: unknown) => {
       this.receiver?.fail(error);
@@ -57,16 +106,13 @@ export class AppServerConnection {
     child.once("error", fail);
     child.stdin.on("error", fail);
     this.lines.once("error", fail);
-    this.lines.once("close", () =>
-      fail(new Error("App Server closed stdout before turn completion")),
-    );
     child.once("close", (code, signal) => {
       fail(new Error(`App Server exited before turn completion (${signal ?? code})`));
     });
-    this.lines.on("line", (line) => {
+    const receive = (line: string) => {
       if (this.closing) return;
       try {
-        const message: Message = JSON.parse(line);
+        const message = parseMessage(line);
         if (this.receiver) this.receiver.handle(message);
         else if ("method" in message && "id" in message) {
           // No turn owns an idle request. Never invoke a previous host callback.
@@ -80,6 +126,18 @@ export class AppServerConnection {
             : error,
         );
       }
+    };
+    // Only LF ends a JSON frame. Node's readline also splits U+2028 and U+2029 inside strings.
+    let partial = "";
+    this.lines.on("data", (chunk: string) => {
+      const lines = chunk.split("\n");
+      lines[0] = partial + lines[0];
+      partial = lines.pop()!;
+      for (const line of lines) receive(line);
+    });
+    this.lines.once("end", () => {
+      if (partial) receive(partial);
+      fail(new Error("App Server closed stdout before turn completion"));
     });
   }
 
@@ -108,6 +166,7 @@ export class AppServerConnection {
     announced: boolean,
     beforeReply: readonly Message[],
     interrupt: (id: string) => void,
+    observeRaw: (item: ResponseItem) => void,
   ): Promise<boolean> {
     return new Promise((resolve) => {
       const timer = setTimeout(() => done(false), 2000).unref();
@@ -119,8 +178,14 @@ export class AppServerConnection {
       // The reply identifies our turn, but it can precede or follow activation.
       const turns = new Map<string, "turn/started" | "turn/completed">();
       const observe = (message: Message) => {
+        if (!("method" in message)) return;
         if (
-          "method" in message &&
+          message.method === "rawResponseItem/completed" &&
+          message.params.threadId === this.thread?.thread.id &&
+          message.params.turnId === turnId
+        ) {
+          observeRaw(message.params.item);
+        } else if (
           (message.method === "turn/started" || message.method === "turn/completed") &&
           message.params.threadId === this.thread?.thread.id
         ) {
@@ -139,7 +204,9 @@ export class AppServerConnection {
       };
       this.attach(
         (message) => {
-          if (!("id" in message)) observe(message);
+          // Parallel tool requests can still arrive while the interrupt is in flight.
+          // Only replies can acknowledge it. Never dispatch more calls during cancellation.
+          if ("method" in message) observe(message);
           else if (!turnId && message.id === "turn/start") {
             if ("error" in message) return done(true);
             if (!("result" in message)) return done(false);
@@ -178,7 +245,7 @@ export class AppServerConnection {
       this.clearIdle = undefined;
       this.receiver = undefined;
       this.setReferenced(true);
-      this.lines.close();
+      this.lines.resume();
       this.child.stdin.end();
       const timer = setTimeout(() => this.child.kill("SIGKILL"), 2000).unref();
       void this.closed.then(() => clearTimeout(timer));

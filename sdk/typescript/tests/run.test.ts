@@ -128,6 +128,32 @@ describe("Codex", () => {
     }
   });
 
+  it("distinguishes missing usage from a reported zero on the first turn", async () => {
+    const zero = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
+    const { url, close } = await startResponsesTestProxy({
+      responseBodies: [undefined, zero].map((usage) =>
+        sse(responseStarted("r"), assistantMessage("Hi!"), {
+          type: "response.completed",
+          response: { id: "r", usage },
+        }),
+      ),
+    });
+    const { client, cleanup } = createMockClient(url);
+    try {
+      expect((await client.startThread().run("Missing")).usage).toBeNull();
+      expect((await client.startThread().run("Zero")).usage).toEqual({
+        input_tokens: 0,
+        cached_input_tokens: 0,
+        cache_write_input_tokens: 0,
+        output_tokens: 0,
+        reasoning_output_tokens: 0,
+      });
+    } finally {
+      cleanup();
+      await close();
+    }
+  });
+
   it("sends previous items when run is called twice", async () => {
     const { url, close, requests } = await startResponsesTestProxy({
       statusCode: 200,

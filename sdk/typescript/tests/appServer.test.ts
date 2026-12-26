@@ -20,6 +20,7 @@ function fakeServer(resumeId: string | null = null, startup?: object, newId = "t
     .mockReturnValue(child as unknown as ReturnType<CodexCli["startAppServer"]>);
   const thread = new Thread(cli, { skipGitRepoCheck: true }, resumeId);
   const receive = (message: unknown) => child.stdout.write(JSON.stringify(message) + "\n");
+  const config: Record<string, unknown> = { cli_auth_credentials_store: "ephemeral" };
   const requests: Array<{ id: string; method?: string; params?: unknown }> = [];
   const history: {
     id: string;
@@ -32,6 +33,9 @@ function fakeServer(resumeId: string | null = null, startup?: object, newId = "t
     const request = JSON.parse(data.toString());
     requests.push(request);
     const { id } = request;
+    if (id === "thread/read")
+      receive({ id, result: { thread: { modelProvider: "openai", cwd: "/" } } });
+    if (id === "config/read") receive({ id, result: { config } });
     if (id === "thread/list" && history.length) {
       const index = Number(request.params.cursor ?? 0);
       const {
@@ -79,7 +83,7 @@ function fakeServer(resumeId: string | null = null, startup?: object, newId = "t
   function delayTurnReply() {
     deferTurnReply = true;
   }
-  return { child, thread, requests, receive, start, delayTurnReply, history, cli };
+  return { child, thread, requests, receive, start, delayTurnReply, history, cli, config };
 }
 
 const turn = { id: "t1", status: "completed", items: [] };
@@ -97,10 +101,10 @@ const commandResult = {
   },
 };
 
-function command(method: "item/started" | "item/completed", threadId = "thread") {
+function command(method: "item/started" | "item/completed", threadId = "thread", id = "cmd") {
   const item = {
     type: "commandExecution",
-    id: "cmd",
+    id,
     processId: "123",
     command: "read",
     status: method === "item/started" ? "inProgress" : "completed",
@@ -138,7 +142,7 @@ it("keeps the command if serializing a follow-up aborts the signal", async () =>
   await server.thread.close();
 });
 
-it("detaches the previous signal and keeps earlier commands after an acknowledged interrupt", async () => {
+it("keeps earlier commands when a parallel tool request arrives during an interrupt", async () => {
   const server = fakeServer();
   const first = new AbortController();
   const next = new AbortController();
@@ -149,6 +153,12 @@ it("detaches the previous signal and keeps earlier commands after an acknowledge
   first.abort();
   expect(server.child.stdin.writableEnded).toBe(false);
   next.abort();
+  // Code Mode can already have another call in flight when the caller cancels.
+  server.receive({
+    method: "item/tool/call",
+    id: 3,
+    params: { threadId: "thread", turnId: turn.id, tool: "lookup", callId: "late", arguments: {} },
+  });
   server.receive({ id: "turn/interrupt", result: {} });
   await expect(run).rejects.toMatchObject({ name: "AbortError" });
   expect(server.requests.map((r) => r.method)).toEqual([
@@ -167,6 +177,34 @@ it("detaches the previous signal and keeps earlier commands after an acknowledge
   expect(server.start).toHaveBeenCalledTimes(1);
   await server.thread.close();
 });
+
+it.each(["current", "other"])(
+  "keeps buffered Code Mode state only for the interrupted turn (%s)",
+  async (source) => {
+    const { thread, child, receive, start } = fakeServer();
+    const controller = new AbortController();
+    const { events } = await thread.runStreamed("Store a value", { signal: controller.signal });
+    await events.next();
+    receive(started);
+    for (let i = 0; i < 35; i++) receive({ method: "warning", params: { message: String(i) } });
+    expect(child.stdout.isPaused()).toBe(true);
+    const turnId = source === "current" ? turn.id : "other";
+    const item = { type: "custom_tool_call", name: "exec", call_id: "cell" };
+    receive({ method: "rawResponseItem/completed", params: { threadId: "thread", turnId, item } });
+    controller.abort();
+    receive({ id: "turn/interrupt", result: {} });
+    await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
+    expect(child.stdin.writableEnded).toBe(source !== "current");
+    if (source === "current") {
+      const next = thread.run("Read the stored value");
+      await new Promise(setImmediate);
+      expect(start).toHaveBeenCalledTimes(1);
+      receive(completed);
+      await next;
+      await thread.close();
+    }
+  },
+);
 
 it("discards an interrupted connection when the server refuses the interrupt", async () => {
   const server = fakeServer();
@@ -325,6 +363,22 @@ it.each(["early abort", "abort", "failure"])("keeps a command on first-turn %s",
   await server.thread.close();
 });
 
+it("retries a rejected first prompt before the thread has a saved rollout", async () => {
+  const { thread, delayTurnReply, receive, start } = fakeServer();
+  delayTurnReply();
+  const run = thread.run("Too long");
+  await new Promise(setImmediate);
+  receive({ id: "turn/start", error: { message: "too long" } });
+  await expect(run).rejects.toThrow("too long");
+  const retry = thread.run("Short");
+  await new Promise(setImmediate);
+  expect(start).toHaveBeenCalledTimes(1);
+  receive({ id: "turn/start", result: { turn } });
+  receive(completed);
+  await retry;
+  await thread.close();
+});
+
 it("preserves earlier commands when a follow-up cannot start", async () => {
   const server = fakeServer();
   await leaveCommandRunning(server);
@@ -435,13 +489,6 @@ it.each(["apiKey", "environment"])("starts a fresh server when the %s changes", 
   await new Promise(setImmediate);
   expect(server.child.stdin.writableEnded).toBe(true);
   if (key) {
-    fresh.receive({ id: "thread/read", result: { thread: { modelProvider: "openai", cwd: "/" } } });
-    await new Promise(setImmediate);
-    fresh.receive({
-      id: "config/read",
-      result: { config: { cli_auth_credentials_store: "ephemeral" } },
-    });
-    await new Promise(setImmediate);
     expect(fresh.requests.at(-1)).toMatchObject({
       method: "account/login/start",
       params: { apiKey: key },
@@ -514,6 +561,130 @@ it.each([
     await thread.close();
   },
 );
+
+it("keeps the MCP process when an interrupted call may have changed its state", async () => {
+  const { thread, receive, start } = fakeServer();
+  const controller = new AbortController();
+  const run = thread.run("Start", { signal: controller.signal });
+  await new Promise(setImmediate);
+  receive(started);
+  const item = {
+    type: "mcpToolCall",
+    id: "order",
+    server: "orders",
+    tool: "create",
+    status: "inProgress",
+  };
+  receive({ method: "item/started", params: { threadId: "thread", turnId: turn.id, item } });
+  controller.abort();
+  receive({ id: "turn/interrupt", result: {} });
+  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  const retry = thread.run("Retry");
+  await new Promise(setImmediate);
+  expect(start).toHaveBeenCalledTimes(1);
+  receive(completed);
+  await retry;
+  await thread.close();
+});
+
+const toolStates = [
+  "resume",
+  "resume without usage",
+  "resume with batched commands",
+  "resume in Code Mode",
+  "resume in Code Mode with table settings",
+  "subagent spawn",
+  "V2 subagent spawn",
+  "Code Mode",
+  "MCP",
+  "MCP error",
+  "MCP transport error",
+];
+it.each(toolStates)("keeps tool state across turns after %s", async (mode) => {
+  const { thread, receive, start, config } = fakeServer(
+    mode.startsWith("resume") ? "thread" : null,
+  );
+  if (mode.startsWith("resume in Code Mode")) {
+    config.features = { code_mode: mode.endsWith("table settings") ? { enabled: true } : true };
+  }
+  const first = thread.run("Start");
+  await new Promise(setImmediate);
+  const params = { threadId: "thread", turnId: turn.id };
+  if (mode.startsWith("MCP")) {
+    const item = {
+      type: "mcpToolCall",
+      id: "list",
+      server: "orders",
+      tool: "list",
+      status: mode === "MCP" ? "completed" : "failed",
+      result: mode === "MCP error" ? { content: [{ type: "text", text: "Retry" }] } : null,
+      error: mode === "MCP transport error" ? { message: "Retry" } : null,
+    };
+    receive({ method: "item/completed", params: { ...params, item } });
+  } else if (mode === "V2 subagent spawn") {
+    const item = { type: "subAgentActivity", id: "spawn", kind: "started", agentThreadId: "child" };
+    receive({ method: "item/started", params: { ...params, item } });
+  } else if (mode === "subagent spawn") {
+    const item = {
+      type: "collabAgentToolCall",
+      id: "spawn",
+      tool: "spawnAgent",
+      status: "completed",
+      receiverThreadIds: ["child"],
+      agentsStates: { child: { status: "pendingInit" } },
+    };
+    receive({ method: "item/completed", params: { ...params, item } });
+  } else if (!mode.startsWith("resume in Code Mode")) {
+    receive(command("item/started"));
+    const batch = mode === "resume with batched commands";
+    if (batch) {
+      receive(command("item/started", "thread", "other"));
+      receive(command("item/completed"));
+      receive(command("item/completed", "thread", "other"));
+    }
+    if (mode === "resume" || batch) {
+      receive({
+        method: "thread/tokenUsage/updated",
+        params: { ...params, tokenUsage: { total: { inputTokens: 1 } } },
+      });
+    } else if (mode === "Code Mode") {
+      const item = { type: "custom_tool_call_output", call_id: "outer", output: "session" };
+      receive({
+        method: "rawResponseItem/completed",
+        params: { ...params, item },
+      });
+    }
+    if (!batch) receive(command("item/completed"));
+  }
+  receive(completed);
+  await first;
+  const next = thread.run("Read the next result");
+  await new Promise(setImmediate);
+  expect(start).toHaveBeenCalledTimes(1);
+  receive(completed);
+  await next;
+  await thread.close();
+});
+
+it("allows another handle to resume a completed turn before its stream drains", async () => {
+  const { thread, cli, receive, start, child } = fakeServer();
+  const { events } = await thread.runStreamed("Start");
+  await events.next();
+  receive(started);
+  await events.next();
+  receive(command("item/started"));
+  receive({ ...completed, params: { threadId: "thread", turn: { ...turn, rootTurnId: turn.id } } });
+  const resumed = new Thread(cli, { skipGitRepoCheck: true }, thread.id);
+  const next = resumed.run("Read the output");
+  await new Promise(setImmediate);
+  expect(start).toHaveBeenCalledTimes(1);
+  await events.return(undefined);
+  await thread.close();
+  expect(child.stdin.writableEnded).toBe(false);
+  receive({ ...completed, params: { threadId: "thread", turn: { ...turn, rootTurnId: turn.id } } });
+  await next;
+  await resumed.close();
+});
 
 it.each([true, false])("waits for exit at turn.completed (retained=%s)", async (retained) => {
   const { thread, child, receive } = fakeServer();
@@ -721,6 +892,26 @@ it("keeps the selected thread's command if an earlier run finishes last", async 
   await thread.close();
 });
 
+it.each([undefined, "1.2.3-alpha.4"])("initializes with SDK build version %s", async (version) => {
+  const { thread, requests } = fakeServer();
+  const key = "__CODEX_SDK_VERSION__";
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+  try {
+    if (version === undefined) Reflect.deleteProperty(globalThis, key);
+    else Object.defineProperty(globalThis, key, { value: version, configurable: true });
+    const { events } = await thread.runStreamed("Hello");
+    await events.next();
+    await events.return(undefined);
+    expect(requests[0]).toMatchObject({
+      method: "initialize",
+      params: { clientInfo: { name: "codex_sdk_ts", version: version ?? "0.0.0" } },
+    });
+  } finally {
+    if (previous) Object.defineProperty(globalThis, key, previous);
+    else Reflect.deleteProperty(globalThis, key);
+  }
+});
+
 it("delivers startup warnings after thread.started and before the first turn", async () => {
   const { thread, receive } = fakeServer(null, {
     method: "configWarning",
@@ -865,6 +1056,33 @@ it("delivers the goal timeout warning before rejecting the next read", async () 
   await expect(events.next()).rejects.toThrow(message);
 });
 
+it("finishes after the server exits while a helper still holds stderr", async () => {
+  const { child, thread, receive } = fakeServer();
+  child.stdin.removeAllListeners("finish");
+  child.stdin.once("finish", () => child.emit("exit", 0));
+  child.stderr.once("close", () => child.emit("close", 0));
+  const result = thread.run("Hello");
+  await new Promise(setImmediate);
+  receive(completed);
+  await result;
+  await thread.close();
+});
+
+it("reads Unicode separators in JSON strings across UTF-8 chunks", async () => {
+  const { child, thread } = fakeServer();
+  const text = "a\u2028b\u2029c";
+  const result = thread.run(text);
+  await new Promise(setImmediate);
+  const item = { type: "agentMessage", id: "a", text };
+  const params = { threadId: "thread", turnId: turn.id, item };
+  const frame = JSON.stringify({ method: "item/completed", params });
+  const data = Buffer.from(frame + "\r\n" + JSON.stringify(completed) + "\n");
+  const split = data.indexOf("\u2028") + 1;
+  child.stdout.write(data.subarray(0, split));
+  child.stdout.write(data.subarray(split));
+  await expect(result).resolves.toMatchObject({ finalResponse: text });
+});
+
 it("keeps useful startup errors without echoing secrets from stderr", async () => {
   const { child, thread } = fakeServer();
   const result = thread.run("Hello");
@@ -878,6 +1096,19 @@ it("keeps useful startup errors without echoing secrets from stderr", async () =
   const error = await result.catch((err: Error) => err.message);
   expect(error).toContain("sandbox_mode");
   expect(error).not.toMatch(/private-token|secret-value|xxxx/);
+});
+
+it("reports late startup diagnostics while a helper still holds stderr", async () => {
+  const { child, thread } = fakeServer();
+  child.stdin.removeAllListeners("data");
+  child.stdin.removeAllListeners("finish");
+  child.stderr.once("close", () => child.emit("close", 1));
+  const result = thread.run("Hello");
+  await new Promise(setImmediate);
+  child.stdout.end();
+  child.emit("exit", 1);
+  setImmediate(() => child.stderr.write("Invalid override: badformat\n"));
+  await expect(result).rejects.toThrow("Check --config overrides for key=value syntax.");
 });
 
 it("keeps events before the turn/start reply and waits for shutdown", async () => {
@@ -1449,11 +1680,13 @@ it.each([
   { phase: null, blank: " \t\n" },
   { phase: "final_answer", blank: "" },
   { phase: "final_answer", blank: " \t\n" },
-])("keeps the answer before a blank message %j", async ({ phase, blank }) => {
+  { phase: null, blank: " \t\n", text: "\uFEFF" },
+  { phase: "final_answer", blank: " \t\n", text: "\uFEFF" },
+])("keeps the answer before a blank message %j", async ({ phase, blank, text = "  Answer\n" }) => {
   const { thread, receive } = fakeServer();
   const result = thread.run("Hello");
   await new Promise(setImmediate);
-  const answer = { type: "agentMessage", id: "a", text: "  Answer\n", phase };
+  const answer = { type: "agentMessage", id: "a", text, phase };
   for (const item of [answer, { ...answer, id: "b", text: blank }]) {
     receive({ method: "item/completed", params: { threadId: "thread", turnId: turn.id, item } });
   }
@@ -1496,6 +1729,210 @@ it("collects automatic goal continuations under the original prompt", async () =
     items: [{ text: "t1" }, { text: "t2" }],
   });
 });
+
+it("keeps exact numeric IDs distinct from strings in host arguments and MCP results", async () => {
+  const { child, thread, receive } = fakeServer();
+  const execute = jest.fn(() => "ok");
+  const result = thread.run("Lookup", {
+    tools: [{ name: "lookup", description: "", inputSchema: { type: "object" }, execute }],
+  });
+  await new Promise(setImmediate);
+  const params = { threadId: "thread", turnId: turn.id };
+  const args = {
+    ids: [2 ** 53, "9007199254740992", Number.MAX_SAFE_INTEGER],
+    large: ["9007199254740993", "1000000000000000100", "1000000000000000128"],
+    label: 'key: "9007199254740993"',
+  };
+  const tool = { tool: "lookup", arguments: args };
+  const call = { method: "item/tool/call", id: 1, params: { ...params, ...tool, callId: "call" } };
+  const item = {
+    ...tool,
+    type: "mcpToolCall",
+    id: "mcp",
+    status: "completed",
+    result: { content: [], structuredContent: args, _meta: args },
+  };
+  for (const message of [call, { method: "item/completed", params: { ...params, item } }]) {
+    // Send actual JSON integers without first rounding them in the fixture.
+    const text = JSON.stringify(message).replaceAll(
+      JSON.stringify(args.large),
+      `[${args.large.join(",")}]`,
+    );
+    child.stdout.write(text + "\n");
+  }
+  await new Promise(setImmediate);
+  receive(completed);
+  expect(execute).toHaveBeenCalledWith(args, expect.anything());
+  await expect(result).resolves.toMatchObject({
+    items: [{ arguments: args, result: { structured_content: args, _meta: args } }],
+  });
+});
+
+const waitCases = [
+  "wait",
+  "omitted",
+  "ambiguous",
+  "terminated",
+  "functions.exec",
+  "functions.wait",
+  "early",
+  "early terminated",
+  "early cancelled",
+  "early failure",
+  "no wait",
+  "resumed",
+  "resumed omitted",
+  "resumed disabled at origin",
+] as const;
+it.each(waitCases)(
+  "routes a yielded cell's host call to the current handler (%s)",
+  async (mode) => {
+    const resumed = mode.startsWith("resumed");
+    const threadId = resumed ? "01000000-0000-7000-8000-000000000001" : "thread";
+    const { thread, receive, requests, delayTurnReply, config } = fakeServer(
+      resumed ? threadId : null,
+    );
+    if (mode === "resumed disabled at origin") config.features = { code_mode: true };
+    const original = jest.fn(() => "old");
+    const current = jest.fn(() => "new");
+    const tool = { name: "lookup", description: "Lookup", inputSchema: { type: "object" } };
+    delayTurnReply();
+    function raw(turnId: string, item: object) {
+      if (resumed) return; // thread/resume omits raw calls and outputs.
+      receive({
+        method: "rawResponseItem/completed",
+        params: { threadId, turnId, item },
+      });
+    }
+    function complete(id: string) {
+      receive({ method: "turn/completed", params: { threadId, turn: { ...turn, id } } });
+    }
+    for (const cell of ["1", "2"]) {
+      const id = "turn-" + cell;
+      const run = thread.run("Start", {
+        tools:
+          mode === "resumed disabled at origin" && cell === "1"
+            ? []
+            : [{ ...tool, execute: original }],
+      });
+      await new Promise(setImmediate);
+      receive({ id: "turn/start", result: { turn: { ...turn, id } } });
+      const cells = mode === "ambiguous" && cell === "1" ? ["1", "3"] : [cell];
+      for (const call_id of cells) {
+        raw(id, {
+          type: "custom_tool_call",
+          name: "exec",
+          namespace: mode === "functions.exec" ? "functions" : null,
+          call_id,
+        });
+        raw(id, {
+          type: "custom_tool_call_output",
+          call_id,
+          output: "Script running with cell ID " + call_id + "\nWall time 0.1 seconds\nOutput:\n",
+        });
+      }
+      complete(id);
+      await run;
+    }
+
+    const next = thread.run("Wait", {
+      tools: mode.endsWith("omitted") ? [] : [{ ...tool, execute: current }],
+    });
+    await new Promise(setImmediate);
+    receive({ id: "turn/start", result: { turn: { ...turn, id: "next" } } });
+    function call(id: number, startTurn = "turn-1", sentId = id, origin = "turn-1") {
+      const callId = "exec-00000000-0000-4000-8000-" + String(id).padStart(12, "0");
+      const params = { threadId, turnId: startTurn };
+      const fields = { tool: "lookup", arguments: { id }, namespace: null };
+      const item = { type: "dynamicToolCall", id: callId, status: "inProgress", ...fields };
+      if (startTurn) receive({ method: "item/started", params: { ...params, item } });
+      receive({
+        id,
+        method: "item/tool/call",
+        params: { ...params, turnId: origin, ...fields, callId, arguments: { id: sentId } },
+      });
+      return (id = threadId) =>
+        receive({
+          method: "item/completed",
+          params: { ...params, threadId: id, item: { ...item, status: "failed" } },
+        });
+    }
+    const wait = (cell_id: string, terminate = false) =>
+      raw("next", {
+        type: "function_call",
+        name: "wait",
+        call_id: cell_id,
+        namespace: mode === "functions.wait" ? "functions" : null,
+        arguments: JSON.stringify({ cell_id, terminate }),
+      });
+    const finish = (call_id: string, output: string) =>
+      raw("next", { type: "function_call_output", call_id, output });
+    if (mode.startsWith("early") || mode === "no wait") {
+      const cancel = call(7);
+      if (mode === "early cancelled") cancel();
+      await new Promise(setImmediate);
+      expect(current).not.toHaveBeenCalled();
+      if (mode === "early failure") {
+        receive({
+          method: "turn/completed",
+          params: { threadId, turn: { ...turn, id: "next", status: "failed" } },
+        });
+        await expect(next).rejects.toThrow("turn failed");
+      } else {
+        if (mode !== "no wait") wait("1", mode === "early terminated");
+        await new Promise(setImmediate);
+        complete("next");
+        await next;
+      }
+      await thread.close();
+      if (mode !== "early")
+        expect(requests).toContainEqual(
+          expect.objectContaining({ id: 7, error: expect.anything() }),
+        );
+      expect(current).toHaveBeenCalledTimes(mode === "early" ? 1 : 0);
+      expect(original).not.toHaveBeenCalled();
+      return;
+    }
+    if (mode === "ambiguous") {
+      wait("3", true);
+      finish("3", "Invalid arguments");
+    }
+    wait("2");
+    if (!resumed) call(0); // Wrong cell.
+    if (mode === "terminated") {
+      wait("1", true);
+      call(1);
+      finish("1", "Script terminated");
+    }
+    wait("1");
+    call(2, "turn-2"); // Both waits are live, but the start belongs to the other turn.
+    call(9, "unknown", 9, "unknown"); // Neither turn ran on this writer.
+    call(3, ""); // No matching start.
+    call(8, "turn-1", 9);
+    call(8, ""); // A rejected argument mismatch cannot be replayed.
+    const completeElsewhere = call(4);
+    completeElsewhere("other");
+    const cancel = call(5);
+    cancel();
+    await new Promise(setImmediate);
+    finish("1", "Script completed");
+    if (!resumed) call(6);
+    await new Promise(setImmediate);
+    complete("next");
+    await next;
+    await thread.close();
+    expect(original).not.toHaveBeenCalled();
+    const accepted = mode === "wait" || mode === "resumed" || mode.startsWith("functions.");
+    expect(current).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    if (accepted) {
+      expect(current).toHaveBeenCalledWith({ id: 4 }, expect.anything());
+      expect(requests).toContainEqual({
+        id: 4,
+        result: { success: true, contentItems: [{ type: "inputText", text: "new" }] },
+      });
+    }
+  },
+);
 
 it("routes concurrent tool replies by request ID and ignores late calls", async () => {
   const { thread, requests, receive, child, delayTurnReply } = fakeServer();

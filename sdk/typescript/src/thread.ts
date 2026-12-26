@@ -1,5 +1,6 @@
 import { runAppServerTurn } from "./appServer";
 import { AppServerSession } from "./appServerConnection";
+import { missingUsage } from "./appServerEvents";
 import { ThreadEvent, Usage } from "./events";
 import type { CodexCli } from "./cli";
 import { TurnTools } from "./functionTools";
@@ -116,14 +117,14 @@ export class Thread {
           const { phase, text } = event.item;
           if (phase === "final_answer" || phase === undefined) {
             // When all candidates are blank, use the same phase precedence.
-            if (!text.trim()) {
+            if (!/[\S\uFEFF]/u.test(text)) {
               if (phase === "final_answer" || !blank?.phase) blank = event.item;
             } else if (phase === "final_answer") finalAnswer = text;
             else fallback = text;
           }
         }
         items.push(event.item);
-      } else if (event.type === "turn.completed") {
+      } else if (event.type === "turn.completed" && !(missingUsage in event.usage)) {
         if (usage === null) {
           usage = event.usage;
         } else {

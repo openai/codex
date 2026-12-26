@@ -287,7 +287,7 @@ def stage_sources(staging_dir: Path, version: str, package: str) -> None:
         package_json_path = RESPONSES_API_PROXY_NPM_ROOT / "package.json"
     elif package == "codex-sdk":
         package_json_path = CODEX_SDK_ROOT / "package.json"
-        stage_codex_sdk_sources(staging_dir)
+        stage_codex_sdk_sources(staging_dir, version)
     else:
         raise RuntimeError(f"Unknown package '{package}'.")
 
@@ -334,11 +334,20 @@ def run_command(cmd: list[str], cwd: Path | None = None) -> None:
     subprocess.run(cmd, cwd=cwd, check=True)
 
 
-def stage_codex_sdk_sources(staging_dir: Path) -> None:
+def stage_codex_sdk_sources(staging_dir: Path, version: str) -> None:
     package_root = CODEX_SDK_ROOT
 
     run_command(["pnpm", "install", "--frozen-lockfile"], cwd=package_root)
-    run_command(["pnpm", "run", "build"], cwd=package_root)
+    # The published package.json is staged after the SDK bundle is built.
+    run_command(
+        [
+            "pnpm",
+            "run",
+            "build",
+            f"--define.__CODEX_SDK_VERSION__={json.dumps(version)}",
+        ],
+        cwd=package_root,
+    )
 
     dist_src = package_root / "dist"
     if not dist_src.exists():

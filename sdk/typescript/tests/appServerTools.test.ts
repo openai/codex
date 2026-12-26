@@ -37,7 +37,7 @@ const direct = sse(
 );
 const done = sse(responseStarted("done"), assistantMessage("Done"), responseCompleted("done"));
 
-it("returns a host function's result directly and to the calling exec script", async () => {
+it("returns a host function's result directly and keeps Code Mode state across turns", async () => {
   const nested = sse(
     responseStarted("r2"),
     {
@@ -46,20 +46,32 @@ it("returns a host function's result directly and to the calling exec script", a
         type: "custom_tool_call",
         call_id: "outer",
         name: "exec",
-        input: 'const n = await tools.lookup({key: "second"}); text("double=" + 2 * Number(n));',
+        input:
+          'const n = await tools.lookup({key: "second"}); store("n", n); text("double=" + 2 * Number(n));',
       },
     },
     responseCompleted("r2"),
   );
-  const proxy = await startResponsesTestProxy({ responseBodies: [direct, nested, done] });
+  const read = sse(
+    responseStarted("r3"),
+    {
+      type: "response.output_item.done",
+      item: { type: "custom_tool_call", call_id: "read", name: "exec", input: 'text(load("n"));' },
+    },
+    responseCompleted("r3"),
+  );
+  const proxy = await startResponsesTestProxy({
+    responseBodies: [direct, nested, done, read, done],
+  });
   const { client, cleanup } = createTestClient({
     baseUrl: proxy.url,
     config: { features: { code_mode: true } },
   });
+  const thread = client.startThread({ model: "fixture" });
   try {
     const calls: unknown[] = [];
     let value = 0;
-    const answer = await client.startThread({ model: "fixture" }).run("Run both lookups", {
+    const answer = await thread.run("Run both lookups", {
       signal: AbortSignal.timeout(10000),
       tools: [
         {
@@ -94,7 +106,15 @@ it("returns a host function's result directly and to the calling exec script", a
         output: expect.arrayContaining([{ type: "input_text", text: `double=${2 * value}` }]),
       }),
     );
+    await thread.run("Read the saved lookup", { signal: AbortSignal.timeout(10000) });
+    expect(proxy.requests.at(-1)!.json.input).toContainEqual(
+      expect.objectContaining({
+        call_id: "read",
+        output: expect.arrayContaining([{ type: "input_text", text: String(value) }]),
+      }),
+    );
   } finally {
+    await thread.close();
     cleanup();
     await proxy.close();
   }
@@ -305,6 +325,7 @@ it("uses only the current turn's callback when resuming a thread", async () => {
     expect(resumed.id).toBe(thread.id);
     expectLatestOutput("Tool failed");
     expect(calls).toEqual(["original", "updated"]);
+    await resumed.close();
   } finally {
     cleanup();
     await proxy.close();

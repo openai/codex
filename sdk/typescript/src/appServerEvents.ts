@@ -14,6 +14,8 @@ import type {
   TodoListItem,
 } from "./items";
 
+// The stream always exposes counts, but run() distinguishes missing usage from zero.
+export const missingUsage = Symbol("missingUsage");
 const emptyUsage: Usage = {
   input_tokens: 0,
   cached_input_tokens: 0,
@@ -177,6 +179,8 @@ export class AppServerEvents {
       if (finalMessage && !this.completedMessageIds.has(finalMessage.id)) {
         events.push(...this.itemEvents(threadId, finalMessage, "item.completed"));
       }
+      if (this.total === emptyUsage)
+        Object.defineProperty(this.usage, missingUsage, { value: true });
       events.push({ type: "turn.completed", usage: this.usage });
     } else if (turn.status === "failed") {
       const message = turn.error
@@ -258,7 +262,8 @@ export class AppServerEvents {
       if (type === "item.started") return [];
       if (raw.type === "reasoning") {
         const text = raw.summary.join("\n");
-        return text.trim() ? [{ type, item: { id: this.id(), type: "reasoning", text } }] : [];
+        if (!/[\S\uFEFF]/u.test(text)) return [];
+        return [{ type, item: { id: this.id(), type: "reasoning", text } }];
       }
       this.completedMessageIds.add(raw.id);
       return [

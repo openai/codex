@@ -262,12 +262,14 @@ it("emits only public reasoning summaries and recovers a missing final message o
   const end = notification("turn/completed", { turn: { status: "completed", items: [message] } });
   const expected = [
     { type: "item.completed", item: { type: "reasoning", id: "item_0", text: "one\ntwo" } },
-    { type: "item.completed", item: { ...message, type: "agent_message", id: "item_1" } },
+    { type: "item.completed", item: { type: "reasoning", id: "item_1", text: "\uFEFF" } },
+    { type: "item.completed", item: { ...message, type: "agent_message", id: "item_2" } },
     { type: "turn.completed", usage: expect.any(Object) },
   ];
   const summaries = [
     notification("item/completed", { item: { ...reasoning, summary: [] } }),
     notification("item/completed", { item: { ...reasoning, summary: ["one", "two"] } }),
+    notification("item/completed", { item: { ...reasoning, summary: ["\uFEFF"] } }),
   ];
   expect(events(...summaries, end)).toEqual(expected);
   expect(events(...summaries, notification("item/completed", { item: message }), end)).toEqual(

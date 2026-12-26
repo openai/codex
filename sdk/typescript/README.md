@@ -95,6 +95,7 @@ const { events } = await resumed.runStreamed("Check the quantity again.", { tool
 for await (const event of events) {
   if (event.type === "item.completed") console.log(event.item);
 }
+await resumed.close();
 ```
 
 Depending on the model's tool settings, Codex can call `quantity` directly or run
@@ -109,6 +110,11 @@ omitted tool to the model, but a call to that tool fails without running a previ
 The `Codex` client remembers each thread ID and its original tool definitions, even when
 the thread started without tools. It never saves callbacks. A new client cannot read saved
 schemas. Keep the original definitions with the saved thread ID.
+
+After a resume, App Server can ask for a tool on behalf of a cell from an earlier turn.
+The SDK uses the current callback only if you enabled that tool on both turns and both ran
+on this server. App Server omits raw waits on resume, so a live request can arrive before
+the model asks to wait. Call `close()` on the last handle when you finish using the thread.
 
 Callbacks run in your Node process with your application's permissions. Validate arguments and
 authorize side effects. Several calls can run concurrently. Use the second argument,
