@@ -1,10 +1,13 @@
 import { runAppServerTurn } from "./appServer";
+import { AppServerSession } from "./appServerConnection";
 import { ThreadEvent, Usage } from "./events";
 import type { CodexCli } from "./cli";
 import { TurnTools } from "./functionTools";
 import { AgentMessageItem, ThreadItem } from "./items";
 import { ThreadOptions } from "./threadOptions";
 import { TurnOptions } from "./turnOptions";
+
+const emptyCatalog: TurnTools["definitions"] = [];
 
 /** Completed turn. */
 export type Turn = {
@@ -41,20 +44,24 @@ export type Input = string | UserInput[];
 /** Represent a thread of conversation with the agent. One thread can have multiple consecutive turns. */
 export class Thread {
   private readonly _cli: CodexCli;
-  private _id: string | null;
-  private _registeredTools?: TurnTools["registered"];
+  private readonly _session: AppServerSession;
   private _threadOptions: ThreadOptions;
 
   /** Returns the ID of the thread. Populated after the first turn starts. */
   public get id(): string | null {
-    return this._id;
+    return this._session.threadId;
   }
 
   /* @internal */
   constructor(cli: CodexCli, threadOptions: ThreadOptions, id: string | null = null) {
     this._cli = cli;
-    this._id = id;
+    this._session = new AppServerSession(id, cli);
     this._threadOptions = threadOptions;
+  }
+
+  /** Release a command left running between turns. The saved thread can still be resumed. */
+  async close(): Promise<void> {
+    await this._session.close();
   }
 
   /** Provides the input to the agent and streams events as they are produced during the turn. */
@@ -67,10 +74,12 @@ export class Thread {
     turnOptions: TurnOptions = {},
   ): AsyncGenerator<ThreadEvent> {
     // Another run can start a different thread while this one waits for a reply.
-    const resumeId = this._id;
-    const tools = new TurnTools(turnOptions.tools, this._registeredTools);
+    const resumeId = this.id;
+    const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
+    const tools = new TurnTools(turnOptions.tools, known);
     const events = runAppServerTurn(
       this._cli,
+      this._session,
       resumeId,
       this._threadOptions,
       input,
@@ -79,10 +88,11 @@ export class Thread {
     );
     for await (const event of events) {
       if (event.type === "thread.started") {
-        // A resume response does not include the saved schemas. Only a new
-        // thread can validate future calls against its complete catalog.
-        this._registeredTools = tools.registered;
-        this._id = event.thread_id;
+        if (tools.registered === tools.definitions) {
+          const catalog = tools.definitions.length ? tools.definitions : emptyCatalog;
+          this._cli.toolDefinitions.set(event.thread_id, catalog);
+        }
+        this._session.select(event.thread_id);
       }
       yield event;
     }

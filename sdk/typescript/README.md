@@ -2,9 +2,9 @@
 
 Embed the Codex agent in your workflows and apps.
 
-The TypeScript SDK starts `codex app-server` from `@openai/codex` for each turn. It exchanges JSON-RPC
-messages over standard input and output, then closes the process. The SDK resumes the saved thread
-by ID on subsequent calls. You can keep using the same `Thread` object.
+The TypeScript SDK starts `codex app-server` from `@openai/codex`. It exchanges JSON-RPC
+messages over standard input and output. The SDK usually closes the process after each turn
+and resumes the saved thread by ID on the next call.
 
 ## Installation
 
@@ -31,6 +31,29 @@ Call `run()` repeatedly on the same `Thread` instance to continue that conversat
 
 ```typescript
 const nextTurn = await thread.run("Implement the fix");
+```
+
+### Commands that run across turns
+
+If a command keeps running after it returns a session ID, the SDK can keep its server
+open for later input or unread output. Use the same `Thread` or resume its ID on the same
+`Codex` client with matching settings. You can start the next turn as soon as you receive
+the final `turn.completed` event. A new client or a change to the launch settings starts a
+new server and cannot restore the process.
+
+Call `close()` on the last handle you used. Dropping a handle can leave its server running
+while the client is alive. Closing the handle stops remaining commands and releases the
+server even if the command has already exited. You can still resume the saved conversation.
+To cancel an active turn, pass an `AbortSignal` to `run()` or `runStreamed()` and abort it.
+
+```typescript
+const session = codex.startThread();
+try {
+  await session.run("Start the interactive tool and wait for input.");
+  await session.run("Send hello to the running tool.");
+} finally {
+  await session.close();
+}
 ```
 
 ### Calling TypeScript functions (experimental)
@@ -82,6 +105,10 @@ App Server saves the tool names, descriptions and schemas with the thread. Start
 change them. On each later turn, including after `resumeThread()`, pass the definitions and callbacks
 you want to enable again. App Server restores the original definitions by name. It can still show an
 omitted tool to the model, but a call to that tool fails without running a previous callback.
+
+The `Codex` client remembers each thread ID and its original tool definitions, even when
+the thread started without tools. It never saves callbacks. A new client cannot read saved
+schemas. Keep the original definitions with the saved thread ID.
 
 Callbacks run in your Node process with your application's permissions. Validate arguments and
 authorize side effects. Several calls can run concurrently. Use the second argument,

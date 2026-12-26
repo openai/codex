@@ -278,6 +278,14 @@ it("uses only the current turn's callback when resuming a thread", async () => {
     expect(first.finalResponse).toBe("Done");
     expectLatestOutput("original");
 
+    const changed = { ...bindLookup("wrong schema"), inputSchema: { type: "object" } };
+    for (const id of [thread.id!, "First lookup"]) {
+      await expect(
+        client.resumeThread(id).run("Wrong tool", { tools: [changed], signal }),
+      ).rejects.toThrow("Start a new thread");
+    }
+    expect(proxy.requests).toHaveLength(2);
+
     const resumed = client.resumeThread(thread.id!);
     const { events } = await resumed.runStreamed("Next lookup", {
       tools: [bindLookup("updated")],
@@ -302,6 +310,26 @@ it("uses only the current turn's callback when resuming a thread", async () => {
     await proxy.close();
   }
 }, 25000);
+
+it("rejects tools added to an initially empty catalog on the same client", async () => {
+  const proxy = await startResponsesTestProxy({ responseBodies: [done, done] });
+  const { client, cleanup } = createTestClient({ baseUrl: proxy.url });
+  const options = { model: "fixture" };
+  try {
+    const original = client.startThread(options);
+    await original.run("Empty catalog");
+    for (const id of [original.id!, "Empty catalog"]) {
+      const resumed = client.resumeThread(id, options);
+      await expect(
+        resumed.run("Follow up", { tools: [{ ...lookup, execute: () => "ok" }] }),
+      ).rejects.toThrow("Start a new thread");
+    }
+    expect(proxy.requests).toHaveLength(1);
+  } finally {
+    cleanup();
+    await proxy.close();
+  }
+}, 15000);
 
 it.each(["new", "unmatched title"])(
   "rejects duplicate names and changed schemas for a %s thread",

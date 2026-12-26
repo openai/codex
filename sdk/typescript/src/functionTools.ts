@@ -35,13 +35,19 @@ export class TurnTools {
         inputSchema: structuredClone(inputSchema),
         deferLoading: false,
       } as const;
-      if (registered && !registered.some((spec) => isDeepStrictEqual(spec, definition))) {
-        throw new Error(
-          `Tool "${name}" differs from this thread's initial tools. Start a new thread to change tool definitions.`,
-        );
-      }
       this.definitions.push(definition);
       this.handlers.set(name, tool.execute.bind(tool));
+    }
+    if (registered) this.checkDefinitions(registered);
+  }
+
+  checkDefinitions(registered: readonly Definition[]) {
+    for (const definition of this.definitions) {
+      if (!registered.some((spec) => isDeepStrictEqual(spec, definition))) {
+        throw new Error(
+          `Tool "${definition.name}" differs from this thread's initial tools. Start a new thread to change tool definitions.`,
+        );
+      }
     }
   }
 

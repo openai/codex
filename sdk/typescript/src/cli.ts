@@ -4,8 +4,10 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 import { appServerAuthArgs, isApiKeyVariable } from "./appServerAuth";
+import type { IdleServers } from "./appServerConnection";
 import type { CodexConfigObject, CodexConfigValue, CodexOptions } from "./codexOptions";
 import { envKey } from "./env";
+import type { TurnTools } from "./functionTools";
 
 const INTERNAL_ORIGINATOR_ENV = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE";
 const TYPESCRIPT_SDK_ORIGINATOR = "codex_sdk_ts";
@@ -27,8 +29,12 @@ type CodexPathResolution = {
   pathDirs: string[];
 };
 
-/** Resolve the native binary once, then start an independent stdio server for each turn. */
+/** Resolve the native binary once, then prepare each stdio server with the current settings. */
 export class CodexCli {
+  readonly idleServers: IdleServers = new Map();
+  readonly closingWriters = new Map<string, Promise<void>>();
+  // Resume replies omit tool schemas. Remember the original definitions, never callbacks.
+  readonly toolDefinitions = new Map<string, TurnTools["definitions"]>();
   private readonly executablePath: string;
   private readonly pathDirs: string[];
   readonly options: CodexOptions;

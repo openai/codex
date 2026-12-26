@@ -1,11 +1,12 @@
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, jest } from "@jest/globals";
 
 import { CodexCli } from "../src/cli";
 import { Thread } from "../src/thread";
 
-function fakeServer(resumeId: string | null = null, startup?: object) {
+function fakeServer(resumeId: string | null = null, startup?: object, newId = "thread") {
   let deferTurnReply = false;
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
@@ -71,18 +72,640 @@ function fakeServer(resumeId: string | null = null, startup?: object) {
       if (startup) receive(startup);
     }
     if (id === "thread/start" || id === "thread/resume") {
-      receive({ id, result: { thread: { id: request.params.threadId ?? "thread" } } });
+      receive({ id, result: { thread: { id: request.params.threadId ?? newId } } });
     }
   });
   child.stdin.on("finish", () => setImmediate(() => child.emit("close", 0)));
   function delayTurnReply() {
     deferTurnReply = true;
   }
-  return { child, thread, requests, receive, start, delayTurnReply, history };
+  return { child, thread, requests, receive, start, delayTurnReply, history, cli };
 }
 
 const turn = { id: "t1", status: "completed", items: [] };
 const completed = { method: "turn/completed", params: { threadId: "thread", turn } };
+const started = {
+  method: "turn/started",
+  params: { threadId: "thread", turn: { ...turn, status: "inProgress" } },
+};
+const commandResult = {
+  method: "rawResponseItem/completed",
+  params: {
+    threadId: "thread",
+    turnId: turn.id,
+    item: { type: "function_call_output", call_id: "cmd", output: "tool output" },
+  },
+};
+
+function command(method: "item/started" | "item/completed", threadId = "thread") {
+  const item = {
+    type: "commandExecution",
+    id: "cmd",
+    processId: "123",
+    command: "read",
+    status: method === "item/started" ? "inProgress" : "completed",
+  };
+  return { method, params: { threadId, turnId: turn.id, item } };
+}
+
+async function leaveCommandRunning(server: ReturnType<typeof fakeServer>, signal?: AbortSignal) {
+  const run = server.thread.run("Start", { signal });
+  await new Promise(setImmediate);
+  server.receive(command("item/started"));
+  server.receive(completed);
+  await run;
+  expect(server.child.stdin.writableEnded).toBe(false);
+}
+
+it("keeps the command if serializing a follow-up aborts the signal", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  const controller = new AbortController();
+  const outputSchema = {
+    toJSON() {
+      controller.abort();
+      return { type: "object" };
+    },
+  };
+  const rejected = server.thread.run("Cancelled", { signal: controller.signal, outputSchema });
+  await expect(rejected).rejects.toMatchObject({ name: "AbortError" });
+  expect(server.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+  const poll = server.thread.run("Read the output");
+  await new Promise(setImmediate);
+  server.receive(completed);
+  await poll;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  await server.thread.close();
+});
+
+it("detaches the previous signal and keeps earlier commands after an acknowledged interrupt", async () => {
+  const server = fakeServer();
+  const first = new AbortController();
+  const next = new AbortController();
+  await leaveCommandRunning(server, first.signal);
+  const run = server.thread.run("Continue", { signal: next.signal });
+  await new Promise(setImmediate);
+  server.receive(started);
+  first.abort();
+  expect(server.child.stdin.writableEnded).toBe(false);
+  next.abort();
+  server.receive({ id: "turn/interrupt", result: {} });
+  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  expect(server.requests.map((r) => r.method)).toEqual([
+    "initialize",
+    "initialized",
+    "thread/start",
+    "turn/start",
+    "turn/start",
+    "turn/interrupt",
+  ]);
+  expect(server.child.stdin.writableEnded).toBe(false);
+  const followUp = server.thread.run("Poll the first command");
+  await new Promise(setImmediate);
+  server.receive(completed);
+  await followUp;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  await server.thread.close();
+});
+
+it("discards an interrupted connection when the server refuses the interrupt", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  const controller = new AbortController();
+  const run = server.thread.run("Continue", { signal: controller.signal });
+  await new Promise(setImmediate);
+  server.receive(started);
+  controller.abort();
+  server.receive({ method: "turn/completed", params: { threadId: "other", turn } });
+  server.receive({ id: "turn/interrupt", error: { message: "not active" } });
+  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  expect(server.child.stdin.writableEnded).toBe(true);
+});
+
+it("keeps a command when the turn finishes just ahead of the interrupt", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  const controller = new AbortController();
+  const run = server.thread.run("Continue", { signal: controller.signal });
+  await new Promise(setImmediate);
+  server.receive(started);
+  controller.abort();
+  server.receive(completed);
+  server.receive({ id: "turn/interrupt", error: { message: "not active" } });
+  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  expect(server.child.stdin.writableEnded).toBe(false);
+  await server.thread.close();
+});
+
+it.each(["abort", "break"])(
+  "keeps prior commands on %s before the turn/start reply",
+  async (mode) => {
+    const server = fakeServer();
+    await leaveCommandRunning(server);
+    server.delayTurnReply();
+    const controller = new AbortController();
+    const { events } = await server.thread.runStreamed("Continue", { signal: controller.signal });
+    expect((await events.next()).value).toMatchObject({ type: "thread.started" });
+    // An unrelated turn can run before the requested one. Neither ID is authoritative yet.
+    server.receive(completed);
+    const active = { ...started.params.turn, id: "current" };
+    const announcement = { method: "turn/started", params: { threadId: "thread", turn: active } };
+    if (mode === "abort") {
+      server.receive(announcement);
+      controller.abort();
+    }
+    const stopped =
+      mode === "abort"
+        ? expect(events.next()).rejects.toMatchObject({ name: "AbortError" })
+        : events.return(undefined);
+    await new Promise(setImmediate);
+    expect(server.requests.at(-1)?.method).toBe("turn/start");
+    server.receive({ id: "turn/start", result: { turn: active } });
+    if (mode === "break") {
+      expect(server.requests.at(-1)?.method).toBe("turn/start");
+      server.receive(announcement);
+    }
+    expect(server.requests.at(-1)).toMatchObject({
+      method: "turn/interrupt",
+      params: { threadId: "thread", turnId: "current" },
+    });
+    server.receive({ id: "turn/interrupt", result: {} });
+    await stopped;
+    expect(server.child.stdin.writableEnded).toBe(false);
+    await server.thread.close();
+  },
+);
+
+it.each(["rejected", "already complete", "completed before reply"])(
+  "keeps the earlier command when a cancelled turn was %s",
+  async (status) => {
+    const server = fakeServer();
+    await leaveCommandRunning(server);
+    server.delayTurnReply();
+    const { events } = await server.thread.runStreamed("Continue");
+    await events.next();
+    const stopped = events.return(undefined);
+    await new Promise(setImmediate);
+    if (status === "rejected") {
+      server.receive({ id: "turn/start", error: { message: "invalid request" } });
+    } else {
+      if (status === "completed before reply") server.receive(completed);
+      const result = status === "already complete" ? turn : started.params.turn;
+      server.receive({ id: "turn/start", result: { turn: result } });
+    }
+    await stopped;
+    expect(server.requests.at(-1)?.method).toBe("turn/start");
+    expect(server.child.stdin.writableEnded).toBe(false);
+    await server.thread.close();
+  },
+);
+
+it("discards an unconfirmed cancellation if the start reply never comes", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  server.delayTurnReply();
+  const controller = new AbortController();
+  const { events } = await server.thread.runStreamed("Continue", { signal: controller.signal });
+  await events.next();
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+  try {
+    controller.abort();
+    jest.advanceTimersByTime(2000);
+    await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
+    expect(server.child.stdin.writableEnded).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it.each(["earlier", "current"])(
+  "keeps the %s turn's command when a reader stops before a queued completion",
+  async (source) => {
+    const server = fakeServer();
+    if (source === "earlier") await leaveCommandRunning(server);
+    const { events } = await server.thread.runStreamed("Continue");
+    await events.next();
+    server.receive(started);
+    expect((await events.next()).value).toMatchObject({ type: "turn.started" });
+    if (source === "current") server.receive(command("item/started"));
+    server.receive(completed);
+    await events.return(undefined);
+    expect(server.requests.at(-1)?.method).toBe("turn/start");
+    expect(server.child.stdin.writableEnded).toBe(false);
+    await server.thread.close();
+  },
+);
+
+it.each(["early abort", "abort", "failure"])("keeps a command on first-turn %s", async (reason) => {
+  const server = fakeServer();
+  const controller = new AbortController();
+  const run = server.thread.run("Start", { signal: controller.signal });
+  await new Promise(setImmediate);
+  server.receive(started);
+  server.receive(command("item/started"));
+  if (reason !== "early abort") server.receive(commandResult);
+  if (reason !== "failure") {
+    controller.abort();
+    server.receive({ id: "turn/interrupt", result: {} });
+    await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  } else {
+    const error = { message: "Provider rejected request" };
+    server.receive({
+      method: "turn/completed",
+      params: { threadId: "thread", turn: { ...turn, status: "failed", error } },
+    });
+    await expect(run).rejects.toThrow(error.message);
+  }
+  expect(server.child.stdin.writableEnded).toBe(false);
+  const poll = server.thread.run("Read the output");
+  await new Promise(setImmediate);
+  server.receive(completed);
+  await poll;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  await server.thread.close();
+});
+
+it("preserves earlier commands when a follow-up cannot start", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  await expect(
+    server.thread.run("Invalid", { outputSchema: { description: "\uD800" } }),
+  ).rejects.toThrow("Invalid Unicode");
+  server.delayTurnReply();
+  const rejected = server.thread.run("Rejected");
+  await new Promise(setImmediate);
+  server.receive({ id: "turn/start", error: { message: "invalid request" } });
+  await expect(rejected).rejects.toThrow("invalid request");
+  const retry = server.thread.run("Retry");
+  await new Promise(setImmediate);
+  server.receive({ id: "turn/start", result: { turn } });
+  server.receive(completed);
+  await retry;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  await server.thread.close();
+});
+
+it.each(["earlier", "running", "exited"])("keeps %s commands on provider error", async (state) => {
+  const server = fakeServer(state === "earlier" ? null : "thread");
+  if (state === "earlier") await leaveCommandRunning(server);
+  const rejected = server.thread.run("Run a command");
+  await new Promise(setImmediate);
+  // Resume omits raw tool results. Even an exited command can have unread output.
+  if (state !== "earlier") server.receive(command("item/started"));
+  if (state === "exited") server.receive(command("item/completed"));
+  const error = { message: "Provider rejected request" };
+  server.receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { ...turn, status: "failed", error } },
+  });
+  await expect(rejected).rejects.toThrow(error.message);
+  expect(server.child.stdin.writableEnded).toBe(false);
+  const retry = server.thread.run("Poll the original command");
+  await new Promise(setImmediate);
+  server.receive(completed);
+  await retry;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  await server.thread.close();
+});
+
+it("releases idle commands on close without affecting another thread", async () => {
+  const first = fakeServer();
+  const second = fakeServer();
+  await Promise.all([leaveCommandRunning(first), leaveCommandRunning(second)]);
+  await first.thread.close();
+  await first.thread.close();
+  expect(first.child.stdin.writableEnded).toBe(true);
+  expect(second.child.stdin.writableEnded).toBe(false);
+  second.receive(command("item/completed", "other"));
+  expect(second.child.stdin.writableEnded).toBe(false);
+  second.receive(command("item/completed"));
+  expect(second.child.stdin.writableEnded).toBe(false);
+  await second.thread.close();
+  expect(second.child.stdin.writableEnded).toBe(true);
+});
+
+it("closes an idle server instead of invoking an old tool callback", async () => {
+  const { thread, child, receive } = fakeServer();
+  const execute = jest.fn(() => "late");
+  const run = thread.run("Start", {
+    tools: [{ name: "lookup", description: "lookup", inputSchema: { type: "object" }, execute }],
+  });
+  await new Promise(setImmediate);
+  receive(command("item/started"));
+  receive(completed);
+  await run;
+  receive({
+    id: 1,
+    method: "item/tool/call",
+    params: { threadId: "thread", turnId: turn.id, callId: "late", tool: "lookup", arguments: {} },
+  });
+  await new Promise(setImmediate);
+  expect(execute).not.toHaveBeenCalled();
+  expect(child.stdin.writableEnded).toBe(true);
+});
+
+it.each(["apiKey", "environment"])("starts a fresh server when the %s changes", async (setting) => {
+  const server = fakeServer();
+  let key: string | undefined;
+  Object.defineProperty(server.cli.options, "apiKey", { get: () => key });
+  // Extra caller metadata does not form part of the launch settings.
+  Object.assign(server.cli.options, { metadata: server.cli.options });
+  await leaveCommandRunning(server);
+  if (setting === "apiKey") key = "rotated";
+  else server.cli.options.env!.CODEX_HOME = "/different";
+  const fresh = fakeServer();
+  server.start.mockImplementationOnce(fresh.start.getMockImplementation()!);
+  const closed = once(server.child, "close");
+  const next = server.thread.run("Next");
+  await closed;
+  await new Promise(setImmediate);
+  expect(server.child.stdin.writableEnded).toBe(true);
+  if (key) {
+    fresh.receive({ id: "thread/read", result: { thread: { modelProvider: "openai", cwd: "/" } } });
+    await new Promise(setImmediate);
+    fresh.receive({
+      id: "config/read",
+      result: { config: { cli_auth_credentials_store: "ephemeral" } },
+    });
+    await new Promise(setImmediate);
+    expect(fresh.requests.at(-1)).toMatchObject({
+      method: "account/login/start",
+      params: { apiKey: key },
+    });
+    fresh.receive({ id: "account/login/start", result: { type: "apiKey" } });
+    await new Promise(setImmediate);
+  }
+  fresh.receive(completed);
+  await next;
+  expect(fresh.requests.at(-1)?.method).toBe("turn/start");
+});
+
+it.each(["before the tool returns", "after the tool returns", "after the turn ends"])(
+  "tracks unread output when the command exits %s",
+  async (order) => {
+    const { thread, child, receive, delayTurnReply } = fakeServer();
+    delayTurnReply();
+    const run = thread.run("Start");
+    await new Promise(setImmediate);
+    receive(command("item/started"));
+    if (order === "before the tool returns") receive(command("item/completed"));
+    if (order !== "after the turn ends") receive(commandResult);
+    if (order === "after the tool returns") receive(command("item/completed"));
+    receive(completed);
+    if (order === "after the turn ends") receive(command("item/completed"));
+    receive({ id: "turn/start", result: { turn } });
+    await run;
+    expect(child.stdin.writableEnded).toBe(order === "before the tool returns");
+    await thread.close();
+  },
+);
+
+it.each([
+  {
+    durationMs: 800,
+    output: "Wall time: 0.2500 seconds\nProcess running with session ID 123\nOutput:\nearly",
+    release: false,
+  },
+  {
+    durationMs: 800,
+    output: "Process exited with code 0\nOutput:\nProcess running with session ID 123\n",
+    release: true,
+  },
+  { durationMs: 250, output: undefined, release: false },
+  { durationMs: 249, output: undefined, release: true },
+  { durationMs: 249, output: undefined, release: true, status: "failed" },
+])(
+  "tracks output after a command exits before the batch finishes %# ($durationMs ms, release=$release)",
+  async ({ durationMs, output, release, status = "completed" }) => {
+    const { thread, receive, child } = fakeServer(output ? null : "thread");
+    const run = thread.run("Start");
+    await new Promise(setImmediate);
+    receive(command("item/started"));
+    const end = command("item/completed");
+    receive({
+      ...end,
+      params: { ...end.params, item: { ...end.params.item, durationMs, status } },
+    });
+    if (output) {
+      const item = { ...commandResult.params.item, output };
+      receive({ ...commandResult, params: { ...commandResult.params, item } });
+    }
+    receive({
+      method: "thread/tokenUsage/updated",
+      params: { threadId: "thread", turnId: turn.id, tokenUsage: { total: { inputTokens: 1 } } },
+    });
+    receive(completed);
+    await run;
+    expect(child.stdin.writableEnded).toBe(release);
+    await thread.close();
+  },
+);
+
+it.each([true, false])("waits for exit at turn.completed (retained=%s)", async (retained) => {
+  const { thread, child, receive } = fakeServer();
+  const closed = jest.fn();
+  child.once("close", closed);
+  const { events } = await thread.runStreamed("Start");
+  await events.next();
+  if (retained) receive(command("item/started"));
+  receive(completed);
+  if (retained) expect((await events.next()).value).toMatchObject({ type: "item.started" });
+  expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+  await thread.close();
+  expect(closed).toHaveBeenCalled();
+  await events.return(undefined);
+});
+
+it.each(["same handle", "new handle"])(
+  "waits for the previous writer on immediate follow-up with the %s",
+  async (handle) => {
+    const { thread, cli, child, receive, start } = fakeServer();
+    // A SessionEnd hook can keep the writer alive after stdin closes.
+    child.stdin.removeAllListeners("finish");
+    const { events } = await thread.runStreamed("Start");
+    await events.next();
+    receive(completed);
+    expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+
+    const fresh = fakeServer();
+    start.mockImplementationOnce(fresh.start.getMockImplementation()!);
+    const next =
+      handle === "same handle" ? thread : new Thread(cli, { skipGitRepoCheck: true }, thread.id);
+    const run = next.run("Continue");
+    await new Promise(setImmediate);
+    expect(fresh.requests.some((r) => r.method === "thread/resume")).toBe(false);
+    child.emit("close", 0);
+    await new Promise(setImmediate);
+    expect(fresh.requests.some((r) => r.method === "thread/resume")).toBe(true);
+    fresh.receive(completed);
+    await run;
+    await events.return(undefined);
+  },
+);
+
+it("hands off the server once, even if the previous iterator returns during the next turn", async () => {
+  const { thread, start, child, receive } = fakeServer();
+  const { events } = await thread.runStreamed("Start");
+  await events.next();
+  receive(command("item/started"));
+  receive(completed);
+  await events.next();
+  expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+  const followUp = thread.run("Continue");
+  await new Promise(setImmediate);
+  await events.return(undefined);
+  expect(child.stdin.writableEnded).toBe(false);
+  receive(completed);
+  await followUp;
+  expect(start).toHaveBeenCalledTimes(1);
+  await thread.close();
+});
+
+it("does not hand off the server at an earlier buffered goal completion", async () => {
+  const { thread, child, receive } = fakeServer();
+  const { events } = await thread.runStreamed("Start");
+  await events.next();
+  receive(command("item/started"));
+  receive({
+    method: "thread/goal/updated",
+    params: { threadId: "thread", turnId: turn.id, goal: { status: "active" } },
+  });
+  receive(completed);
+  const next = { ...turn, id: "t2", rootTurnId: turn.id };
+  receive({ method: "turn/started", params: { threadId: "thread", turn: next } });
+  receive({ method: "thread/goal/cleared", params: { threadId: "thread" } });
+  receive({ method: "turn/completed", params: { threadId: "thread", turn: next } });
+  for await (const event of events) {
+    if (event.type === "turn.completed") {
+      await thread.close();
+      expect(child.stdin.writableEnded).toBe(false);
+      break;
+    }
+  }
+  expect(child.stdin.writableEnded).toBe(true);
+});
+
+it("lets a fresh handle close an idle server once its previous owner is gone", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  const resumed = new Thread(server.cli, { skipGitRepoCheck: true }, server.thread.id);
+  await resumed.close();
+  expect(server.child.stdin.writableEnded).toBe(false);
+
+  // Simulate collection without making the test depend on the GC schedule.
+  const entry = server.cli.idleServers.get(server.thread.id!)!;
+  jest.spyOn(entry.owner, "deref").mockReturnValue(undefined);
+  await resumed.close();
+  expect(server.child.stdin.writableEnded).toBe(true);
+});
+
+it("resumes a command on the same client and transfers cleanup to the new handle", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  server.receive(command("item/completed"));
+  const resumed = new Thread(server.cli, { skipGitRepoCheck: true }, server.thread.id);
+  const poll = resumed.run("Read the final output");
+  await new Promise(setImmediate);
+  server.receive(completed);
+  await poll;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  await server.thread.close();
+  expect(server.child.stdin.writableEnded).toBe(false);
+  await resumed.close();
+  expect(server.child.stdin.writableEnded).toBe(true);
+});
+
+const uuid = "01a2a519-260e-79d2-83ff-41ac976431b0";
+it.each([uuid.toUpperCase(), uuid.replaceAll("-", ""), `{${uuid}}`, `urn:uuid:${uuid}`])(
+  "reuses the same writer when the thread ID is spelled %s",
+  async (alias) => {
+    const { thread, cli, start, receive } = fakeServer(null, undefined, uuid);
+    const first = thread.run("Start");
+    await new Promise(setImmediate);
+    receive(command("item/started", uuid));
+    receive({ method: "turn/completed", params: { threadId: uuid, turn } });
+    await first;
+    const resumed = new Thread(cli, { skipGitRepoCheck: true }, alias);
+    await expect(resumed.run("bad", { outputSchema: { value: "\ud800" } })).rejects.toThrow(
+      /surrogate/i,
+    );
+    await resumed.close();
+    const original = thread.run("Poll after invalid input");
+    await new Promise(setImmediate);
+    receive({ method: "turn/completed", params: { threadId: uuid, turn } });
+    await original;
+    const next = resumed.run("Continue");
+    await new Promise(setImmediate);
+    receive({ method: "turn/completed", params: { threadId: uuid, turn } });
+    await next;
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(resumed.id).toBe(uuid);
+    await resumed.close();
+  },
+);
+
+it("keeps commands for equivalent additional directories in the same order", async () => {
+  const server = fakeServer();
+  const open = (additionalDirectories: string[]) =>
+    new Thread(server.cli, { skipGitRepoCheck: true, additionalDirectories }, server.thread.id);
+  server.thread = open(["../shared", "other", "../shared"]);
+  await leaveCommandRunning(server);
+  server.start.mockImplementation(() => {
+    throw new Error("new server");
+  });
+  server.thread = open([path.resolve("../shared"), "./other"]);
+  await leaveCommandRunning(server);
+  await expect(open(["other", "../shared"]).run("Reorder the roots")).rejects.toThrow("new server");
+  expect(server.child.stdin.writableEnded).toBe(true);
+});
+
+it("releases the previous writer before applying a new sandbox on resume", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  const fresh = fakeServer();
+  server.start.mockImplementationOnce(fresh.start.getMockImplementation()!);
+  const resumed = new Thread(
+    server.cli,
+    { skipGitRepoCheck: true, sandboxMode: "read-only" },
+    server.thread.id,
+  );
+  const closed = once(server.child, "close");
+  const run = resumed.run("Use the new sandbox");
+  await closed;
+  await new Promise(setImmediate);
+  expect(fresh.requests).toContainEqual(
+    expect.objectContaining({
+      method: "thread/resume",
+      params: expect.objectContaining({ sandbox: "read-only" }),
+    }),
+  );
+  fresh.receive(completed);
+  await run;
+});
+
+it("keeps the selected thread's command if an earlier run finishes last", async () => {
+  const { thread, start } = fakeServer();
+  const earlier = fakeServer(null, undefined, "earlier");
+  const selected = fakeServer();
+  start
+    .mockImplementationOnce(earlier.start.getMockImplementation()!)
+    .mockImplementationOnce(selected.start.getMockImplementation()!);
+  const first = thread.run("First");
+  await new Promise(setImmediate);
+  earlier.receive(command("item/started", "earlier"));
+  expect(thread.id).toBe("earlier");
+  const second = thread.run("Second");
+  await new Promise(setImmediate);
+  selected.receive(command("item/started"));
+  selected.receive(completed);
+  await second;
+  earlier.receive({ method: "turn/completed", params: { threadId: "earlier", turn } });
+  await first;
+  expect(thread.id).toBe("thread");
+  expect(earlier.child.stdin.writableEnded).toBe(true);
+  expect(selected.child.stdin.writableEnded).toBe(false);
+  await thread.close();
+});
 
 it("delivers startup warnings after thread.started and before the first turn", async () => {
   const { thread, receive } = fakeServer(null, {
@@ -425,6 +1048,10 @@ it("interrupts the running turn and closes stdin on abort", async () => {
   const controller = new AbortController();
   const { events } = await thread.runStreamed("Hello", { signal: controller.signal });
   await events.next();
+  // This command returned without yielding a session.
+  receive(command("item/started"));
+  receive(command("item/completed"));
+  receive(commandResult);
   receive({ method: "warning", params: { message: "buffered" } });
   controller.abort();
   await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });

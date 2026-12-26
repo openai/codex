@@ -137,7 +137,7 @@ export async function appServerOptions(
           : undefined,
     };
   }
-  return { cwd, config, startParams, resumeParams, turnParams };
+  return { cwd, config, startParams, resumeParams, turnParams, directories };
 }
 
 function localImagePath(file: string, cwd: string): string {

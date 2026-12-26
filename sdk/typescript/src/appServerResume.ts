@@ -6,11 +6,16 @@ type Request = (method: string, params: unknown) => Promise<unknown>;
 
 // Match the UUID forms accepted by exec. A missing UUID is a resume error,
 // never a reason to look up a title or silently start another conversation.
-function isThreadId(value: string): boolean {
-  if (/^[0-9a-f]{32}$/i.test(value)) return true;
+export function canonicalThreadId(value: string): string | null {
+  if (/^[0-9a-f]{32}$/i.test(value)) {
+    return value.toLowerCase().replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
+  }
   const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-  if (value.startsWith("{") && value.endsWith("}")) return uuid.test(value.slice(1, -1));
-  return uuid.test(value.replace(/^urn:uuid:/, ""));
+  const id =
+    value.startsWith("{") && value.endsWith("}")
+      ? value.slice(1, -1)
+      : value.replace(/^urn:uuid:/, "");
+  return uuid.test(id) ? id.toLowerCase() : null;
 }
 
 /** Like exec resume, look up non-UUID arguments by exact title in this directory. */
@@ -20,7 +25,8 @@ export async function resolveThreadId(
   request: Request,
 ): Promise<string | null> {
   if (!value) return null;
-  if (isThreadId(value)) return value;
+  const id = canonicalThreadId(value);
+  if (id) return id;
 
   // Defaults would exclude non-interactive sessions and other providers.
   const params: ThreadListParams = {

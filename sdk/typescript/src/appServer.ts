@@ -1,6 +1,6 @@
+import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 import { isDeepStrictEqual, types } from "node:util";
 
@@ -8,7 +8,6 @@ import type { InitializeResponse } from "../../../codex-rs/app-server-protocol/s
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
-import type { SandboxPolicy } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/SandboxPolicy";
 import type { ThreadReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadReadResponse";
 import {
   appServerApiKey,
@@ -20,10 +19,16 @@ import {
   requireEphemeralStore,
   needsEnvironmentLogin,
 } from "./appServerAuth";
+import {
+  AppServerConnection,
+  type AppServerSession,
+  type Message,
+  type ThreadResponse,
+} from "./appServerConnection";
 import { AppServerEvents } from "./appServerEvents";
 import { AppServerGoals } from "./appServerGoals";
 import { appServerOptions, resumeOverrides } from "./appServerOptions";
-import { resolveThreadId } from "./appServerResume";
+import { canonicalThreadId, resolveThreadId } from "./appServerResume";
 import { abortError, type CodexCli } from "./cli";
 import type { ThreadEvent } from "./events";
 import type { TurnTools } from "./functionTools";
@@ -35,21 +40,6 @@ import {
   type ServerTurnNotification,
   type TurnOptions,
 } from "./turnOptions";
-
-type Message =
-  | ServerRequest
-  | ServerNotification
-  | { id: string; error: { message: string } }
-  | { id: string; result: unknown };
-
-type ThreadResponse = {
-  thread: { id: string };
-  cwd: string;
-  sandbox: SandboxPolicy;
-  activePermissionProfile?: { id: string } | null;
-  runtimeWorkspaceRoots?: string[];
-  collaborationMode?: { mode: string } | null;
-};
 
 // Only path settings can change spelling. Compare instructions and other strings literally.
 const projectPathSettings = new Set([
@@ -147,9 +137,10 @@ function startupHint(stderr: string): string | undefined {
   return undefined;
 }
 
-/** A turn owns one stdio connection. Dropping the iterator also closes the server. */
+/** A command and its unread output belong to the server that started it. */
 export async function* runAppServerTurn(
   cli: CodexCli,
+  session: AppServerSession,
   requestedThread: string | null,
   thread: ThreadOptions,
   input: Input,
@@ -158,29 +149,63 @@ export async function* runAppServerTurn(
 ): AsyncGenerator<ThreadEvent> {
   const { signal } = turn;
   if (signal?.aborted) throw abortError(signal);
+  const generation = session.generation;
   const options = await appServerOptions(input, thread, turn, cli.options.env);
   const { cwd, config } = options;
   const launch = cli.prepareAppServer(cwd, config);
   const explicitKey = cli.options.apiKey;
   const apiKey = appServerApiKey({ apiKey: explicitKey, env: launch.env });
   if (signal?.aborted) throw abortError(signal);
-  const context = { cli, requestedThread, thread, turn, tools, options };
+  // Compare the actual launch inputs without retaining a second copy of the credentials.
+  const settings = createHash("sha256")
+    .update(
+      JSON.stringify([
+        launch,
+        explicitKey,
+        options.cwd, // threadSource is used only at creation, never on resume.
+        options.resumeParams,
+        [...new Set(options.directories)],
+      ]),
+    )
+    .digest("hex");
+  const context = { cli, session, generation, requestedThread, thread, turn, tools, options };
+  const idle = session.find(
+    requestedThread && (canonicalThreadId(requestedThread) ?? requestedThread),
+  );
+  if (idle) {
+    if (idle.settings === settings) {
+      yield* runConnection(context, idle, {});
+      return;
+    }
+    // A replacement server cannot resume until the old writer releases its lock.
+    await idle.close();
+    if (signal?.aborted) throw abortError(signal);
+  }
+
   const initialKey = explicitKey ? apiKey : undefined;
-  const restart = yield* runConnection(context, cli.startAppServer(launch, initialKey), {
+  const server = new AppServerConnection(cli.startAppServer(launch, initialKey), settings);
+  const next = yield* runConnection(context, server, {
     apiKey: initialKey,
     checkEnvironment: !!apiKey,
   });
-  if (!restart || !apiKey) return;
+  if (!next) return;
   if (signal?.aborted) throw abortError(signal);
-  // Only inherited keys and providers that consume CODEX_API_KEY need it
-  // in the environment. Keep the thread selected before the restart.
-  yield* runConnection(context, cli.startAppServer(launch, apiKey, "environment"), {
+  if (next instanceof AppServerConnection) {
+    // While the lookup server closed another handle could have taken this writer.
+    if (session.find(next.thread!.thread.id) !== next) throw new Error("Thread is no longer idle");
+    yield* runConnection(context, next, {});
+    return;
+  }
+  const child = cli.startAppServer(launch, apiKey, "environment");
+  yield* runConnection(context, new AppServerConnection(child, settings), {
     apiKey,
-    restart,
+    restart: next,
   });
 }
 
 type TurnContext = {
+  session: AppServerSession;
+  generation: number;
   cli: CodexCli;
   requestedThread: string | null;
   thread: ThreadOptions;
@@ -192,29 +217,23 @@ type TurnContext = {
 type Restart = { resumeId: string | null; directory: string; deferLogin: boolean };
 
 async function* runConnection(
-  { cli, requestedThread, thread, turn, tools, options }: TurnContext,
-  child: ReturnType<CodexCli["startAppServer"]>,
+  { cli, session, generation, requestedThread, thread, turn, tools, options }: TurnContext,
+  connection: AppServerConnection,
   {
     apiKey,
     checkEnvironment,
     restart,
   }: { apiKey?: string; checkEnvironment?: boolean; restart?: Restart },
-): AsyncGenerator<ThreadEvent, Restart | undefined> {
+): AsyncGenerator<ThreadEvent, Restart | AppServerConnection | undefined> {
   const { signal } = turn;
   const { cwd, startParams, resumeParams, turnParams } = options;
-  let retry: Restart | undefined;
-  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-  let initialized = false;
+  let retry: Restart | AppServerConnection | undefined;
+  const { child, lines, closed } = connection;
+  const reusing = !!connection.thread;
+  let initialized = reusing;
   let started = false;
   let finished = false;
   let terminalError: Error | undefined;
-  // Buffer a small tail only during startup. Drain and discard later diagnostics.
-  let stderr = "";
-  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-    if (!initialized) stderr = (stderr + chunk).slice(-4096);
-  });
-
   // Keep RPC replies independent of iteration, but pause input if the consumer falls behind.
   const events = new Readable({
     objectMode: true,
@@ -233,8 +252,15 @@ async function* runConnection(
   let threadId: string | null = null;
   let writableRoots: string[] | undefined;
   let turnId: string | undefined;
+  let turnAnnounced = false;
   let goals: AppServerGoals | undefined;
-  let forceClose: NodeJS.Timeout | undefined;
+  // Keep each call until its tool result arrives, even if the process exits first.
+  const commands = new Map<string, string | null>();
+  let retain = reusing;
+  // An idle writer stays with its previous handle until the new prompt passes validation.
+  let released = reusing;
+  let finalEvent: ThreadEvent | ServerTurnNotification | undefined;
+  let interruption: Promise<void> | undefined;
   // Startup requests are sequential. The server can interleave its own requests at any time.
   let pending:
     | { id: string; resolve: (value: unknown) => void; reject: (err: Error) => void }
@@ -272,16 +298,41 @@ async function* runConnection(
     callbacks.clear();
   }
 
+  function release() {
+    if (
+      !retain ||
+      !connection.open ||
+      generation !== session.generation ||
+      session.threadId !== threadId
+    )
+      return false;
+    session.keep(connection);
+    released = true;
+    return true;
+  }
+
   function finish(error?: Error, interrupt = false) {
     if (finished) return;
     signal?.removeEventListener("abort", cancel);
     if (interrupt && started && !goals?.waiting && child.stdin.writable) {
-      // This process owns only this turn. The ID can still be pending at cancellation.
-      send({
-        id: "turn/interrupt",
-        method: "turn/interrupt",
-        params: { threadId, turnId: turnId ?? "" },
-      });
+      // An interrupt can be sent after this consumer has stopped reading.
+      const interruptTurn = (id: string) => {
+        const line = encode({
+          id: "turn/interrupt",
+          method: "turn/interrupt",
+          params: { threadId, turnId: id },
+        });
+        if (line) child.stdin.write(line);
+      };
+      // The server can save a session ID before the SDK sees the tool result.
+      if (commands.size) retain = true;
+      if (retain) {
+        interruption = connection
+          .waitForInterrupt(turnId, turnAnnounced, beforeTurnReply, interruptTurn)
+          .then(async (idle) => {
+            if (!idle || !release()) await connection.close();
+          });
+      } else interruptTurn(turnId ?? "");
     }
     finished = true;
     cancelCallbacks();
@@ -294,9 +345,8 @@ async function* runConnection(
       terminalError = error;
       events.push(null);
     }
-    lines.close();
-    child.stdin.end();
-    forceClose = setTimeout(() => child.kill("SIGKILL"), 2000).unref();
+    if (!interruption && (!retain || (started && (error || interrupt))))
+      session.shutdown(connection);
   }
 
   function fail(error: unknown) {
@@ -309,12 +359,24 @@ async function* runConnection(
       capabilities: { experimentalApi: true },
     })) as InitializeResponse;
     initialized = true;
-    stderr = "";
+    connection.stderr = "";
     send({ method: "initialized" });
     const resumeId = restart
       ? restart.resumeId
       : await resolveThreadId(requestedThread, cwd, request);
     threadId = resumeId;
+    // The last stream can still be paused at turn.completed while its server exits.
+    if (resumeId) await cli.closingWriters.get(resumeId);
+    // A title must be resolved on the server before we can find its idle writer.
+    const held = resumeId && resumeId !== requestedThread && session.find(resumeId);
+    if (held) {
+      if (held.settings === connection.settings) {
+        retry = held;
+        finish();
+        return;
+      }
+      await held.close();
+    }
     // A child process starts in the physical cwd. Resolve caller-supplied roots
     // against the logical path even on the first turn through a symlink.
     const logicalCwd = resumeParams.cwd;
@@ -447,19 +509,32 @@ async function* runConnection(
   function startTurn(result: ThreadResponse) {
     threadId = result.thread.id;
     if (!threadId) throw new Error("Missing App Server thread ID");
+    // A title or alternate UUID spelling can resolve to a known thread.
+    if (!tools.registered && tools.definitions.length) {
+      const known = cli.toolDefinitions.get(threadId);
+      if (known) tools.checkDefinitions(known);
+    }
     // Named profiles ignore legacy writable_roots, including on a fresh resume.
     const replacementRoots =
       writableRoots && !result.activePermissionProfile ? [result.cwd, ...writableRoots] : undefined;
     // A rejected first prompt leaves no saved thread to resume on retry.
+    const params = turnParams(result.runtimeWorkspaceRoots, result.sandbox, replacementRoots);
     const line = encode({
       id: "turn/start",
       method: "turn/start",
-      params: {
-        ...turnParams(result.runtimeWorkspaceRoots, result.sandbox, replacementRoots),
-        threadId,
-      },
+      params: { ...params, threadId },
     });
     if (!line || finished) return;
+    if (signal?.aborted) return fail(abortError(signal));
+    if (reusing) attach();
+    connection.thread = {
+      thread: { id: threadId },
+      cwd: result.cwd,
+      activePermissionProfile: result.activePermissionProfile,
+      sandbox: result.sandbox,
+      runtimeWorkspaceRoots: params.runtimeWorkspaceRoots ?? result.runtimeWorkspaceRoots,
+      collaborationMode: result.collaborationMode,
+    };
     goals = new AppServerGoals(
       (error) => {
         if (error) enqueue(adapter.warning(error.message));
@@ -499,7 +574,15 @@ async function* runConnection(
   }
 
   function handle(message: Message) {
-    if ("error" in message) throw new Error(`${message.id}: ${message.error.message}`);
+    if ("error" in message) {
+      const error = new Error(`${message.id}: ${message.error.message}`);
+      // A rejected prompt never started a turn and cannot own earlier commands.
+      if (message.id === "turn/start" && !turnId) {
+        started = false;
+        return finish(error);
+      }
+      throw error;
+    }
     if ("result" in message) {
       if (pending && message.id === pending.id) {
         pending.resolve(message.result);
@@ -514,8 +597,7 @@ async function* runConnection(
         turnId = (message.result as { turn: { id: string } }).turn.id;
         if (!turnId) throw new Error("Missing App Server turn ID");
         for (const early of beforeTurnReply) {
-          if (finished) break;
-          handle(early);
+          if (!finished) handle(early);
         }
         beforeTurnReply.length = 0;
       }
@@ -577,12 +659,58 @@ async function* runConnection(
       return;
     }
     if (!goals?.accept(message, turnId)) return;
-    if (message.method === "turn/started") turnId = message.params.turn.id;
+    if (message.method === "turn/started") {
+      turnId = message.params.turn.id;
+      turnAnnounced = true;
+    }
     if (message.method === "item/completed" && message.params.item.type === "dynamicToolCall") {
       // Code Mode can terminate a single cell while other calls are still running.
       const callId = message.params.item.id;
       callbacks.get(callId)?.abort();
       callbacks.delete(callId);
+    }
+    if (
+      message.method === "item/started" &&
+      message.params.item.type === "commandExecution" &&
+      message.params.item.processId != null
+    ) {
+      commands.set(message.params.item.id, null);
+    } else if (
+      message.method === "item/completed" &&
+      message.params.item.type === "commandExecution" &&
+      commands.has(message.params.item.id)
+    ) {
+      // Resume omits raw results. A command that finished before the CLI's
+      // unified_exec::MIN_YIELD_TIME_MS cannot have yielded a session.
+      const { id, processId, durationMs } = message.params.item;
+      if (requestedThread && durationMs != null && durationMs < 250) {
+        commands.delete(id);
+      } else {
+        commands.set(id, processId);
+      }
+    } else if (
+      message.method === "rawResponseItem/completed" &&
+      message.params.item.type === "function_call_output" &&
+      message.params.item.call_id !== undefined &&
+      commands.has(message.params.item.call_id)
+    ) {
+      // A delayed batch can report a session after its command has exited.
+      // Match only the tool header, never text printed by the command.
+      const { call_id, output } = message.params.item;
+      const processId = commands.get(call_id);
+      const header = typeof output === "string" ? output.split("\nOutput:", 1)[0] : undefined;
+      if (
+        processId === null ||
+        header?.split("\n").includes(`Process running with session ID ${processId}`)
+      ) {
+        retain = true;
+      }
+      commands.delete(call_id);
+    }
+    if (message.method === "turn/completed") {
+      if (commands.size) retain = true;
+      if (message.params.turn.status === "completed" && !goals.waiting && turn.onNotification)
+        finalEvent = message;
     }
     if (turn.onNotification && isTurnNotification(message)) {
       const { params } = message;
@@ -590,9 +718,17 @@ async function* runConnection(
       if (params.threadId === threadId && id === turnId) enqueue(message);
     }
     for (const event of adapter.handle(message)) {
+      if (event.type === "turn.completed" && !goals.waiting && !finalEvent) finalEvent = event;
       enqueue(event);
       // Like exec's nonzero exit, reject only after the reader receives turn.failed.
-      if (event.type === "turn.failed") return finish(new Error(event.error.message));
+      if (event.type === "turn.failed") {
+        // The server ended this turn. A provider error leaves earlier commands available.
+        if (retain) {
+          started = false;
+          finalEvent = event;
+        }
+        return finish(new Error(event.error.message));
+      }
     }
     if (message.method === "turn/completed") {
       cancelCallbacks();
@@ -603,30 +739,24 @@ async function* runConnection(
     }
   }
 
-  signal?.addEventListener("abort", cancel, { once: true });
-  child.once("error", fail);
-  child.stdin.on("error", fail);
-  lines.once("error", fail);
-  lines.once("close", () => fail(new Error("App Server closed stdout before turn completion")));
-  child.once("close", (code, signal) => {
-    fail(new Error(`App Server exited before turn completion (${signal ?? code})`));
-  });
-  lines.on("line", (line) => {
-    if (finished || signal?.aborted) return;
-    try {
-      handle(JSON.parse(line));
-    } catch (error) {
-      // Parser diagnostics may include private fragments of server output.
-      fail(
-        error instanceof SyntaxError || error instanceof TypeError
-          ? new Error("Invalid App Server message")
-          : error,
-      );
-    }
-  });
+  function attach() {
+    released = false;
+    signal?.addEventListener("abort", cancel, { once: true });
+    connection.attach((message) => {
+      if (!finished && !signal?.aborted) handle(message);
+    }, fail);
+  }
+
   try {
-    void start().catch(fail);
+    if (connection.thread) startTurn(connection.thread);
+    else {
+      attach();
+      void start().catch(fail);
+    }
     for await (const event of events) {
+      // Release before exposing the final completion. A reader may stop here or
+      // immediately run the next prompt without advancing this iterator again.
+      if (event === finalEvent) release();
       // Share the stream's backpressure and isolate callback mutations from SDK items.
       if ("method" in event) {
         const pending = turn.onNotification?.(cloneTurnNotification(event));
@@ -634,18 +764,21 @@ async function* runConnection(
       } else yield event;
     }
     if (terminalError) throw terminalError;
+    if (!released) release();
   } catch (error) {
     if (!initialized && !signal?.aborted && error instanceof Error) {
       // stderr can finish after stdout. Wait for both before classifying the failure.
       await closed;
-      const hint = startupHint(stderr);
+      const hint = startupHint(connection.stderr);
       if (hint) throw new Error(`${error.message}. ${hint}`, { cause: error });
     }
     throw error;
   } finally {
     cancel();
-    await closed;
-    clearTimeout(forceClose);
+    if (interruption) await interruption;
+    // The server may have finished while the reader was still on turn.started.
+    if (!released && (!started || finalEvent)) release();
+    if (!released) await connection.close();
   }
   return retry;
 }
