@@ -461,6 +461,45 @@ impl TextLayout {
         })
     }
 
+    /// Find the nearest source at or before the line. One input line can produce
+    /// several logical rows, for example when a table is laid out as records.
+    pub(super) fn markdown_rows(&self, line_end: usize) -> std::ops::RangeInclusive<usize> {
+        let mut best = None;
+        let (mut first, mut last) = (0, 0);
+        for (offset, source) in self.logical_sources() {
+            let Some(copy) = &source.copy else { continue };
+            let body = copy.table.as_ref().and_then(|table| {
+                table
+                    .source_fragments()
+                    .filter_map(|(_, cell)| cell.copy.as_ref()?.document_start)
+                    .max()
+            });
+            // A record label and its value can share a row. For a jump to the
+            // header, use that first label without selecting the entire table.
+            let Some(start) = body
+                .filter(|&start| start < line_end)
+                .or(copy.document_start)
+            else {
+                continue;
+            };
+            if start >= line_end {
+                continue;
+            }
+            if best.is_none_or(|previous| start > previous) {
+                best = Some(start);
+                first = offset;
+            } else if best != Some(start)
+                || body.is_some_and(|pos| pos >= line_end)
+                // Narrow records interleave values from one source row with repeated labels.
+                || (offset != last + 1 && (body != best || body == copy.document_start))
+            {
+                continue;
+            }
+            last = offset + source.range.len();
+        }
+        self.row_for_offset(first)..=self.row_for_offset(last)
+    }
+
     pub(super) fn table_cell_at(
         &self,
         row: usize,

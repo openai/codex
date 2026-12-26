@@ -178,7 +178,6 @@ impl TranscriptView {
             return true;
         }
         self.copy_mode = None;
-        self.cancel_beginning();
         let has_range = self.has_selection_range();
         if self.selection.is_none() {
             let cursor = self
@@ -204,6 +203,8 @@ impl TranscriptView {
             self.held_reading = None;
             self.selection = Some(Selection::keyboard(snapshot, cursor));
         }
+        // Only a successful selection supersedes pending navigation.
+        self.cancel_beginning();
         if self.position == Position::Latest {
             self.hold_position();
         }

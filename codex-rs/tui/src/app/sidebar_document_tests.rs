@@ -2,6 +2,7 @@
 #![cfg(not(windows))]
 
 use super::*;
+use crate::app::owned_transcript::tests::buffer_text;
 use crate::app::test_support::enable_side_retention;
 use crate::app::test_support::side_frame;
 use crate::app::tests::make_test_app_with_channels;
@@ -762,14 +763,16 @@ async fn document_preview_scenario() -> Result<()> {
         .join("\n");
     insta::assert_snapshot!(preview, @"
     guide.md       ×   main.rs        ×                        +  ›
-    3 let value = 3;                                               ↑
+    1 // first
+    2 // second
+    3 let value = 3;
     esc clear highlight · c copy path · p show path · ↑/↓ read
     f3 find · Tab link · f8 select
     ");
     let panel = app.conversation_frame.panel_area().unwrap();
     let buffer = tui.terminal.previous_buffer();
-    let target_cell = &buffer[(panel.x + 7, panel.y + 1)];
-    let adjacent = &buffer[(panel.x + 8, panel.y + 1)];
+    let target_cell = &buffer[(panel.x + 7, panel.y + 3)];
+    let adjacent = &buffer[(panel.x + 8, panel.y + 3)];
     assert_eq!(target_cell.symbol(), "v");
     assert_ne!(
         target_cell
@@ -799,7 +802,7 @@ async fn document_preview_scenario() -> Result<()> {
     assert!(!doc.reader().unwrap().0.has_active_interaction());
     let lines = |doc: &Document| match &doc.state {
         State::Ready {
-            target: Some(target),
+            target: Some(DocumentTarget::Source(target)),
             ..
         } => target.first_line..=target.last_line,
         _ => panic!("expected highlighted source"),
@@ -1513,12 +1516,314 @@ fn preview_error_keeps_the_filename_visible_in_a_narrow_pane() -> Result<()> {
     Ok(())
 }
 
+fn text_document(name: &str, target: PreviewTarget) -> Result<Document> {
+    Ok(Document::new(
+        DocumentSource::File {
+            thread: ThreadId::new(),
+            original_path: AppServerPath::from_app_server(name),
+            cloud_root: None,
+        },
+        PathUri::parse(&format!("file:///{name}"))?,
+        crate::backend_id::BackendId::new(),
+        target,
+        State::Loading(Instant::now(), /*position*/ None),
+        DocumentAccess::User,
+    ))
+}
+
+fn document_buffer(document: &mut Document, area: Rect) -> ratatui::buffer::Buffer {
+    let State::Ready {
+        view,
+        cells,
+        line_starts,
+        target,
+    } = &mut document.state
+    else {
+        panic!("expected a text preview");
+    };
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    crate::terminal_palette::with_test_palette(/*colors*/ None, || {
+        view.render_document(area, &mut buf, cells, line_starts, *target);
+    });
+    buf
+}
+
+#[test]
+fn markdown_line_jumps_follow_wrapped_content_and_survive_refresh() -> Result<()> {
+    let mut document = text_document("guide.md", PreviewTarget::Unknown)?;
+    document.loaded(Ok(DocumentContent::Text("Earlier draft".into())));
+    let source = concat!(
+        "A&NewLine;B\r\n# Guide&NewLine;&NewLine;Overview\r\n",
+        "A long **paragraph** wrapping across multiple rows in this document.\r\n",
+        "Second *line*.\r\n\r\n",
+        "### **Details**\r\n\r\n",
+        "```rust\r\nlet a = 1;\r\nlet b = 2;\r\n```\r\n",
+        "### **Details**\r\n\r\nLast section.\r\n\r\n",
+        "| | |\r\n| --- | --- |\r\n| Oslo | OS |\r\n| | |\r\n| Lima | LI |\r\n\r\n",
+        "```\r\nalpha\r\nbeta\r\ngamma\r\n```\r\n",
+        "\r\n| Route | Day | Mile | Start | End | Team | Weather |\r\n",
+        "| --- | --- | --- | --- | --- | --- | --- |\r\n",
+        "| Riverside | Monday | 10 | 08:00 | 12:00 | North | Sunny |\r\n",
+    );
+    for (line, expected) in [
+        (12, "### Details"),
+        (2, "# Guide"),
+        (3, "A long paragraph"),
+        (4, "Second line."),
+        (10, "let b = 2;"),
+        (16, ""),
+        (17, "━"),
+        (19, ""),
+        (20, "Lima"),
+        (22, "alpha"),
+        (23, "alpha"),
+        (25, "gamma"),
+        (28, "Route"),
+        (usize::MAX, "Riverside"),
+    ] {
+        document.go_to(PreviewTarget::File(Some(SourceLocation::single(
+            line, /*column*/ None,
+        ))));
+        let area = Rect::new(
+            /*x*/ 0, /*y*/ 0, /*width*/ 38, /*height*/ 5,
+        );
+        // Neither an empty file nor a non-empty revision with no displayed
+        // rows should consume the requested jump before the rewrite finishes.
+        if line == 12 {
+            for revision in ["", "  \n", "[guide]: ./guide.md\n"] {
+                document.loaded(Ok(DocumentContent::Text(revision.into())));
+                let (view, cells) = document.reader().unwrap();
+                assert!(!view.begin_select_mode(cells));
+                assert!(
+                    buffer_text(&document_buffer(&mut document, area))
+                        .trim()
+                        .is_empty()
+                );
+            }
+            document.loaded(Ok(DocumentContent::Text(source.into())));
+        }
+        let buffer = document_buffer(&mut document, area);
+        let text = buffer_text(&buffer);
+        let rows = text.lines().collect::<Vec<_>>();
+        let middle = usize::from(area.height / 2);
+        if expected.is_empty() {
+            assert_eq!(rows[middle], "");
+            assert!(
+                rows[4].contains(if line == 16 { "Oslo" } else { "Lima" }),
+                "{text}"
+            );
+        } else {
+            assert!(rows[middle].contains(expected), "line {line}: {text}");
+        }
+        let background = |row| buffer[(area.right() - 1, row)].bg;
+        assert_ne!(background(area.height / 2), background(0), "{text}");
+        if line == 16 || line == 17 {
+            assert_eq!(background(1), background(0));
+            assert_eq!(background(3), background(0));
+        }
+        if line == 2 {
+            assert_eq!(&rows[middle..], &["# Guide", "", "Overview"]);
+            assert_eq!(background(2), background(3));
+            assert_eq!(background(2), background(4));
+        }
+        if line == 3 {
+            assert_eq!(background(2), background(3));
+            assert_eq!(background(0), background(4));
+        }
+        if line == 12 {
+            assert_eq!(rows[middle + 2].trim(), "Last section.");
+        }
+        if line == 28 {
+            assert!(rows[middle].contains("Riverside"), "{text}");
+            assert_eq!(background(0), background(3));
+        }
+        if line == usize::MAX {
+            assert!(rows[middle + 1].contains("Monday"), "{text}");
+            assert_eq!(background(2), background(3));
+            // Reflow this record into separate label and value rows.
+            let narrow = Rect { width: 18, ..area };
+            document.go_to(PreviewTarget::File(Some(SourceLocation::single(
+                line, /*column*/ None,
+            ))));
+            let stacked = document_buffer(&mut document, narrow);
+            assert!(buffer_text(&stacked).contains("Monday"));
+            assert_eq!(stacked[(17, 2)].bg, stacked[(17, 4)].bg);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn markdown_jump_reflows_a_table_after_leaving_select_mode() -> Result<()> {
+    let mut document = text_document("guide.md", PreviewTarget::Unknown)?;
+    let source = concat!(
+        "| Route | Day | Mile | Start | End | Team | Weather |\n",
+        "| --- | --- | --- | --- | --- | --- | --- |\n",
+        "| Riverside | Monday | 10 | 08:00 | 12:00 | North | Sunny |\n",
+        "\n# Arrival\n\nNext stop.\n",
+    );
+    document.loaded(Ok(DocumentContent::Text(source.into())));
+    let narrow = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 38, /*height*/ 5,
+    );
+    let _ = document_buffer(&mut document, narrow);
+    let (view, cells) = document.reader().unwrap();
+    assert!(view.begin_select_mode(cells));
+    view.end_select_mode();
+
+    let wide = Rect {
+        width: 100,
+        ..narrow
+    };
+    let _ = document_buffer(&mut document, wide);
+    document.go_to(PreviewTarget::File(Some(SourceLocation::single(
+        /*line*/ 5, /*column*/ None,
+    ))));
+    let text = buffer_text(&document_buffer(&mut document, wide));
+    assert_eq!(text.lines().nth(2), Some("# Arrival"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn markdown_jumps_follow_verbatim_mermaid_and_math_lines() -> Result<()> {
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 38, /*height*/ 3,
+    );
+    let mermaid = "```mermaid\nflowchart TD\nP --> Q\nA[(Database)]\n```\n\nEnd";
+    for (source, line, expected) in [
+        (mermaid, 2, "flowchart TD"),
+        (mermaid, 4, "A[(Database)]"),
+        ("$$\r\nx\r\ny\r\n# Details\r\nEnd", 4, "# Details"),
+    ] {
+        let location = SourceLocation::single(line, /*column*/ None);
+        let mut document = text_document("guide.md", PreviewTarget::File(Some(location)))?;
+        document.loaded(Ok(DocumentContent::Text(source.into())));
+        let buffer = document_buffer(&mut document, area);
+        let text = buffer_text(&buffer);
+        assert_eq!(text.lines().nth(1).map(str::trim), Some(expected), "{text}");
+        assert_ne!(buffer[(37, 1)].bg, buffer[(37, 0)].bg);
+        assert_eq!(buffer[(37, 2)].bg, buffer[(37, 0)].bg);
+    }
+    Ok(())
+}
+
+#[test]
+fn markdown_jump_preserves_blank_html_lines_and_standalone_list_markers() -> Result<()> {
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 20, /*height*/ 3,
+    );
+    let location = SourceLocation::single(/*line*/ 3, /*column*/ None);
+    for source in [
+        "<pre>\nalpha\n\nbeta\n</pre>",
+        "Intro\n\n-\n  - child\n\nEnd",
+    ] {
+        let mut document = text_document("guide.md", PreviewTarget::File(Some(location)))?;
+        document.loaded(Ok(DocumentContent::Text(source.into())));
+        let buffer = document_buffer(&mut document, area);
+        let text = buffer_text(&buffer);
+        if source.starts_with("<pre>") {
+            assert_eq!(text, "alpha\n\nbeta");
+        } else {
+            let rows = text.lines().collect::<Vec<_>>();
+            assert!(matches!(rows[1].trim(), "•" | "-"), "{text}");
+            assert!(rows[2].contains("child"), "{text}");
+        }
+        assert_ne!(buffer[(19, 1)].bg, buffer[(19, 0)].bg);
+        assert_eq!(buffer[(19, 2)].bg, buffer[(19, 0)].bg);
+    }
+    Ok(())
+}
+
+#[test]
+fn source_line_jumps_center_the_wrapped_row_once() -> Result<()> {
+    let link = |dest| {
+        crate::markdown_render::sidebar_file_link(dest)
+            .unwrap()
+            .target()
+    };
+    let mut document = text_document("example.txt", link("example.txt:6:12"))?;
+    document.loaded(Ok(DocumentContent::Text(
+        "one\ntwo\nthree\nfour\nfive\n0123456789target\nseven\neight\nnine\nten".into(),
+    )));
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 10, /*height*/ 5,
+    );
+    // Relative input cannot move an unmeasured viewport.
+    let keymap = RuntimeKeymap::defaults();
+    let (view, cells) = document.reader().unwrap();
+    assert!(view.navigate_pager(KeyCode::Down.into(), cells, &keymap.pager));
+    assert_eq!(
+        buffer_text(&document_buffer(&mut document, area)),
+        "five\n0123456789\ntarget\nseven\neight"
+    );
+    let (view, cells) = document.reader().unwrap();
+    view.scroll(cells, /*rows*/ 1);
+    assert_eq!(
+        buffer_text(&document_buffer(&mut document, area)),
+        "0123456789\ntarget\nseven\neight\nnine"
+    );
+
+    for (dest, expected) in [
+        ("example.txt:6", "four\nfive\n0123456789\ntarget\nseven"),
+        (
+            "example.txt#L6-L6",
+            "five\n0123456789\ntarget\nseven\neight",
+        ),
+        ("example.txt#L5-L6", "four\nfive\n0123456789\ntarget\nseven"),
+        (
+            "example.txt#L6C2-L6C14",
+            "five\n0123456789\ntarget\nseven\neight",
+        ),
+        (
+            "example.txt#L4C1-L6C2",
+            "three\nfour\nfive\n0123456789\ntarget",
+        ),
+        ("example.txt:1", "one\ntwo\nthree\nfour\nfive"),
+        ("example.txt:10", "target\nseven\neight\nnine\nten"),
+    ] {
+        document.go_to(link(dest));
+        assert_eq!(
+            buffer_text(&document_buffer(&mut document, area)),
+            expected,
+            "{dest}"
+        );
+    }
+    // An input event can arrive between a live-tab jump and the next draw.
+    document.go_to(link("example.txt:6:12"));
+    document.reader().unwrap().0.begin_search();
+    let _ = document_buffer(&mut document, area);
+    let (view, cells) = document.reader().unwrap();
+    view.scroll(cells, /*rows*/ 1);
+    assert_eq!(
+        buffer_text(&document_buffer(&mut document, area)),
+        "0123456789\ntarget\nseven\neight\nnine"
+    );
+    document.reader().unwrap().0.cancel_search();
+    assert_eq!(
+        buffer_text(&document_buffer(&mut document, area)),
+        "five\n0123456789\ntarget\nseven\neight"
+    );
+    for (key, expected) in [
+        (KeyCode::Home, "one\ntwo\nthree\nfour\nfive"),
+        (KeyCode::End, "target\nseven\neight\nnine\nten"),
+        (KeyCode::Down, "0123456789\ntarget\nseven\neight\nnine"),
+        (KeyCode::Up, "four\nfive\n0123456789\ntarget\nseven"),
+    ] {
+        document.go_to(link("example.txt:6:12"));
+        let (view, cells) = document.reader().unwrap();
+        assert!(view.navigate_pager(key.into(), cells, &keymap.pager));
+        assert_eq!(buffer_text(&document_buffer(&mut document, area)), expected);
+    }
+    Ok(())
+}
+
 #[test]
 fn file_ranges_clamp_to_source_and_keep_grapheme_offsets() {
     let source = "abc\r\ne\u{301}x\r\nlast";
     for (dest, expected) in [
-        ("f.rs:2:2-99:8", (2..=3, 4, true)),
-        ("f.rs#L99-L101", (3..=3, 9, false)),
+        ("f.rs:2:2-99:8", (2..=3, 4, usize::MAX, true)),
+        ("f.rs#L99-L101", (3..=3, 9, usize::MAX, false)),
+        ("f.rs#L1C2-L2C2", (1..=2, 1, 4, true)),
     ] {
         let location = crate::markdown_render::sidebar_file_link(dest)
             .unwrap()
@@ -1526,7 +1831,10 @@ fn file_ranges_clamp_to_source_and_keep_grapheme_offsets() {
             .unwrap();
         let target = source_target(source, &[0, 4, 9], location).unwrap();
         let lines = target.first_line..=target.last_line;
-        assert_eq!((lines, target.offset, target.mark_column), expected);
+        assert_eq!(
+            (lines, target.offset, target.last_offset, target.mark_column),
+            expected
+        );
         assert_eq!(source_target("", &[], location), None);
     }
 }
@@ -1537,12 +1845,13 @@ fn range_buffers(width: u16, bg: Option<(u8, u8, u8)>) -> [ratatui::buffer::Buff
         source: "before\nlet answer = 42;\n\nlast\nafter".into(),
         language: Some("rs".into()),
     })];
-    let target = DocumentTarget {
+    let target = DocumentTarget::Source(SourceTarget {
         first_line: 2,
         last_line: 4,
         offset: 7,
+        last_offset: 29,
         mark_column: false,
-    };
+    });
     let area = Rect::new(/*x*/ 0, /*y*/ 0, width, /*height*/ 8);
     let starts = [0, 7, 24, 25, 30];
     let colors = bg.map(|bg| DefaultColors { fg: None, bg });

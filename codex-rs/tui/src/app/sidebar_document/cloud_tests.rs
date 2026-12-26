@@ -99,7 +99,13 @@ async fn live_and_saved_cloud_replies_open_the_original_computers_file() -> Resu
     app.refresh_visible_snapshot(&server);
     let doc = app.sidebar_mut().documents.get_mut(&tab).unwrap();
     assert_eq!(doc.watch.as_ref().unwrap().request, request);
-    doc.loaded(Ok(DocumentContent::Text("first\nsecond".into())));
+    doc.loaded(Ok(DocumentContent::Text("first\n**second**".into())));
+    // The first draw resolves the requested line before a refresh saves the reading position.
+    let rendered = side_frame(&mut app, &mut tui, size)?;
+    assert!(
+        rendered.lines().any(|row| row.ends_with("second")),
+        "{rendered}"
+    );
     app.refresh_visible_snapshot(&server);
     let doc = app.sidebar_mut().documents.get_mut(&tab).unwrap();
     assert_ne!(doc.watch.as_ref().unwrap().request, request);

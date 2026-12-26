@@ -16,11 +16,33 @@ pub(crate) struct DocumentPosition(Position);
 
 /// Resolved logical lines and the grapheme-aligned byte offset used for scrolling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DocumentTarget {
+pub(crate) struct SourceTarget {
     pub(crate) first_line: usize,
     pub(crate) last_line: usize,
     pub(crate) offset: usize,
     pub(crate) mark_column: bool,
+    pub(crate) last_offset: usize,
+}
+
+/// Scrolling and highlighting use the same target. Only source views have a gutter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocumentTarget {
+    Markdown { line_end: usize },
+    Source(SourceTarget),
+}
+
+/// An empty watch update has no target yet. Keep the request pending until
+/// a non-empty revision provides one or the user navigates elsewhere.
+pub(super) enum DocumentJump {
+    AwaitingText,
+    Ready(DocumentTarget),
+}
+
+/// Share the resolved span across paints. A reflow or new file revision replaces the layout.
+pub(super) struct MarkdownHighlight {
+    layout: std::sync::Weak<TextLayout>,
+    line_end: usize,
+    rows: std::ops::RangeInclusive<usize>,
 }
 
 /// A terminal may not report its background. Pair the syntax theme's canvas with
@@ -54,8 +76,81 @@ impl TranscriptView {
         self.cache.set_document_resize_preview(active);
     }
 
-    pub(crate) fn document_position(&self) -> DocumentPosition {
-        DocumentPosition(self.position)
+    pub(crate) fn document_position(&self) -> Option<DocumentPosition> {
+        // A watch update before the first draw must requeue the jump on the new contents.
+        self.pending_document_jump
+            .is_none()
+            .then_some(DocumentPosition(self.position))
+    }
+
+    fn markdown_rows(
+        &mut self,
+        layout: &Arc<TextLayout>,
+        line_end: usize,
+    ) -> std::ops::RangeInclusive<usize> {
+        if let Some(cached) = &self.markdown_highlight
+            && cached.line_end == line_end
+            && cached.layout.as_ptr() == Arc::as_ptr(layout)
+        {
+            return cached.rows.clone();
+        }
+        let rows = layout.markdown_rows(line_end);
+        self.markdown_highlight = Some(MarkdownHighlight {
+            layout: Arc::downgrade(layout),
+            line_end,
+            rows: rows.clone(),
+        });
+        rows
+    }
+
+    pub(crate) fn queue_document_jump(&mut self, target: Option<DocumentTarget>) {
+        // A selection can pin a layout from before a resize. Measure and paint the same rows.
+        self.discard_retained_selection();
+        self.pending_document_jump =
+            Some(target.map_or(DocumentJump::AwaitingText, DocumentJump::Ready));
+    }
+
+    pub(super) fn apply_document_jump(&mut self, cells: &[Arc<dyn HistoryCell>]) {
+        let Some(DocumentJump::Ready(jump)) = self.pending_document_jump else {
+            return;
+        };
+        if self.area.is_empty() {
+            return;
+        }
+        let Some(layout) = self.current_layout(cells, /*index*/ 0) else {
+            return;
+        };
+        // Non-empty Markdown can still have no visible rows (for example,
+        // a file containing only link definitions during a rewrite).
+        if layout.row_count() == 0 {
+            return;
+        }
+        self.pending_document_jump = None;
+        let (first, last) = match jump {
+            DocumentTarget::Markdown { line_end } => {
+                let row = *self.markdown_rows(&layout, line_end).start();
+                (row, row)
+            }
+            DocumentTarget::Source(target) => (
+                layout.row_for_offset(target.offset),
+                layout.row_for_offset(target.last_offset),
+            ),
+        };
+        // Center the selected row or range. Keep its start visible if it exceeds the
+        // viewport, and fill the viewport with earlier rows near the end of the file.
+        let height = usize::from(self.area.height);
+        let above = height.saturating_sub(last - first + 1) / 2;
+        let top = first
+            .saturating_sub(above)
+            .min(layout.row_count().saturating_sub(height));
+        let previous = self.position;
+        self.read_from_row(cells, /*index*/ 0, top, &layout);
+        if self.search.is_active() {
+            self.search.saved_position = self.position;
+            if self.search.match_anchor().is_some() {
+                self.position = previous;
+            }
+        }
     }
 
     pub(crate) fn restore_document_position(
@@ -95,9 +190,16 @@ impl TranscriptView {
         let text = Rect::new(area.x + gutter, area.y, area.width - gutter, area.height);
         self.paint_rows(text, buf, cells, RenderContent::Document);
         self.finish_collapse_layout(cells);
-        if line_starts.is_empty() {
+        if line_starts.is_empty() && target.is_none() {
             return;
         }
+        let markdown_rows = if let Some(DocumentTarget::Markdown { line_end }) = target
+            && let Some(first) = self.visible.first()
+        {
+            Some(self.markdown_rows(&Arc::clone(&first.layout), line_end))
+        } else {
+            None
+        };
         let highlight = target.map(|target| (target, source_highlight()));
         for (y, visible) in (area.top()..area.bottom()).zip(&self.visible) {
             let offset = visible.layout.position_at(visible.row, /*column*/ 0);
@@ -109,7 +211,14 @@ impl TranscriptView {
                     .render(Rect::new(area.x, y, digits, /*height*/ 1), buf);
             }
             if let Some((target, (style, foreground))) = highlight
-                && (target.first_line..=target.last_line).contains(&line)
+                && match target {
+                    DocumentTarget::Source(source) => {
+                        (source.first_line..=source.last_line).contains(&line)
+                    }
+                    DocumentTarget::Markdown { .. } => markdown_rows
+                        .as_ref()
+                        .is_some_and(|rows| rows.contains(&visible.row)),
+                }
             {
                 for x in text.left()..text.right() {
                     let cell = &mut buf[(x, y)];
@@ -120,7 +229,8 @@ impl TranscriptView {
                         cell.set_fg(fg);
                     }
                 }
-                if target.mark_column
+                if let DocumentTarget::Source(target) = target
+                    && target.mark_column
                     && line == target.first_line
                     && visible.row == visible.layout.row_for_offset(target.offset)
                 {

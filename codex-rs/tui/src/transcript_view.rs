@@ -13,6 +13,7 @@ mod disclosure;
 mod document;
 pub(crate) use document::DocumentPosition;
 pub(crate) use document::DocumentTarget;
+pub(crate) use document::SourceTarget;
 mod dot_navigation;
 mod follow_control;
 mod footer;
@@ -151,6 +152,8 @@ pub(crate) struct TranscriptView {
     dot_focus: Option<dot_navigation::Focus>,
     dot_scroll_layout: Option<Arc<TextLayout>>,
     measured_dot_frame: Option<u16>,
+    pending_document_jump: Option<document::DocumentJump>,
+    markdown_highlight: Option<document::MarkdownHighlight>,
     pub(crate) reply_focus: Option<crate::dot::ReplyFocus>,
     copy_mode: Option<copy_mode::CopyMode>,
     held_reading: Option<ViewSnapshot>,
@@ -210,6 +213,8 @@ impl Default for TranscriptView {
             dot_focus: None,
             dot_scroll_layout: None,
             measured_dot_frame: None,
+            pending_document_jump: None,
+            markdown_highlight: None,
             reply_focus: None,
             copy_mode: None,
             held_reading: None,
@@ -358,6 +363,9 @@ impl TranscriptView {
             self.rows_area = Rect { height: 0, ..area };
             self.tail_visible = false;
             return;
+        }
+        if self.pending_document_jump.is_some() {
+            self.apply_document_jump(cells);
         }
         let select_reveal_pending = std::mem::take(&mut self.select_reveal_pending);
         if (resized
@@ -972,6 +980,14 @@ impl TranscriptView {
     }
 
     pub(crate) fn scroll(&mut self, cells: &[Arc<dyn HistoryCell>], rows: isize) {
+        // A relative scroll starts at the requested line, even before repaint.
+        // Keep the jump pending if the viewport or document isn't ready.
+        if rows != 0 && self.pending_document_jump.is_some() {
+            self.apply_document_jump(cells);
+            if self.pending_document_jump.is_some() {
+                return;
+            }
+        }
         // The last wheel tick can arrive after the reply but before its first frame.
         if rows < 0 && self.reveal_pending() {
             return;
@@ -1093,6 +1109,8 @@ impl TranscriptView {
     }
 
     pub(crate) fn cancel_beginning(&mut self) {
+        // Later navigation supersedes a document jump even before its first paint.
+        self.pending_document_jump = None;
         self.history_scroll = HistoryScroll::Idle;
         if self.history == TranscriptHistoryState::LoadingBeginning {
             // Keep the in-flight page, but let the user's new navigation supersede the jump.

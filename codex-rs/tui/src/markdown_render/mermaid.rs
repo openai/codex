@@ -36,7 +36,13 @@ pub(super) fn has_closing_fence(input: &str, range: Range<usize>, content_end: u
         >= opening_len
 }
 
-pub(super) fn render(source: &str, width: Option<usize>, theme: &Theme) -> Vec<Line<'static>> {
+pub(super) struct Preview {
+    pub(super) lines: Vec<Line<'static>>,
+    /// First source row after a wrapped fallback notice. Diagrams have no source rows.
+    pub(super) source_start: Option<usize>,
+}
+
+pub(super) fn render(source: &str, width: Option<usize>, theme: &Theme) -> Preview {
     let width = width.unwrap_or(120);
     let diagram = match codex_mermaid::render_spans(source, width) {
         Ok(diagram) => diagram,
@@ -56,8 +62,12 @@ pub(super) fn render(source: &str, width: Option<usize>, theme: &Theme) -> Vec<L
                 .into_iter()
                 .map(|line| Line::from(line.into_owned().dim()))
                 .collect::<Vec<_>>();
+            let source_start = Some(lines.len());
             lines.extend(highlight_code_to_lines(source, "mermaid"));
-            return lines;
+            return Preview {
+                lines,
+                source_start,
+            };
         }
     };
     let node = foreground_style_for_scopes_with_theme(
@@ -67,7 +77,7 @@ pub(super) fn render(source: &str, width: Option<usize>, theme: &Theme) -> Vec<L
     .unwrap_or_else(|| Style::default().cyan());
     let edge = foreground_style_for_scopes_with_theme(theme, &["comment"])
         .unwrap_or_else(|| Style::default().dim());
-    diagram
+    let lines = diagram
         .into_iter()
         .map(|line| {
             Line::from(
@@ -83,7 +93,11 @@ pub(super) fn render(source: &str, width: Option<usize>, theme: &Theme) -> Vec<L
                     .collect::<Vec<_>>(),
             )
         })
-        .collect()
+        .collect();
+    Preview {
+        lines,
+        source_start: None,
+    }
 }
 
 #[cfg(test)]

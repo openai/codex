@@ -175,6 +175,7 @@ impl TranscriptView {
             None => count - 1,
         };
         let offset = links[index].0.first()?.start;
+        self.cancel_beginning();
         let row = layout.row_for_offset(offset);
         if !self
             .visible

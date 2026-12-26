@@ -70,7 +70,7 @@ async fn windows_text_preview_uses_the_workspace_and_existing_reader() -> Result
         doc.loaded(decode_document(bytes, &uri, link.location).await);
         let State::Ready {
             cells,
-            target: Some(target),
+            target: Some(DocumentTarget::Source(target)),
             ..
         } = &doc.state
         else {

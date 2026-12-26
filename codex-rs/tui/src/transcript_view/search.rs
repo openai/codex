@@ -73,7 +73,7 @@ pub(super) struct Search {
     mode: SearchMode,
     editor: TextArea,
     folded_query: String,
-    saved_position: Position,
+    pub(super) saved_position: Position,
     pub(super) saved_snapshot: Option<ViewSnapshot>,
     saved_detailed: bool,
     current: Option<Match>,
@@ -109,7 +109,11 @@ impl Default for Search {
 
 impl TranscriptView {
     pub(crate) fn begin_search(&mut self) {
-        self.cancel_beginning();
+        // Find is temporary. A document jump that has not been drawn yet
+        // supplies the return position once its destination can be measured.
+        if self.pending_document_jump.is_none() {
+            self.cancel_beginning();
+        }
         if self.is_search_editing() {
             return;
         }

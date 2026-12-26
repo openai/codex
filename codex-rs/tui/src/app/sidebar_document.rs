@@ -39,6 +39,7 @@ use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::terminal_hyperlinks::visible_lines;
 use crate::transcript_view::DocumentPosition;
 use crate::transcript_view::DocumentTarget;
+use crate::transcript_view::SourceTarget;
 use crate::transcript_view::TranscriptView;
 use crate::transcript_view::ViewAction;
 use codex_app_server_client::AppServerPath;
@@ -114,12 +115,7 @@ impl HistoryCell for FileCell {
                 .map(HyperlinkLine::new)
                 .collect();
         }
-        crate::markdown_render::render_markdown_lines_with_width_cwd_and_hidden_link_destinations(
-            &self.source,
-            Some(width.into()),
-            /*cwd*/ None,
-            &crate::markdown_render::hide_reader_link_destination,
-        )
+        crate::markdown_render::render_markdown_document(&self.source, width)
     }
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
@@ -208,6 +204,12 @@ fn remember_file(opened: &mut Vec<PathUri>, path: &PathUri) {
     {
         opened.push(path.clone());
     }
+}
+
+// A column or range selects literal syntax. A line alone navigates the rendered document.
+fn render_markdown(title: &str, location: Option<SourceLocation>) -> bool {
+    crate::markdown_render::is_markdown_file(title)
+        && location.is_none_or(|loc| loc.start.column.is_none() && loc.end.is_none())
 }
 
 impl Document {
@@ -428,7 +430,7 @@ impl Document {
 
     fn position(&self) -> Option<DocumentPosition> {
         match &self.state {
-            State::Ready { view, .. } => Some(view.document_position()),
+            State::Ready { view, .. } => view.document_position(),
             State::Loading(_, position) | State::Failed { position, .. } => *position,
             State::Image(_) | State::Directory(_) => None,
         }
@@ -443,15 +445,19 @@ impl Document {
         let mut view = Box::<TranscriptView>::default();
         view.document_links = !self.is_diff();
         view.show_follow_control = false;
-        match self.position() {
-            Some(position) => view.restore_document_position(&cells, position),
-            None => view.jump_to_offset(&cells, target.map_or(0, |target| target.offset)),
+        if let Some(position) = self.position() {
+            view.restore_document_position(&cells, position);
+        } else {
+            view.jump_to_offset(&cells, /*offset*/ 0);
+            if self.target.location().is_some() {
+                view.queue_document_jump(target);
+            }
         }
         State::Ready {
             view,
             cells,
             line_starts,
-            target,
+            target: target.filter(|_| !self.highlight_dismissed),
         }
     }
 
@@ -480,8 +486,7 @@ impl Document {
                 }
                 self.link = None;
                 let title = self.title();
-                let code = self.target.location().is_some()
-                    || !crate::markdown_render::is_markdown_file(&title);
+                let code = !render_markdown(&title, self.target.location());
                 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
                 let cloud_markdown = !code && self.is_cloud_file();
                 if (code || cloud_markdown) && source.len() > MAX_SOURCE_BYTES {
@@ -524,8 +529,7 @@ impl Document {
                 let target = self
                     .target
                     .location()
-                    .filter(|_| !self.highlight_dismissed)
-                    .and_then(|loc| source_target(&source, &line_starts, loc));
+                    .and_then(|loc| document_target(&source, &line_starts, loc));
                 self.ready(
                     vec![Arc::new(FileCell { source, language })],
                     line_starts,
@@ -541,15 +545,15 @@ impl Document {
 
     fn go_to(&mut self, target: PreviewTarget) {
         let location = target.location();
-        let restore_markdown = location.is_none()
-            && self.target.location().is_some()
-            && crate::markdown_render::is_markdown_file(&self.title());
+        let title = self.title();
+        let markdown = render_markdown(&title, location);
+        let change_mode = markdown != render_markdown(&title, self.target.location());
         self.target = target;
         self.highlight_dismissed = false;
         self.link = None;
         self.path_actions.dismiss();
         // A new line target or a switch back to rendered Markdown needs fresh offsets.
-        if (location.is_some() || restore_markdown)
+        if (location.is_some() || change_mode)
             && let State::Loading(_, position) = &mut self.state
         {
             *position = None;
@@ -566,18 +570,19 @@ impl Document {
         let Some(source) = cells[0].copy_source() else {
             return;
         };
-        if restore_markdown || (location.is_some() && line_starts.is_empty()) {
-            // Coordinate links show source. Plain Markdown links restore rendering.
+        if change_mode {
             let source = source.to_owned();
             self.state = State::Loading(Instant::now(), /*position*/ None);
             self.loaded(Ok(DocumentContent::Text(source)));
         } else {
-            *target = location.and_then(|location| source_target(source, line_starts, location));
-            if let Some(target) = target {
+            *target = location.and_then(|location| document_target(source, line_starts, location));
+            if location.is_some() {
                 view.end_select_mode();
                 view.end_selection(cells);
                 view.cancel_search();
-                view.jump_to_offset(cells, target.offset);
+                view.queue_document_jump(*target);
+            } else {
+                view.cancel_beginning();
             }
         }
     }
@@ -831,7 +836,7 @@ impl Document {
                     buf,
                     cells,
                     line_starts,
-                    target.filter(|_| !view.has_active_interaction()),
+                    target.filter(|_| self.link.is_none() && !view.has_active_interaction()),
                 );
                 if let Some(index) = self.link {
                     view.paint_document_link(cells, index, buf);
@@ -866,17 +871,53 @@ impl Document {
     }
 }
 
-fn source_target(
+fn document_target(
     source: &str,
     starts: &[usize],
     location: SourceLocation,
 ) -> Option<DocumentTarget> {
+    if starts.is_empty() && !source.is_empty() {
+        let line_end = source
+            .split_inclusive('\n')
+            .take(location.start.line)
+            .map(str::len)
+            .sum();
+        return Some(DocumentTarget::Markdown { line_end });
+    }
+    source_target(source, starts, location).map(DocumentTarget::Source)
+}
+
+fn source_target(source: &str, starts: &[usize], location: SourceLocation) -> Option<SourceTarget> {
     let index = (location.start.line - 1).min(starts.len().saturating_sub(1));
+    let offset = source_offset(source, starts, index, location.start.column.unwrap_or(1))?;
+    let mark_column = location.end.is_none() || location.start.column.is_some();
+    let (last_line, last_offset) = if let Some(end) = location.end {
+        let line = end.line.min(starts.len());
+        let last = match end.column {
+            Some(column) if end.line == line => source_offset(source, starts, line - 1, column)?,
+            // A missing column or a range past EOF includes the entire last line.
+            Some(_) | None => starts.get(line).map_or(usize::MAX, |next| next - 1),
+        };
+        (line, last)
+    } else {
+        (index + 1, offset)
+    };
+    Some(SourceTarget {
+        first_line: index + 1,
+        last_line,
+        offset,
+        last_offset,
+        mark_column,
+    })
+}
+
+// Both endpoints use the reader's normalized newlines and grapheme boundaries.
+fn source_offset(source: &str, starts: &[usize], index: usize, column: usize) -> Option<usize> {
     let start = *starts.get(index)?;
     let line = source.lines().nth(index)?;
     let column = line
         .char_indices()
-        .nth(location.start.column.unwrap_or(1) - 1)
+        .nth(column - 1)
         .map_or(line.len(), |(byte, _)| byte);
     let column = if column == line.len() {
         column
@@ -886,14 +927,7 @@ fn source_target(
             .last()
             .map_or(0, |(byte, _)| byte)
     };
-    Some(DocumentTarget {
-        first_line: index + 1,
-        last_line: location
-            .end
-            .map_or(index + 1, |end| end.line.min(starts.len())),
-        offset: start + column,
-        mark_column: location.end.is_none() || location.start.column.is_some(),
-    })
+    Some(start + column)
 }
 
 impl App {

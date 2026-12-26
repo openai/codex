@@ -38,8 +38,8 @@ async fn open_in_codex_scenario() -> Result<()> {
     std::fs::write(
         &path,
         format!(
-            "# Navigation\n{}Use the sidebar.\n",
-            "Before the target.\n".repeat(40)
+            "# Navigation\r\n{}### **Decision 5**\r\n\r\nUse the **sidebar**.\r\n\r\nKeep reading.\r\nMore below.\r\n",
+            "Before the target with **enough text to wrap across several rows**.\r\n".repeat(40)
         ),
     )?;
     let denied_plan = serde_json::to_string(&dunce::canonicalize(&path)?)?;
@@ -267,7 +267,28 @@ async fn open_in_codex_scenario() -> Result<()> {
             .collect::<Vec<_>>()
             .join("\n"))
     };
-    let sidebar = sidebar_text(&mut app, &mut tui)?;
+    let sidebar =
+        crate::terminal_palette::with_test_palette(
+            /*colors*/ None,
+            || sidebar_text(&mut app, &mut tui),
+        )?;
+    // Mark the actual full-width highlight in the text snapshot.
+    let panel = app.conversation_frame.panel_area().expect("document panel");
+    let buffer = tui.terminal.previous_buffer();
+    let x = panel.right() - 3;
+    let plain = buffer[(x, panel.y + 1)].bg;
+    let sidebar = sidebar
+        .lines()
+        .zip(panel.top()..panel.bottom())
+        .map(|(row, y)| {
+            if y > panel.y && buffer[(x, y)].bg != plain {
+                format!("+{row}")
+            } else {
+                row.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     insta::assert_snapshot!("open_in_codex_sidebar", sidebar.trim_end());
 
     assert!(
@@ -333,7 +354,8 @@ async fn open_in_codex_scenario() -> Result<()> {
     let doc = app.sidebar_mut().documents.get_mut(&note_tab).unwrap();
     let subscription = doc.watch.as_ref().unwrap();
     let watch = subscription.request;
-    std::fs::write(&note, "Changed workspace file")?;
+    let changed = format!("{}**Changed** workspace file", "Earlier text.\n".repeat(30));
+    std::fs::write(&note, &changed)?;
     subscription.refresh.send(())?;
     finish_document_request(&mut app, &mut tui, &mut server).await?;
     let (_, cells) = app
@@ -343,7 +365,7 @@ async fn open_in_codex_scenario() -> Result<()> {
         .unwrap()
         .reader()
         .unwrap();
-    assert_eq!(cells[0].copy_source(), Some("Changed workspace file"));
+    assert_eq!(cells[0].copy_source(), Some(changed.as_str()));
 
     // A model request for the live file keeps its tab and subscription.
     app.sidebar_mut()
@@ -365,6 +387,36 @@ async fn open_in_codex_scenario() -> Result<()> {
             .unwrap()
             .request,
         watch
+    );
+
+    // A line-only revisit restores Markdown, even from an explicit column in source view.
+    let mut jump = preview("note.md");
+    if let AppEvent::OpenModelSidebarDocument { document, .. } = &mut jump {
+        document.location = Some(crate::markdown_render::SourceLocation::single(
+            /*line*/ 31, /*column*/ None,
+        ));
+    }
+    boxed_future!(app.handle_event(&mut tui, &mut server, jump)).await?;
+    // Esc before the next paint clears the highlight without losing the jump.
+    assert!(
+        app.start_queued_model_document(&tui, &server, size.width)
+            .is_none()
+    );
+    app.sidebar_mut()
+        .show(SidebarContent::Document(note_tab), PaneFocus::Sidebar);
+    let escape = KeyEvent::from(KeyCode::Esc);
+    assert!(!app.sidebar().unwrap().documents[&note_tab].allows_tab_shortcut(escape, &app.keymap));
+    assert!(
+        app.handle_document_input(&mut tui, &mut server, &TuiEvent::Key(escape))
+            .await
+    );
+    assert!(app.sidebar().unwrap().documents[&note_tab].allows_tab_shortcut(escape, &app.keymap));
+
+    let live = sidebar_text(&mut app, &mut tui)?;
+    // The last line stays at the bottom, with earlier text filling the viewport.
+    assert!(
+        live.contains("Earlier text.\n Changed workspace file"),
+        "{live}"
     );
 
     // A daemon also shows the file immediately, even through a symlink outside the workspace.
