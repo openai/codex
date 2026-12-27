@@ -165,6 +165,7 @@ class MessageRouter:
             str, queue.Queue[NotificationQueueItem] | LoginCompletion
         ] = {}
         self._pending_login_notifications: dict[str, deque[Notification]] = {}
+        self._global_readers: dict[asyncio.AbstractEventLoop, deque[Future[None]]] = {}
         self._turn_condition = threading.Condition(self._lock)
         self._turn_states: dict[str, _TurnState] = {}
         self._turn_notifications: dict[str, _TurnSubscription] = {}
@@ -208,8 +209,10 @@ class MessageRouter:
             self._response_waiters.pop(request_id, None)
 
     @staticmethod
-    def _next_notification(notifications: queue.Queue[NotificationQueueItem]) -> Notification:
-        item = notifications.get()
+    def _next_notification(
+        notifications: queue.Queue[NotificationQueueItem], *, block: bool = True
+    ) -> Notification:
+        item = notifications.get(block=block)
         if isinstance(item, BaseException):
             # Leave EOF for the next reader without retaining this reader's traceback.
             notifications.put(TransportClosedError(str(item)))
@@ -220,6 +223,45 @@ class MessageRouter:
         """Block until the next notification that is not scoped to a turn."""
 
         return self._next_notification(self._global_notifications)
+
+    def _wake_global_readers(self) -> None:
+        # Keep FIFO order within each loop without waiting for a paused loop to resume.
+        if not self._global_readers or self._global_notifications is None:
+            return
+        if self._closed_reason is None and self._global_notifications.empty():
+            return
+        for readers in self._global_readers.values():
+            if not readers[0].done():
+                readers[0].set_result(None)
+
+    async def next_global_notification_async(self) -> Notification:
+        """Wait for readiness without letting a cancelled reader take an event."""
+        if self._global_notifications is None:
+            raise RuntimeError("Global notifications are disabled for this client")
+        loop = asyncio.get_running_loop()
+        ready: Future[None] = Future()
+        with self._lock:
+            readers = self._global_readers.setdefault(loop, deque())
+            readers.append(ready)
+            self._wake_global_readers()
+        try:
+            while True:
+                # Yield even for buffered events. Only the resumed task takes an item.
+                await asyncio.shield(asyncio.wrap_future(ready))
+                with self._lock:
+                    try:
+                        return self._next_notification(self._global_notifications, block=False)
+                    except queue.Empty:
+                        # A synchronous reader or another loop got there first.
+                        self.ensure_open()
+                        ready = Future()
+                        readers[0] = ready
+        finally:
+            with self._lock:
+                readers.remove(ready)
+                if not readers:
+                    del self._global_readers[loop]
+                self._wake_global_readers()
 
     def register_login(self, login_id: str) -> None:
         """Register a queue for one interactive login attempt."""
@@ -471,6 +513,7 @@ class MessageRouter:
                     return
             if turn_id is None:
                 self._global_notifications.put(notification)
+                self._wake_global_readers()
                 return
             state = self._turn_states.setdefault(turn_id, _TurnState(turn_id, thread_id))
             state.thread_id = thread_id or state.thread_id
@@ -518,6 +561,8 @@ class MessageRouter:
         for goal_operation in goal_operations:
             goal_operation.fail(exc)
         self._global_notifications.put(exc)
+        with self._lock:
+            self._wake_global_readers()
         return True
 
     def _notification_turn_id(self, notification: Notification) -> str | None:

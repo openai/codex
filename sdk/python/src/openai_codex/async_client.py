@@ -507,7 +507,11 @@ class AsyncCodexClient:
 
     async def next_notification(self) -> Notification:
         """Wait for the next global notification without blocking the event loop."""
-        return await self._call_sync(self._sync.next_notification)
+        session = self._sync
+        notification = await session._router.next_global_notification_async()
+        if session is not self._session:
+            raise TransportClosedError("Client closed during request")
+        return notification
 
     async def next_login_notification(self, login_id: str) -> Notification:
         """Wait for the next notification routed to one login attempt."""
