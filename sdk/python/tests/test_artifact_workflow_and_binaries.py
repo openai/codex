@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -21,6 +22,9 @@ except ModuleNotFoundError:
     import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
+RELEASE_GITHUB = ROOT.parents[1] / "public" / ".github"
+if not RELEASE_GITHUB.is_dir():
+    RELEASE_GITHUB = ROOT.parents[1] / ".github"
 
 
 def _load_root_format_script_module():
@@ -682,15 +686,28 @@ def test_release_metadata_retries_without_invalid_auth(
     assert authorizations == ["Bearer invalid-token", None]
 
 
-def test_runtime_setup_reads_independent_runtime_pin_and_release_tags() -> None:
-    """Runtime package pins remain independent of the SDK template version."""
+def test_pinned_runtime_has_wheels_for_all_release_platforms() -> None:
+    runtime_setup = _load_runtime_setup_module()
+    version = runtime_setup.pinned_runtime_version()
+    lock = tomllib.loads((ROOT / "uv.lock").read_text())
+    (runtime,) = (p for p in lock["package"] if p["name"] == runtime_setup.PACKAGE_NAME)
+    assert runtime["version"] == version
+
+    verifier = runpy.run_path(RELEASE_GITHUB / "scripts" / "verify_pypi_release.py")
+    expected = {
+        f"openai_codex_cli_bin-{version}-py3-none-{platform}.whl"
+        for platform in verifier["RUNTIME_PLATFORM_TAGS"]
+    }
+    assert expected <= {Path(wheel["url"]).name for wheel in runtime["wheels"]}
+
+
+def test_runtime_setup_converts_release_tags() -> None:
     runtime_setup = _load_runtime_setup_module()
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
 
     assert {
         "package_name": runtime_setup.PACKAGE_NAME,
         "sdk_template_version": pyproject["project"]["version"],
-        "runtime_pin": runtime_setup.pinned_runtime_version(),
         "normalized_release_version": runtime_setup._normalized_package_version(
             "rust-v0.116.0-alpha.1"
         ),
@@ -702,7 +719,6 @@ def test_runtime_setup_reads_independent_runtime_pin_and_release_tags() -> None:
     } == {
         "package_name": "openai-codex-cli-bin",
         "sdk_template_version": "0.0.0-dev",
-        "runtime_pin": "0.153.4",
         "normalized_release_version": "0.116.0a1",
         "normalized_alpha_hotfix_version": "0.116.0a1.post2",
         "release_tag": "rust-v0.116.0-alpha.1",
@@ -731,71 +747,77 @@ def test_runtime_setup_downloads_codex_package_archives(
     assert runtime_setup.platform_asset_name() == asset_name
 
 
-def test_runtime_package_is_wheel_only_and_builds_platform_specific_wheels() -> None:
-    pyproject = tomllib.loads((ROOT.parent / "python-runtime" / "pyproject.toml").read_text())
-    hook_source = (ROOT.parent / "python-runtime" / "hatch_build.py").read_text()
-    hook_tree = ast.parse(hook_source)
-    initialize_fn = next(
-        node
-        for node in ast.walk(hook_tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "initialize"
-    )
-
-    sdist_guard = next(
-        (
-            node
-            for node in initialize_fn.body
-            if isinstance(node, ast.If)
-            and isinstance(node.test, ast.Compare)
-            and isinstance(node.test.left, ast.Attribute)
-            and isinstance(node.test.left.value, ast.Name)
-            and node.test.left.value.id == "self"
-            and node.test.left.attr == "target_name"
-            and len(node.test.ops) == 1
-            and isinstance(node.test.ops[0], ast.Eq)
-            and len(node.test.comparators) == 1
-            and isinstance(node.test.comparators[0], ast.Constant)
-            and node.test.comparators[0].value == "sdist"
-        ),
-        None,
-    )
-    build_data_assignments = {}
-    for node in initialize_fn.body:
-        if (
-            not isinstance(node, ast.Assign)
-            or len(node.targets) != 1
-            or not isinstance(node.targets[0], ast.Subscript)
-            or not isinstance(node.targets[0].value, ast.Name)
-            or node.targets[0].value.id != "build_data"
-            or not isinstance(node.targets[0].slice, ast.Constant)
-            or not isinstance(node.targets[0].slice.value, str)
-        ):
-            continue
-        if isinstance(node.value, ast.Constant):
-            build_data_assignments[node.targets[0].slice.value] = node.value.value
-        elif isinstance(node.value, ast.JoinedStr):
-            build_data_assignments[node.targets[0].slice.value] = "joined-string"
-
-    assert pyproject["project"]["name"] == "openai-codex-cli-bin"
-    assert pyproject["tool"]["hatch"]["build"]["targets"]["wheel"] == {
-        "packages": ["src/codex_cli_bin"],
-        "include": [
-            "src/codex_cli_bin/codex-package.json",
-            "src/codex_cli_bin/bin/**",
-            "src/codex_cli_bin/codex-resources/**",
-            "src/codex_cli_bin/codex-path/**",
+@pytest.fixture(scope="module")
+def release_build(tmp_path_factory: pytest.TempPathFactory) -> list[str]:
+    """Use the release lockfile and force uv to invoke the pinned build backends."""
+    venv = tmp_path_factory.mktemp("release-tools") / ".venv"
+    subprocess.run(
+        [
+            "uv",
+            "sync",
+            "--project",
+            RELEASE_GITHUB / "actions" / "setup-python-release-tools",
+            "--locked",
+            "--no-build",
+            "--python",
+            sys.executable,
+            "--only-group",
+            "sdk",
+            "--only-group",
+            "runtime",
         ],
-        "hooks": {"custom": {}},
-    }
-    assert pyproject["tool"]["hatch"]["build"]["targets"]["sdist"] == {
-        "hooks": {"custom": {}},
-    }
-    assert sdist_guard is not None
-    assert build_data_assignments == {
-        "pure_python": False,
-        "infer_tag": False,
-        "tag": "joined-string",
-    }
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(venv)},
+        check=True,
+    )
+    return [
+        "uv",
+        "build",
+        "--offline",
+        "--no-build-isolation",
+        "--force-pep517",
+        "--python",
+        str(venv),
+    ]
+
+
+def test_runtime_package_is_wheel_only_and_builds_platform_specific_wheels(
+    tmp_path: Path, release_build: list[str]
+) -> None:
+    script = _load_update_script_module()
+    package = _write_fake_codex_package(tmp_path / "codex-package", script)
+    files = [path for path in package.rglob("*") if path.is_file()]
+    for path in files:
+        if path.name != "codex-package.json":
+            path.chmod(0o755)
+    archive = tmp_path / "codex-package.tar.gz"
+    _write_package_archive(package, archive)
+    platform = "manylinux_2_17_aarch64"
+    staged = script.stage_python_runtime_package(
+        tmp_path / "runtime-stage", "1.2.3", archive, platform_tag=platform
+    )
+
+    dist = tmp_path / "dist"
+    subprocess.run([*release_build, "--wheel", "--out-dir", dist, staged], check=True)
+    (wheel_path,) = dist.glob("*.whl")
+    tag = f"py3-none-{platform}"
+    assert wheel_path.name == f"openai_codex_cli_bin-1.2.3-{tag}.whl"
+    with zipfile.ZipFile(wheel_path) as wheel:
+        metadata = BytesParser().parsebytes(
+            wheel.read("openai_codex_cli_bin-1.2.3.dist-info/WHEEL")
+        )
+        assert metadata["Root-Is-Purelib"] == "false"
+        assert metadata["Tag"] == tag
+        for path in files:
+            name = f"codex_cli_bin/{path.relative_to(package).as_posix()}"
+            assert wheel.read(name) == path.read_bytes()
+            if os.name != "nt" and path.stat().st_mode & 0o111:
+                assert (wheel.getinfo(name).external_attr >> 16) & 0o111, name
+
+    sdist = subprocess.run(
+        [*release_build, "--sdist", "--out-dir", dist, staged], capture_output=True, text=True
+    )
+    assert sdist.returncode != 0
+    assert "wheel-only" in sdist.stderr
 
 
 def test_stage_runtime_release_copies_package_layout_and_sets_version(
@@ -914,19 +936,13 @@ def test_stage_runtime_release_replaces_existing_staging_dir(tmp_path: Path) -> 
     assert (package_root / "bin" / script.runtime_binary_name()).read_text() == "fake codex\n"
 
 
-def test_stage_runtime_release_can_pin_wheel_platform_tag(tmp_path: Path) -> None:
+def test_stage_runtime_release_requires_code_mode_host(tmp_path: Path) -> None:
     script = _load_update_script_module()
-    package_archive = _write_fake_codex_package_archive(tmp_path, script)
+    package = _write_fake_codex_package(tmp_path / "codex-package", script)
+    (package / "bin" / script.runtime_code_mode_host_name()).unlink()
 
-    staged = script.stage_python_runtime_package(
-        tmp_path / "runtime-stage",
-        "0.116.0a1",
-        package_archive,
-        platform_tag="manylinux_2_17_x86_64",
-    )
-
-    pyproject = (staged / "pyproject.toml").read_text()
-    assert 'platform-tag = "manylinux_2_17_x86_64"' in pyproject
+    with pytest.raises(RuntimeError, match="codex-code-mode-host"):
+        script.stage_python_runtime_package(tmp_path / "runtime-stage", "1.2.3", package)
 
 
 @pytest.mark.parametrize("source_name", ["codex-package.tar.gz", "codex-package"])
@@ -1005,27 +1021,6 @@ def test_stage_runtime_directory_rejects_overlapping_staging(
     assert (package_dir / "codex-package.json").is_file()
 
 
-def test_runtime_package_layout_is_included_by_wheel_config(
-    tmp_path: Path,
-) -> None:
-    script = _load_update_script_module()
-    package_archive = _write_fake_codex_package_archive(tmp_path, script)
-
-    staged = script.stage_python_runtime_package(
-        tmp_path / "runtime-stage",
-        "1.2.3",
-        package_archive,
-    )
-
-    pyproject = tomllib.loads((staged / "pyproject.toml").read_text())
-    assert pyproject["tool"]["hatch"]["build"]["targets"]["wheel"]["include"] == [
-        "src/codex_cli_bin/codex-package.json",
-        "src/codex_cli_bin/bin/**",
-        "src/codex_cli_bin/codex-resources/**",
-        "src/codex_cli_bin/codex-path/**",
-    ]
-
-
 @pytest.fixture
 def sdk_release_source(tmp_path: Path) -> Path:
     script = _load_update_script_module()
@@ -1093,6 +1088,7 @@ def test_built_sdk_uses_explicit_release_versions(
     sdk_release_source: Path,
     sdk_version: str,
     source_runtime: str,
+    release_build: list[str],
 ) -> None:
     script = _load_update_script_module()
     monkeypatch.setattr(script, "sdk_root", lambda: sdk_release_source)
@@ -1112,12 +1108,13 @@ def test_built_sdk_uses_explicit_release_versions(
         )
     }
     staged = script.stage_python_sdk_package(tmp_path / "sdk-stage", sdk_version, "rust-v0.154.0")
+    # A filename longer than 100 bytes needs a pax path record even with fixed timestamps.
+    long_path = "src/openai_codex/" + "x" * 101 + ".py"
+    (staged / long_path).touch()
     dist = tmp_path / "dist"
     subprocess.run(
-        ["uv", "build", "--wheel", "--sdist", "--out-dir", str(dist), str(staged)],
+        [*release_build, "--wheel", "--sdist", "--out-dir", dist, staged],
         check=True,
-        capture_output=True,
-        text=True,
     )
 
     with zipfile.ZipFile(next(dist.glob("*.whl"))) as wheel:
@@ -1129,6 +1126,8 @@ def test_built_sdk_uses_explicit_release_versions(
         } == reviewed_files
     with tarfile.open(next(dist.glob("*.tar.gz"))) as sdist:
         prefix = f"openai_codex-{sdk_version}/"
+        member = sdist.getmember(prefix + long_path)
+        assert member.pax_headers["path"] == member.name
         metadata.append(sdist.extractfile(prefix + "PKG-INFO").read())
         assert {
             path: sdist.extractfile(prefix + path).read() for path in reviewed_files
