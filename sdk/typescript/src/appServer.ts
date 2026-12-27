@@ -15,6 +15,7 @@ import {
   authenticateAppServer,
   checkCredentialStore,
   configuredProvider,
+  isObject,
   providerKeyConfig,
   requireEphemeralStore,
   needsEnvironmentLogin,
@@ -77,10 +78,16 @@ async function sameProjectConfig(logical: ConfigReadResponse, physical: ConfigRe
     if ((await realpath(folder)) !== (await realpath(target.folder))) return false;
     if (isDeepStrictEqual(config, target.config)) continue;
 
-    // App Server resolves paths relative to .codex, including paths outside the cwd.
-    // Only substitute the verified project prefix. Its parent may differ through a link.
-    const root = path.dirname(folder);
-    const resolved = await realpath(root);
+    // A link above the project can also name shared files beside it. Extend
+    // the prefix only while both paths still point to the same parent.
+    let root = path.dirname(folder);
+    let resolved = await realpath(root);
+    while (root !== resolved && path.basename(root) === path.basename(resolved)) {
+      const parent = path.dirname(root);
+      if (parent === root || (await realpath(parent)) !== path.dirname(resolved)) break;
+      root = parent;
+      resolved = path.dirname(resolved);
+    }
     const normalize = (value: unknown, field = ""): unknown => {
       if (Array.isArray(value)) return value.map((item) => normalize(item, field));
       if (value && typeof value === "object") {
@@ -600,6 +607,22 @@ async function* runConnection(
         } else if (resolved.writableRoots) {
           // Correct a symlink-relative root before the server grants the physical sibling.
           startParams.config = { "sandbox_workspace_write.writable_roots": resolved.writableRoots };
+        }
+      }
+      // Saving the link on turn/start would restart local stdio servers under that link.
+      // Pin their default cwd to the verified checkout, keeping CLI flags and literal server names.
+      const servers = physical.config.mcp_servers;
+      if (!resumeId && linkedDirectory && isObject(servers)) {
+        const flags = physical.layers?.find(({ name }) => name.type === "sessionFlags")?.config;
+        const entries = isObject(flags) && isObject(flags.mcp_servers) ? flags.mcp_servers : {};
+        const pinned = Object.entries(servers).flatMap(([name, server]) => {
+          if (!isObject(server) || !server.command || server.enabled === false) return [];
+          if (server.cwd != null || (server.environment_id ?? "local") !== "local") return [];
+          const entry = entries[name];
+          return [[name, { ...(isObject(entry) ? entry : {}), cwd }]];
+        });
+        if (pinned.length) {
+          (startParams.config ??= {}).mcp_servers = { ...entries, ...Object.fromEntries(pinned) };
         }
       }
       if (checkTrust) await options.preserveTrust(physical);

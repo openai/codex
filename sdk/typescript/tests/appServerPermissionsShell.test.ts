@@ -55,7 +55,12 @@ for dir in ../project ../shared ../../shared; do
   test -d "$dir" || exit 3
   if (echo test > "$dir/probe-$$") 2>/dev/null; then echo writable; else echo readonly; fi
 done`;
-    const steps = retarget ? ["initial"] : ["initial", "second", "fresh"];
+    // An explicit follow-up would mask an incorrect cwd saved on the first turn.
+    const steps = retarget
+      ? ["initial"]
+      : linked
+        ? ["initial", "fresh", "second"]
+        : ["initial", "second", "fresh"];
     if (linked) steps.push("explicit");
     const proxy = await startResponsesTestProxy({
       responseBodies: steps.flatMap((step) => [

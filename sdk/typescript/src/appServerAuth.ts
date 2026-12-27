@@ -115,7 +115,9 @@ function workspaceLoginError() {
   );
 }
 
-function isObject(value: JsonValue | undefined): value is Record<string, JsonValue | undefined> {
+export function isObject(
+  value: JsonValue | undefined,
+): value is Record<string, JsonValue | undefined> {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
