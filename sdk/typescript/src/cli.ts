@@ -1,4 +1,10 @@
-import { execFile, spawn } from "node:child_process";
+import {
+  ChildProcess,
+  type ChildProcessWithoutNullStreams,
+  execFile,
+  spawn,
+} from "node:child_process";
+import { once } from "node:events";
 import { lstatSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -7,7 +13,13 @@ import { promisify } from "node:util";
 
 import { appServerAuthArgs, isApiKeyVariable } from "./appServerAuth";
 import type { IdleServers } from "./appServerConnection";
-import type { CodexConfigObject, CodexConfigValue, CodexOptions } from "./codexOptions";
+import type {
+  CodexConfigObject,
+  CodexConfigValue,
+  CodexLauncher,
+  CodexOptions,
+  CodexProcess,
+} from "./codexOptions";
 import { envKey } from "./env";
 import { ToolCallQueue, type TurnTools } from "./functionTools";
 
@@ -40,8 +52,8 @@ export class CodexCli {
   readonly closingWriters = new Map<string, Promise<void>>();
   // Resume replies omit tool schemas. Remember the original definitions, never callbacks.
   readonly toolDefinitions = new Map<string, TurnTools["definitions"]>();
-  private readonly executablePath: string;
-  private readonly pathDirs: string[];
+  private readonly command: string | CodexLauncher;
+  private readonly pathDirs: string[] = [];
   readonly options: CodexOptions;
   readonly toolCallQueue?: ToolCallQueue;
 
@@ -62,15 +74,21 @@ export class CodexCli {
       this.toolCallQueue = new ToolCallQueue();
     }
     const executable = options.codexPathOverride;
-    if (executable) {
-      this.executablePath =
+    if (options.launcher !== undefined) {
+      if (executable !== undefined) {
+        throw new Error("Cannot combine launcher with codexPathOverride");
+      }
+      if (typeof options.launcher !== "function")
+        throw new TypeError("launcher must be a function");
+      this.command = options.launcher;
+    } else if (executable) {
+      this.command =
         executable.includes("/") || executable.includes(path.sep)
           ? resolveCallerPath(executable)
           : executable;
-      this.pathDirs = [];
     } else {
       const resolved = findCodexPath();
-      this.executablePath = resolved.executablePath;
+      this.command = resolved.executablePath;
       this.pathDirs = resolved.pathDirs;
     }
   }
@@ -109,7 +127,7 @@ export class CodexCli {
   }
 
   private resolveExecutable(env: Record<string, string>, callerCwd: string, serverCwd: string) {
-    let executable = this.executablePath;
+    let executable = this.command;
     // When the server starts in the caller, leave relative paths for credential
     // helpers to resolve in their configured auth.cwd.
     if (serverCwd !== callerCwd) {
@@ -141,7 +159,11 @@ export class CodexCli {
           .join(path.delimiter);
       }
       // On Windows libuv searches the child's cwd before PATH, even for absolute PATH entries.
-      if (process.platform === "win32" && !path.isAbsolute(executable)) {
+      if (
+        process.platform === "win32" &&
+        typeof executable === "string" &&
+        !path.isAbsolute(executable)
+      ) {
         // Node uses the host PATH for lookup if a custom environment omits it.
         const search =
           dirs ?? resolveSearchPath(process.env[envKey(process.env, "PATH")] ?? "", callerCwd);
@@ -232,7 +254,9 @@ export class CodexCli {
   ) {
     const { executable, args, options } = this.appServerCommand(launch, apiKey, keySource);
     checkEnv?.(options.env);
-    return spawn(executable, ["app-server", "--listen", "stdio://", ...args], options);
+    const argv = ["app-server", "--listen", "stdio://", ...args];
+    if (typeof executable === "string") return spawn(executable, argv, options);
+    return launchChild(executable, argv, options);
   }
 
   mcpServerLookup(
@@ -260,13 +284,91 @@ export class CodexCli {
         args.push("--config", `plugins=${toTomlValue(plugins, "plugins")}`);
       }
       // Unlike mcp list, get does not probe any HTTP servers for authentication.
-      const { stdout } = await promisify(execFile)(
+      const stdout = await readCliOutput(
         executable,
         [...args, "mcp", "get", "--json", "--", name],
-        { ...options, signal, timeout: 1500, killSignal: "SIGKILL" },
+        { ...options, signal, timeout: 1500 },
       );
       return JSON.parse(stdout);
     };
+  }
+}
+
+type LaunchOptions = { cwd: string; env: Record<string, string> };
+
+function launchChild(launcher: CodexLauncher, args: string[], { cwd, env }: LaunchOptions) {
+  // Keep the account check and any subsequent login on the same environment snapshot.
+  const child = launcher({ args, cwd, env: { ...env } });
+  assertPipedChild(child);
+  return child;
+}
+
+// Keep Node types out of the SDK's public declarations, but require a real child for stdio and shutdown.
+function assertPipedChild(child: CodexProcess): asserts child is ChildProcessWithoutNullStreams {
+  if (!(child instanceof ChildProcess))
+    throw new TypeError("launcher must return a Node ChildProcess");
+  // A previous process will never emit another close event.
+  if (child.exitCode !== null || child.signalCode !== null) {
+    throw new TypeError("launcher must return a fresh child process");
+  }
+  if (!child.stdin || !child.stdout || !child.stderr) {
+    // A failed spawn may still emit an error after the invalid return is rejected.
+    child.once("error", () => {});
+    child.kill("SIGKILL");
+    throw new TypeError("launcher must pipe stdin, stdout and stderr");
+  }
+}
+
+// Catalog and plugin checks must use the same trusted CLI as App Server.
+export async function readCliOutput(
+  executable: string | CodexLauncher,
+  args: string[],
+  options: LaunchOptions & { signal?: AbortSignal; timeout: number; maxBuffer?: number },
+) {
+  if (typeof executable === "string") {
+    const task = promisify(execFile)(executable, args, {
+      ...options,
+      windowsHide: true,
+      killSignal: "SIGKILL",
+    });
+    task.child.stdin?.end();
+    return (await task).stdout;
+  }
+
+  // execFile cannot use a caller-supplied child. Bound the wait even if a wrapper
+  // exits while its descendants still hold stdout or stderr open.
+  const { signal, timeout, maxBuffer = 1024 * 1024 } = options;
+  signal?.throwIfAborted();
+  const child = launchChild(executable, args, options);
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  const timer = setTimeout(stop, timeout).unref();
+  signal?.addEventListener("abort", stop, { once: true });
+  try {
+    child.on("error", stop);
+    child.stdin.on("error", stop).end();
+    child.stderr.on("error", stop).resume();
+    let stdout = "";
+    let bytes = 0;
+    child.stdout
+      .on("error", stop)
+      .setEncoding("utf8")
+      .on("data", (chunk: string) => {
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > maxBuffer) stop();
+        else stdout += chunk;
+      });
+    if (signal?.aborted) stop();
+    const [code] = await once(child, "close", { signal: controller.signal });
+    if (code !== 0) throw new Error("Codex CLI lookup failed");
+    return stdout;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+    child.stdin.destroy();
+    child.stdout.destroy();
+    child.stderr.destroy();
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   }
 }
 

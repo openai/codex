@@ -46,7 +46,7 @@ export type {
 export type { FunctionTool } from "./functionTools";
 export { Codex } from "./codex";
 
-export type { CodexOptions } from "./codexOptions";
+export type { CodexLauncher, CodexOptions, CodexProcess } from "./codexOptions";
 
 export type {
   StartThreadOptions,

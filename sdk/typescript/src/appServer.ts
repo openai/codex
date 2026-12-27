@@ -1,10 +1,9 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { isDeepStrictEqual, promisify, types } from "node:util";
+import { isDeepStrictEqual, types } from "node:util";
 
 import type { InitializeResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/InitializeResponse";
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
@@ -36,7 +35,7 @@ import { AppServerEvents } from "./appServerEvents";
 import { AppServerGoals } from "./appServerGoals";
 import { appServerOptions, resumeOverrides, sessionFlags } from "./appServerOptions";
 import { canonicalThreadId, resolveThreadId } from "./appServerResume";
-import { abortError, appServerOverrides, type CodexCli } from "./cli";
+import { abortError, appServerOverrides, type CodexCli, readCliOutput } from "./cli";
 import { envKey } from "./env";
 import { type ThreadEvent, TurnFailedError } from "./events";
 import type { TurnTools } from "./functionTools";
@@ -355,17 +354,17 @@ async function bundledCatalog(
   const cached = bundled.get(cli);
   if (cached?.settings === settings) return cached.modes;
   try {
-    const task = promisify(execFile)(executable, ["debug", "models", "--bundled"], {
+    const catalogEnv: Record<string, string> = { CODEX_HOME: codexHome };
+    const searchPath = env[envKey(env, "PATH")];
+    if (searchPath !== undefined) catalogEnv.PATH = searchPath;
+    const stdout = await readCliOutput(executable, ["debug", "models", "--bundled"], {
       cwd,
-      env: { CODEX_HOME: codexHome, PATH: env[envKey(env, "PATH")] },
-      windowsHide: true,
+      env: catalogEnv,
       signal,
       timeout: 2000,
-      killSignal: "SIGKILL",
       maxBuffer: 8 * 1024 * 1024,
     });
-    task.child.stdin?.end();
-    const modes = catalogModes(JSON.parse((await task).stdout));
+    const modes = catalogModes(JSON.parse(stdout));
     bundled.set(cli, { settings, modes });
     return modes;
   } catch {
@@ -597,7 +596,8 @@ async function* runConnection(
 
   function fail(error: unknown) {
     if (registrationTimeout) return finishCancellation();
-    finish(error instanceof Error ? error : new Error("App Server failed"));
+    // A launcher's native spawn errors can come from a different JavaScript realm.
+    finish(types.isNativeError(error) ? error : new Error("App Server failed"));
   }
 
   function rejectRegistration(error?: Error) {
@@ -1484,7 +1484,9 @@ async function* runConnection(
     if (connection.thread) startTurn(connection.thread);
     else {
       attach();
-      void start().catch(fail);
+      // A launcher can abort synchronously before we attach the listener.
+      if (signal?.aborted || streamClosed?.aborted) cancel();
+      else void start().catch(fail);
     }
     for await (const event of events) {
       if (streamClosed?.aborted) return;
@@ -1502,7 +1504,7 @@ async function* runConnection(
     // Closing a pending read ends the stream before the server confirms the interrupt.
     if (!released && !interruption) release();
   } catch (error) {
-    if (!initialized && !signal?.aborted && error instanceof Error) {
+    if (!initialized && !signal?.aborted && types.isNativeError(error)) {
       // stderr can finish after stdout. Wait for both before classifying the failure.
       await closed;
       const hint = startupHint(connection.stderr);

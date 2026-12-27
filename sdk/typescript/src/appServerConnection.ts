@@ -89,6 +89,7 @@ export class AppServerConnection {
   readonly cells: CellHistory = { yielded: new Map() };
   stderr = "";
   private closing = false;
+  private readonly scheduleShutdown: () => void;
   private clearIdle?: () => void;
   private receiver?: { handle: (message: Message) => void; fail: (error: unknown) => void };
 
@@ -97,11 +98,15 @@ export class AppServerConnection {
     readonly settings: string,
     readonly confirmation?: ToolConfirmation,
   ) {
-    this.closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    let endWait!: () => void;
+    this.closed = new Promise<void>((resolve) => {
+      endWait = resolve;
+    });
     if (confirmation) {
       confirmation.child = child;
-      // Keep the port reserved until the private child exits, even on cancellation.
-      void this.closed.then(() => confirmation.close());
+      // The bounded wait can end before the child exits, and inherited pipes can delay close.
+      // Reserve the private port until the actual exit.
+      child.once("exit", () => confirmation.close());
     }
     this.lines = child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
@@ -109,6 +114,7 @@ export class AppServerConnection {
     });
     // Drain pending startup diagnostics, but don't wait for helpers that inherited stderr.
     child.once("exit", () => {
+      this.scheduleShutdown();
       if (this.thread) return child.stderr.destroy();
       const timer = setTimeout(() => child.stderr.destroy(), 100).unref();
       void this.closed.then(() => clearTimeout(timer));
@@ -117,11 +123,28 @@ export class AppServerConnection {
       this.receiver?.fail(error);
       void this.close();
     };
-    child.once("error", fail);
+    // A wrapper can exit while descendants still hold the pipes. Give buffered replies
+    // time to drain, then close our ends without signaling the launcher's process group.
+    let timer: NodeJS.Timeout | undefined;
+    this.scheduleShutdown = () => {
+      timer ??= setTimeout(() => {
+        fail(new Error("App Server exited before turn completion"));
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        // Extra descriptors can delay close even after the child has exited.
+        timer = setTimeout(endWait, 1000).unref();
+      }, 2000).unref();
+    };
+    child.on("error", fail);
     child.stdin.on("error", fail);
-    this.lines.once("error", fail);
+    this.lines.on("error", fail);
+    child.stderr.on("error", fail);
     child.once("close", (code, signal) => {
       fail(new Error(`App Server exited before turn completion (${signal ?? code})`));
+      clearTimeout(timer);
+      endWait();
     });
     const receive = (line: string) => {
       if (this.closing) return;
@@ -268,9 +291,8 @@ export class AppServerConnection {
       this.receiver = undefined;
       this.setReferenced(true);
       this.lines.resume();
+      this.scheduleShutdown();
       this.child.stdin.end();
-      const timer = setTimeout(() => this.child.kill("SIGKILL"), 2000).unref();
-      void this.closed.then(() => clearTimeout(timer));
     }
     return this.closed;
   }

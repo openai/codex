@@ -101,7 +101,8 @@ it.each([
   });
   const launch = cli.prepareAppServer(caller, {}, caller);
   const lookup = await cli.worktreeLookup(launch, undefined);
-  await promisify(execFile)(lookup.executable, ["-e", ""], { cwd: lookup.cwd, env: lookup.env });
+  expect(lookup.executable).toBe(process.execPath);
+  await promisify(execFile)(process.execPath, ["-e", ""], { cwd: lookup.cwd, env: lookup.env });
   expect(JSON.parse(readFileSync(result, "utf8"))).toEqual([
     path.join(option.includes("--preserve-symlinks") ? dir : source, entry),
     path.parse(caller).root,

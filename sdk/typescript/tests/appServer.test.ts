@@ -1686,6 +1686,25 @@ it("streams lazily and closes the connection if the reader stops early", async (
   });
 });
 
+it("finishes early iterator cleanup even if an extra descriptor prevents close", async () => {
+  const { child, thread } = fakeServer();
+  child.stdin.removeAllListeners("finish");
+  const { events } = await thread.runStreamed("Hello");
+  await events.next();
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+  try {
+    const stopping = events.return(undefined);
+    child.emit("exit", 0);
+    await jest.advanceTimersByTimeAsync(3000);
+    await expect(stopping).resolves.toMatchObject({ done: true });
+    expect(child.kill).not.toHaveBeenCalled();
+    expect(child.stdout.destroyed).toBe(true);
+    expect(child.stderr.destroyed).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it("delivers turn.failed before rejecting the next read even if the server exits cleanly", async () => {
   const { thread, receive } = fakeServer();
   const { events } = await thread.runStreamed("Hello");

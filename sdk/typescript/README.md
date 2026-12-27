@@ -695,6 +695,57 @@ give each job its own `CODEX_HOME` and restrict access to that directory.
 
 If you set `baseUrl`, the SDK passes it as a `--config openai_base_url=...` override.
 
+### Launching the CLI yourself
+
+Use a `launcher` to track child processes, choose spawn options, or run Codex through a wrapper.
+The SDK calls it each time it starts Codex. It can reuse App Server across turns or start
+additional servers for configuration or authentication. It can also run `debug models --bundled` to check for
+Code Mode on resume and `mcp get` to verify a plugin's credential settings before forwarding a key.
+Always use the same executable and forward the supplied settings. Return a fresh Node child
+process synchronously with stdin, stdout, and stderr piped, as in the default `spawn()` configuration.
+
+```typescript
+import { spawn } from "node:child_process";
+import { Codex, type CodexLauncher } from "@openai/codex-sdk";
+
+const launcher: CodexLauncher = ({ args, cwd, env }) => {
+  const child = spawn("/opt/codex/bin/codex", args, { cwd, env, windowsHide: true });
+  child.once("close", () => console.log("Closed Codex process", child.pid));
+  return child;
+};
+
+const codex = new Codex({ launcher });
+const thread = codex.startThread();
+try {
+  const turn = await thread.run("Summarize this repository");
+  console.log(turn.finalResponse);
+} finally {
+  await thread.close();
+}
+```
+
+Use a trusted absolute executable path so the project cannot redirect the launch. Forward the
+arguments without a shell and pass through `cwd` and `env` unchanged. The turn server starts in the
+caller's directory, which can differ from the thread's `workingDirectory`. To read linked worktree
+settings, the SDK can start a separate server at the filesystem root without `CODEX_API_KEY`.
+The environment and stdin can contain credentials. The launcher replaces bundled CLI lookup
+and cannot be combined with `codexPathOverride`.
+
+With `toolConfirmation`, return the App Server process itself. The SDK verifies that the
+returned process owns the connection. A wrapper must use `exec` to preserve the process ID.
+
+The SDK reads `apiKey` and `CODEX_API_KEY` before calling the launcher. Set the key on the client
+as described above. An explicit OpenAI login key normally travels over stdin. A provider with
+`env_key = "CODEX_API_KEY"` receives the explicit key through the environment when the server restarts.
+Setting a key only inside a launcher or wrapper can leave App Server using a saved login.
+
+The SDK handles JSON-RPC, cancellation, and shutdown. Wrappers must support `app-server --listen stdio://`
+and the lookup commands, preserve access to local paths, and stay alive until Codex exits.
+On App Server shutdown the SDK ends stdin, then closes its pipes and kills the returned child
+if it is still running after two seconds.
+The launcher is responsible for any descendants. Use the child's `exit` event to clean them up,
+since inherited pipes can delay `close`. See the [process tracking example](samples/custom_launcher.ts).
+
 ### Passing `--config` overrides
 
 Use the `config` option to provide additional Codex CLI configuration overrides. The SDK accepts a JSON object, flattens it
