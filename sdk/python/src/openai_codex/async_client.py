@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import replace
@@ -61,7 +62,7 @@ _START_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-start")
 _CLOSE_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-close")
 
 
-async def _finish_startup_worker(worker: asyncio.Future[object]) -> None:
+async def _finish_startup_worker(worker: asyncio.Future[ReturnT]) -> None:
     """Retire a startup worker without replacing the original failure."""
     done = asyncio.gather(worker, return_exceptions=True)
     while not done.done():
@@ -126,19 +127,26 @@ class AsyncCodexClient:
             raise TransportClosedError("Client closed during request")
         return result
 
-    async def _start_and_initialize(self) -> InitializeResponse:
-        """Start a session or close it before the caller can retry."""
+    def _startup_session(self) -> CodexClient:
         if self._session is None:
             self._session = self._new_session()
-        sync = self._session
-        # Select the cancellation policy and launch from the same snapshot.
-        if self._config is not None:
-            sync.config = replace(self._config)
+        # The launch worker and its cancellation policy need the same snapshot,
+        # even when the caller adds or removes roles before the worker runs.
+        if self._opening is None and self._config is not None:
+            config = replace(self._config)
+            if isinstance(config.agents, Mapping):
+                config.agents = dict(config.agents)
+            self._session.config = config
+        return self._session
+
+    async def _start_and_initialize(self) -> InitializeResponse:
+        """Start a session or close it before the caller can retry."""
+        sync = self._startup_session()
         if sync.config.transport_factory is not None:
             # Unlike Popen, a caller's factory may block indefinitely. Retire
             # the attempt immediately and let it close any late connection.
             try:
-                await self.start()
+                await self._start(sync)
                 return _initialize_metadata.validate_initialize_metadata(await self.initialize())
             except BaseException:
                 if sync is self._session:
@@ -176,12 +184,13 @@ class AsyncCodexClient:
 
     async def start(self) -> None:
         """Start the wrapped sync client in a worker thread."""
-        if self._session is None:
-            self._session = self._new_session()
-        sync = self._session
+        await self._start(self._startup_session())
+
+    async def _start(self, sync: CodexClient) -> None:
         # Concurrent starts share one launch. Cancelling a joiner must not
         # cancel the worker or close the initiating caller's connection.
         opening = self._opening
+        worker = None
         if opening is None:
             worker = _START_EXECUTOR.submit(copy_context().run, sync.start)
             waiter = asyncio.wrap_future(worker)
@@ -193,7 +202,14 @@ class AsyncCodexClient:
         except asyncio.CancelledError:
             if sync is not self._session:
                 raise TransportClosedError("Client closed during startup") from None
-            if opening is None:
+            if worker is not None and sync.config.agents:
+                # Retire immediately, then wait for both owners of the files:
+                # close handles a published process, start handles a late one.
+                closing = self._begin_close()
+                await _finish_startup_worker(asyncio.wrap_future(worker))
+                if closing is not None:
+                    await _finish_startup_worker(closing)
+            elif opening is None:
                 await self.close()
             raise
         finally:
@@ -206,16 +222,20 @@ class AsyncCodexClient:
 
     async def close(self) -> None:
         """Close even if every default worker is waiting on a response."""
+        if closing := self._begin_close():
+            await asyncio.shield(closing)
+
+    def _begin_close(self) -> asyncio.Future[None] | None:
         sync, self._session = self._session, None
         if sync is None:
-            return
+            return None
         # The shutdown pool may itself be busy closing other clients.
         sync._retire_launch()
         opening, self._opening = self._opening, None
         if opening is not None:
             opening.cancel()
         closing = _CLOSE_EXECUTOR.submit(copy_context().run, sync.close)
-        await asyncio.shield(asyncio.wrap_future(closing))
+        return asyncio.wrap_future(closing)
 
     async def initialize(self) -> InitializeResponse:
         """Initialize the Codex session."""

@@ -7,15 +7,18 @@ import threading
 import uuid
 from _thread import LockType
 from collections import deque
+from collections.abc import Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import IO, Callable, Generator, Iterator, TypeVar
 
 from pydantic import BaseModel
 
+from ._agents import AgentDefinition, agent_cache_dir, thread_agent_overrides, write_agent_configs
 from ._goal import _GoalOperationState
 from ._initialize_metadata import _split_user_agent
 from ._message_router import MessageRouter, _TurnRegistration, _TurnSubscription
@@ -240,6 +243,7 @@ class CodexConfig:
     only when intentionally using a specific local Codex executable. To own
     launch or connect to an existing server, supply a ``transport_factory``
     returning a fresh connection. The SDK initializes and closes it.
+    Use ``agents`` to define named subagent roles on a local SDK launch.
     """
 
     codex_bin: str | None = None
@@ -252,6 +256,7 @@ class CodexConfig:
     client_version: str = SDK_VERSION
     experimental_api: bool = True
     transport_factory: Callable[[], AppServerTransport] | None = field(default=None, repr=False)
+    agents: Mapping[str, AgentDefinition] | None = None
 
 
 class CodexClient:
@@ -272,6 +277,7 @@ class CodexClient:
         self._opening: Future[None] | None = None
         self._retired = False
         self._proc: subprocess.Popen[str] | None = None
+        self._agent_dir: TemporaryDirectory[str] | None = None
         self._lifecycle_lock = threading.Lock()
         self._lock = threading.Lock()
         self._thread_start_locks_guard = threading.Lock()
@@ -317,6 +323,7 @@ class CodexClient:
         self._initial_router.fail_all(TransportClosedError("App Server transport is not running"))
         connection = None
         proc = None
+        agent_dir = None
         capabilities = None
         try:
             if config.transport_factory is not None:
@@ -326,6 +333,7 @@ class CodexClient:
                     or config.config_overrides
                     or config.cwd is not None
                     or config.env is not None
+                    or config.agents
                 ):
                     raise ValueError(
                         "transport_factory cannot be combined with local launch options"
@@ -337,7 +345,24 @@ class CodexClient:
                 router = connection.router
             else:
                 router = MessageRouter()
-                proc, capabilities = self._launch_local(config)
+                env = os.environ.copy()
+                if config.env:
+                    env.update(config.env)
+                if config.agents:
+                    if config.launch_args_override is not None:
+                        raise ValueError(
+                            "CodexConfig.agents cannot be used with launch_args_override"
+                        )
+                    # A cancelled launch may finish after its replacement starts.
+                    # Keep its files private until the process is published.
+                    agent_dir = TemporaryDirectory(
+                        prefix="codex-agents-", dir=agent_cache_dir(config.cwd, env)
+                    )
+                    config.config_overrides = (
+                        *config.config_overrides,
+                        *write_agent_configs(config.agents, Path(agent_dir.name)),
+                    )
+                proc, capabilities = self._launch_local(config, env)
 
             with self._lifecycle_lock:
                 if self._opening is not opening:
@@ -355,6 +380,7 @@ class CodexClient:
                 # Transfer process ownership before starting either reader. From
                 # here, close or startup cleanup can detach it exactly once.
                 self._proc, proc = proc, None
+                self._agent_dir, agent_dir = agent_dir, None
                 self._checkout_capabilities = capabilities
                 self._stderr_lines = deque(maxlen=self._stderr_lines.maxlen)
                 self._stderr_thread = None
@@ -374,6 +400,7 @@ class CodexClient:
                     self._checkout_capabilities = None
                     if self._proc is not None:
                         proc, self._proc = self._proc, None
+                        agent_dir, self._agent_dir = self._agent_dir, None
                         stderr_thread, reader_thread = self._stderr_thread, self._reader_thread
                         self._router.fail_all(
                             TransportClosedError("App Server reader failed to start")
@@ -381,13 +408,15 @@ class CodexClient:
                     opening.set_exception(exc)
             if connection is not None:
                 connection.close(exc)
-            if proc is not None:
-                self._stop_process(proc, stderr_thread, reader_thread)
+            with agent_dir if agent_dir is not None else nullcontext():
+                if proc is not None:
+                    self._stop_process(proc, stderr_thread, reader_thread)
             raise
 
     @staticmethod
     def _launch_local(
         config: CodexConfig,
+        env: dict[str, str],
     ) -> tuple[subprocess.Popen[str], CheckoutCapabilities | None]:
         path_dirs: tuple[Path, ...] = ()
         if config.launch_args_override is not None:
@@ -401,9 +430,6 @@ class CodexClient:
                 args.extend(["--config", kv])
             args.extend(["app-server", "--listen", "stdio://"])
 
-        env = os.environ.copy()
-        if config.env:
-            env.update(config.env)
         _prepend_path_dirs(env, path_dirs)
 
         capabilities = None
@@ -444,6 +470,7 @@ class CodexClient:
             self._cancel_opening_locked()
             transport, self._transport = self._transport, None
             proc, self._proc = self._proc, None
+            agent_dir, self._agent_dir = self._agent_dir, None
             stderr_thread, reader_thread = self._stderr_thread, self._reader_thread
             if transport is not None:
                 self._retired = True
@@ -453,7 +480,8 @@ class CodexClient:
         if transport is not None:
             transport.close()
         if proc is not None:
-            self._stop_process(proc, stderr_thread, reader_thread)
+            with agent_dir if agent_dir is not None else nullcontext():
+                self._stop_process(proc, stderr_thread, reader_thread)
 
     @staticmethod
     def _stop_process(
@@ -563,6 +591,13 @@ class CodexClient:
                     f"{method} with {', '.join(supplied_fields)}: {exc}. "
                     "Configure CodexConfig.codex_bin with a supported CLI."
                 ) from exc
+        if self._agent_dir is not None and method in {
+            "thread/start",
+            "thread/resume",
+            "thread/fork",
+        }:
+            if params and isinstance(config := params.get("config"), dict):
+                params = {**params, "config": thread_agent_overrides(config)}
         result = self._request_raw(method, params, router=router)
         if not isinstance(result, dict):
             raise CodexError(f"{method} response must be a JSON object")

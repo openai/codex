@@ -12,6 +12,7 @@ from openai_codex import (
     Codex,
     AsyncCodex,
     CodexConfig,
+    AgentDefinition,
     AppServerTransport,
     ApprovalMode,
     Sandbox,
@@ -44,6 +45,7 @@ from openai_codex.types import (
     GetAccountResponse,
     InitializeResponse,
     Personality,
+    ReasoningEffort,
     ThreadItem,
     ThreadTokenUsage,
     TurnError,
@@ -55,12 +57,63 @@ from openai_codex.types import (
 - Requires Python >= 3.10
 - Public Codex protocol value and event types live in `openai_codex.types`
 
+## Named subagent roles
+
+Use `CodexConfig.agents` to give every thread on a client the same set of named
+roles. The parent sees each role's `description` when choosing a subagent.
+The child receives `instructions` as developer instructions. Omit `instructions`,
+`model`, or `reasoning_effort` to use Codex's usual defaults for that setting.
+
+```python
+from openai_codex import AgentDefinition, Codex, CodexConfig
+from openai_codex.types import ReasoningEffort
+
+config = CodexConfig(
+    agents={
+        "reviewer": AgentDefinition(
+            description="Review Python changes for correctness.",
+            instructions="Find edge cases and cite the affected lines.",
+            model="gpt-5.4",
+            reasoning_effort=ReasoningEffort.high,
+        )
+    }
+)
+
+with Codex(config=config) as codex:
+    thread = codex.thread_start()
+    result = thread.run("Ask the reviewer subagent to review the changes in this directory.")
+    print(result.final_response)
+```
+
+`AsyncCodex(config=config)` accepts the same configuration. Codex decides whether
+to delegate. Defining roles leaves disabled subagents and managed settings
+in place.
+
+Names may contain ASCII letters, digits, hyphens, and underscores. Avoid reserved
+keys in the CLI's `[agents]` table such as `enabled` and `max_depth`. At startup
+the SDK adds one `agents.<name>.config_file` override per role after
+`config_overrides`. **Use a distinct name to keep an existing role's restrictions.**
+A same-named definition replaces the previous role file for this client. If the
+old file disabled tools or skills, the child can regain access to those that
+the parent permits. Other roles and the caller's `CODEX_HOME` are preserved.
+Thread settings like `config={"agents": {"max_depth": 2}}` keep the client's
+roles. Put dotted overrides at the top level of `config`. They take precedence
+over the same nested setting.
+
+The SDK keeps role files in a private temporary directory in the host user's
+cache until the client closes. The cache must be outside the launch workspace
+and sandbox-writable temporary directories (`/tmp` and `TMPDIR` on Unix,
+`TEMP` and `TMP` on Windows). Keep it outside thread workspaces and additional
+writable roots as well. Full-access commands can modify these files. Use the standard
+launcher or set `codex_bin`. Named roles require a local SDK launch and cannot be
+combined with `launch_args_override` or `transport_factory`.
+
 ## Connecting to a separately managed App Server
 
 By default the SDK launches the pinned CLI over stdio. A zero-argument
 `transport_factory` can launch a process or open a fresh, dedicated
 `AppServerTransport` to an existing server. Omit local launch settings
-(`codex_bin`, `launch_args_override`, `config_overrides`, `cwd`, `env`).
+(`codex_bin`, `launch_args_override`, `config_overrides`, `cwd`, `env`, `agents`).
 Thread paths refer to the server host.
 
 Both clients accept `CodexConfig(transport_factory=open_connection, experimental_api=False)`.

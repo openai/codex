@@ -12,6 +12,7 @@ run a turn::
         print(result.final_response)
 """
 
+from ._agents import AgentDefinition
 from ._output import OutputParseError, ParsedTurnResult
 from ._transport import AppServerTransport
 from ._version import __version__
@@ -60,6 +61,7 @@ from .retry import retry_on_overload
 __all__ = [
     "__version__",
     "CodexConfig",
+    "AgentDefinition",
     "AppServerTransport",
     "Codex",
     "AsyncCodex",

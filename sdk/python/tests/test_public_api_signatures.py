@@ -10,6 +10,7 @@ import pytest
 import openai_codex
 import openai_codex.types as public_types
 from openai_codex import (
+    AgentDefinition,
     ApprovalMode,
     AsyncCodex,
     AsyncThread,
@@ -33,6 +34,7 @@ except ModuleNotFoundError:
 EXPECTED_ROOT_EXPORTS = [
     "__version__",
     "CodexConfig",
+    "AgentDefinition",
     "AppServerTransport",
     "Codex",
     "AsyncCodex",
@@ -237,6 +239,7 @@ def test_curated_public_api_has_builtin_help_documentation() -> None:
         "Codex": Codex,
         "AsyncCodex": AsyncCodex,
         "CodexConfig": CodexConfig,
+        "AgentDefinition": AgentDefinition,
         "Thread": Thread,
         "AsyncThread": AsyncThread,
         "TurnHandle": TurnHandle,
