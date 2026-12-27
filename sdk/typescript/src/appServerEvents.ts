@@ -425,7 +425,11 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
     }
     case "webSearch": {
       const { action } = raw;
-      const fields = {
+      return {
+        id: makeId(),
+        type: "web_search",
+        call_id: raw.id,
+        query: raw.query,
         action: action
           ? {
               type:
@@ -441,7 +445,6 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
           : { type: "other" },
         ...(raw.results && { results: raw.results }),
       };
-      return { id: makeId(), type: "web_search", call_id: raw.id, query: raw.query, ...fields };
     }
     case "dynamicToolCall":
       return { id: makeId(), type: "tool_call", tool: toolName(raw.namespace, raw.tool) };

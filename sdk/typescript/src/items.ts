@@ -1,5 +1,8 @@
 // based on item types from codex-rs/exec/src/exec_events.rs
 
+import type { JsonValue } from "../../../codex-rs/app-server-protocol/schema/typescript/serde_json/JsonValue";
+import type { WebSearchAction } from "../../../codex-rs/app-server-protocol/schema/typescript/WebSearchAction";
+
 /** The status of a command execution. */
 export type CommandExecutionStatus = "in_progress" | "completed" | "failed";
 
@@ -193,6 +196,10 @@ export type WebSearchItem = {
    */
   call_id?: string;
   query: string;
+  /** The operation Codex performed. Older CLIs may omit it. */
+  action?: WebSearchAction;
+  /** Raw JSON results when the search returns them. */
+  results?: JsonValue[];
 };
 
 /** Describes a non-fatal error surfaced as an item. */

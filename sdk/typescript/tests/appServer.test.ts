@@ -1275,6 +1275,27 @@ it("delivers startup warnings after thread.started and before the first turn", a
   expect((await events.next()).done).toBe(true);
 });
 
+it("exposes the page URL and results on streamed web searches", async () => {
+  const { thread, receive } = fakeServer();
+  const { events } = await thread.runStreamed("Open the page");
+  await events.next();
+  const url = "https://example.com/docs";
+  const results = [{ title: "Docs" }];
+  const action = { type: "openPage", url };
+  const item = { type: "webSearch", id: "search", query: url, action, results };
+  receive({ method: "item/completed", params: { threadId: "thread", turnId: turn.id, item } });
+  receive(completed);
+
+  const pages = [];
+  for await (const event of events) {
+    if (event.type !== "item.completed" || event.item.type !== "web_search") continue;
+    if (event.item.action?.type === "open_page") {
+      pages.push({ url: event.item.action.url, results: event.item.results });
+    }
+  }
+  expect(pages).toEqual([{ url, results }]);
+});
+
 it("pauses a slow reader's stream and drains every item in order", async () => {
   const { thread, child, receive } = fakeServer();
   const { events } = await thread.runStreamed("Hello");
