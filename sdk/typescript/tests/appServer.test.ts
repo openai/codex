@@ -1879,7 +1879,37 @@ it.each(waitCases)(
         });
         await expect(next).rejects.toThrow("turn failed");
       } else {
-        if (mode !== "no wait") wait("1", mode === "early terminated");
+        if (mode === "early") {
+          const nested = "[".repeat(128) + '{"cell_id":"2","terminate":true}' + "]".repeat(128);
+          // Rust rejects these before it waits. Keep the request pending for the valid retry.
+          for (const args of [
+            '{"cell_id":"1","yield_time_ms":-1}',
+            `{"cell_id":"1","yield_time_ms":${nested}}`,
+            '{"cell_id":"1","yield_time_ms":-0}',
+            '{"cell_id":"1","yield_time_ms":null}',
+            '{"cell_id":"1","yield_time_ms":1e2}',
+            '{"cell_id":"1","max_tokens":1.0}',
+            '{"cell_id":"1","max_tokens":"4"}',
+            '{"cell_id":"1","max_tokens":18446744073709551616}',
+            '{"cell_id":"1","terminate":0}',
+            '{"cell_id":"1","terminate":null}',
+            '{"cell_id":"2","cell_\\u0069d":"1"}',
+            '{"cell_id":"1","\\ud800":0}',
+          ]) {
+            raw("next", { type: "function_call", name: "wait", call_id: "bad", arguments: args });
+            await new Promise(setImmediate);
+            expect(current).not.toHaveBeenCalled();
+            finish("bad", "failed to parse function arguments");
+          }
+          // Serde skips unknown values iteratively. The same nested arrays and escaped
+          // surrogate are valid here, even beyond the usual JSON recursion limit.
+          raw("next", {
+            type: "function_call",
+            name: "wait",
+            call_id: "retry",
+            arguments: `{"extra":"\\ud800","other":${nested},"max_tokens":null,"yield_time_ms":18446744073709551615,"cell_id":"1"}`,
+          });
+        } else if (mode !== "no wait") wait("1", mode === "early terminated");
         await new Promise(setImmediate);
         complete("next");
         await next;

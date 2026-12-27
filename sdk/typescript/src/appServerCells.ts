@@ -21,6 +21,39 @@ function header(output: FunctionCallOutputBody) {
   return first.split("\n", 1)[0]!;
 }
 
+function parseWait(input: string): { cell_id: string; terminate?: boolean } | undefined {
+  const args = JSON.parse(input);
+  if (typeof args?.cell_id !== "string") return;
+  if (args.terminate !== undefined && typeof args.terminate !== "boolean") return;
+
+  // JSON.parse discards duplicate keys and reads 1.0 and 1e0 as integers. Rust's
+  // ExecWaitArgs rejects all three before waiting. Check the original top-level
+  // fields, skipping strings and nested values belonging to unknown options.
+  const seen = new Set<string>();
+  let depth = 0;
+  for (const token of input.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]]/g)) {
+    const value = token[0];
+    if (value[0] !== '"') {
+      depth += value === "{" || value === "[" ? 1 : -1;
+      continue;
+    }
+    if (depth !== 1) continue;
+    const rest = input.slice(token.index + value.length);
+    if (!/^\s*:/.test(rest)) continue;
+    const name: string = JSON.parse(value);
+    // Serde decodes field names as UTF-8 but skips unknown values without decoding them.
+    if (/[\uD800-\uDFFF]/u.test(name)) return;
+    if (!["cell_id", "terminate", "yield_time_ms", "max_tokens"].includes(name)) continue;
+    if (seen.has(name)) return;
+    seen.add(name);
+    if (name === "yield_time_ms" || (name === "max_tokens" && args.max_tokens !== null)) {
+      const digits = /^\s*:\s*(\d{1,20})\s*[,}]/.exec(rest)?.[1];
+      if (!digits || BigInt(digits) > 0xffff_ffff_ffff_ffffn) return;
+    }
+  }
+  return { cell_id: args.cell_id, terminate: args.terminate };
+}
+
 export class AppServerCells {
   private readonly execs = new Set<string>();
   private readonly early = new Map<string, Starts>();
@@ -41,8 +74,8 @@ export class AppServerCells {
       if (id) this.history.yielded.set(id, { turnId, tools: this.tools });
     } else if (item.type === "function_call" && item.name === "wait") {
       try {
-        const args = JSON.parse(item.arguments);
-        if (!this.history.yielded.has(args?.cell_id)) return;
+        const args = parseWait(item.arguments);
+        if (!args || !this.history.yielded.has(args.cell_id)) return;
         this.waits.set(item.call_id, {
           cellId: args.cell_id,
           starts: args.terminate ? undefined : (this.early.get(args.cell_id) ?? new Map()),
