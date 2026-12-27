@@ -426,6 +426,29 @@ function running, including when you resume or fork a thread. Interrupting
 the turn or closing the client requests cancellation of pending async
 calls. A synchronous function that has already started can keep running.
 
+### Isolated jobs
+
+Use `from openai_codex import isolated_tools` to [run one text prompt with only your functions](python-tools.md#limit-a-job-to-your-functions).
+
+- `isolated_tools.run(input, *, tools, base_instructions, developer_instructions, config=None) -> TurnResult`
+- `await isolated_tools.run_async(input, *, tools, base_instructions, developer_instructions, config=None) -> TurnResult`
+
+Pass at least one Python function or bound method. Use nonblank strings for
+the prompt and both instructions. Each call opens a local client and requests
+`isolatedDynamicTools` on a new ephemeral thread. The SDK requires App Server
+to confirm isolation, an empty environment list and no instruction files
+before it sends the prompt. It closes the client when the job ends.
+
+Set `CodexConfig.codex_bin` to a compatible CLI (0.179.0 or newer).
+Keep `experimental_api=True`. The job rejects custom transports, launch
+arguments, `config_overrides` and named agents. It uses the CLI's normal
+authentication and managed policies. You can't resume, fork or delegate
+a review from the job.
+
+`run_async()` accepts sync and async functions. Canceling the job requests
+cancellation of async functions. A running sync function can still finish
+and change application state. The SDK discards its late result.
+
 ### Resume or fork a thread with tools
 
 The runtime can save tool names and input schemas with a thread. Each

@@ -59,6 +59,7 @@ except example 09, which has only `sync.py`.
 - [06. Read, name, archive, restore, fork, and compact a thread](06_thread_lifecycle_and_controls/)
 - [09. Compare a sync turn](09_async_parity/sync.py) with [its async equivalent](01_quickstart_constructor/async.py)
 - [11. Build an interactive chat loop](11_cli_mini_app/)
+- [Limit a job to your Python functions](../docs/python-tools.md#limit-a-job-to-your-functions) with a separate Codex CLI 0.179.0 or newer.
 - [List threads on a remote App Server](#remote-app-server)
 
 ### Follow a turn and handle errors

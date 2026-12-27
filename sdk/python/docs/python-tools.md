@@ -56,6 +56,34 @@ The retrieval team owns search.
 Codex decides whether to call a tool. If you see only an answer, check that
 the prompt asks for the lookup and the docstring explains what it returns.
 
+## Limit a job to your functions
+
+An ordinary thread can use built-in tools and MCP servers alongside
+`lookup_owner`. To give Codex only your functions, call `isolated_tools.run()`
+or await `isolated_tools.run_async()`. Each call starts a fresh temporary
+thread with no execution environments. Supply the base instructions for
+the job and the developer instructions for using your tools. The thread
+doesn't inherit instructions from `AGENTS.md`.
+
+The CLI pinned in this checkout predates isolation. Use a trusted
+[Codex CLI](https://developers.openai.com/codex/cli/) 0.179.0 or newer.
+From `sdk/python`, replace `/path/to/codex` with its executable path and
+run the [sync](../examples/isolated_tools/sync.py) or
+[async](../examples/isolated_tools/async.py) example.
+
+```bash
+uv run python examples/isolated_tools/sync.py /path/to/codex
+uv run python examples/isolated_tools/async.py /path/to/codex
+```
+
+Both examples ask who owns search. Expect `retrieval`. If App Server
+doesn't confirm isolation, the SDK raises `CodexError` before sending the
+question. It never retries on an ordinary thread.
+
+You can't resume the job or delegate a review. Your functions still run
+with your application's permissions. See [isolated jobs](api-reference.md#isolated-jobs)
+for configuration and cancellation behavior.
+
 ## Resume a thread with the same tool
 
 For another question in the same thread, call `thread.run()` again. To

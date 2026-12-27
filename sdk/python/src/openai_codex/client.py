@@ -131,6 +131,31 @@ def _active_turn_id_from_error(exc: InvalidRequestError) -> str | None:
     return match.group(1) if match is not None else None
 
 
+def _require_isolated_thread(result: JsonObject) -> None:
+    # The stable model omits experimental fields and defaults missing instruction
+    # sources to []. Check the wire values before binding any Python functions.
+    thread = result.get("thread")
+    if (
+        result.get("isolatedDynamicTools") is not True
+        or result.get("instructionSources") != []
+        or not isinstance(thread, dict)
+        or thread.get("ephemeral") is not True
+        or thread.get("environments") != []
+        or thread.get("turns") != []
+        or not isinstance(status := thread.get("status"), dict)
+        or status.get("type") != "idle"
+        or thread.get("path") is not None
+        or thread.get("forkedFromId") is not None
+        or thread.get("parentThreadId") is not None
+        or not isinstance(thread_id := thread.get("id"), str)
+        or not thread_id.strip()
+    ):
+        raise CodexError(
+            "App Server did not confirm a fresh isolatedDynamicTools thread. "
+            "Set CodexConfig.codex_bin to a CLI that supports isolation."
+        )
+
+
 def _params_dict(
     params: (
         V2ThreadStartParams
@@ -888,6 +913,8 @@ class CodexClient:
             # Bind on the reader before it can dispatch that call.
             if not isinstance(result, dict):
                 raise CodexError(f"{method} response must be a JSON object")
+            if method == "thread/start" and payload.get("isolatedDynamicTools") is True:
+                _require_isolated_thread(result)
             response = response_model.model_validate(result)
             with self._lifecycle_lock:
                 router.ensure_open()

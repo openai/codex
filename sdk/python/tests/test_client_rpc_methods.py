@@ -528,6 +528,49 @@ def test_thread_resume_response_accepts_auto_review_reviewer() -> None:
         assert response.service_tier == "priority"
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("isolatedDynamicTools", None),
+        ("isolatedDynamicTools", False),
+        ("isolatedDynamicTools", 1),
+        ("instructionSources", None),
+        ("instructionSources", ["/home/AGENTS.md"]),
+        ("ephemeral", False),
+        ("ephemeral", "true"),
+        ("environments", None),
+        ("environments", [{"environmentId": "local"}]),
+        ("id", " "),
+        ("status", {"type": "active", "activeFlags": []}),
+        ("turns", [{"id": "previous"}]),
+        ("path", "/saved.jsonl"),
+        ("forkedFromId", "other"),
+        ("parentThreadId", "other"),
+    ],
+)
+def test_isolation_requires_explicit_confirmation_before_binding_tools(monkeypatch, field, value):
+    wire = {**_resume_response(), "isolatedDynamicTools": True, "instructionSources": []}
+    thread = wire["thread"]
+    thread.update(ephemeral=True, environments=[])
+    target = wire if field in wire else thread
+    if value is None:
+        del target[field]
+    else:
+        target[field] = value
+
+    def lookup():
+        return "private"
+
+    client = CodexClient()
+    monkeypatch.setattr(
+        client, "_send_request", lambda router, method, params, decode: decode(wire)
+    )
+    with pytest.raises(CodexError, match="did not confirm"):
+        client.thread_start({"isolatedDynamicTools": True}, tools=[lookup])
+    call = {"threadId": thread["id"], "turnId": "turn", "tool": "lookup", "arguments": {}}
+    assert not client._tools.dispatch({"id": 1, "params": call}, pytest.fail)
+
+
 def test_plain_thread_and_turn_requests_keep_the_original_override_signature():
     class TracingClient(CodexClient):
         def request(self, method, params, *, response_model):
