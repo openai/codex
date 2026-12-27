@@ -22,7 +22,7 @@ def retry_on_overload(
     if max_attempts < 1:
         raise ValueError("max_attempts must be >= 1")
 
-    delay = initial_delay_s
+    delay = min(initial_delay_s, max_delay_s)
     attempt = 0
     while True:
         attempt += 1
@@ -34,8 +34,8 @@ def retry_on_overload(
             if not is_retryable_error(exc):
                 raise
 
-            jitter = delay * jitter_ratio
-            sleep_for = min(max_delay_s, delay) + random.uniform(-jitter, jitter)
+            jitter = abs(delay * jitter_ratio)
+            sleep_for = random.uniform(delay - jitter, min(delay + jitter, max_delay_s))
             if sleep_for > 0:
                 time.sleep(sleep_for)
             delay = min(max_delay_s, delay * 2)

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import openai_codex.api as public_api_module
+from openai_codex import ServerBusyError, retry_on_overload
 from openai_codex.api import (
     ApprovalMode,
     AsyncCodex,
@@ -346,6 +347,28 @@ def test_raw_sandbox_strings_are_rejected() -> None:
     """Callers should use the discoverable enum rather than memorizing values."""
     with pytest.raises(ValueError, match="Sandbox\\.workspace_write"):
         public_api_module._sandbox_mode("workspace")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("initial_delay", "draw", "expected"),
+    [
+        (0.25, 1.0, [0.3, 0.6, 1.2, 2.0, 2.0]),
+        (1.9, 1.0, [2.0]),
+        (2.0, 0.5, [1.8]),
+        (10.0, 0.0, [1.6, 1.6]),
+    ],
+)
+def test_retry_jitter_respects_max_delay(monkeypatch, initial_delay, draw, expected) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr("time.sleep", sleeps.append)
+    monkeypatch.setattr("random.uniform", lambda low, high: low + draw * (high - low))
+    errors = [ServerBusyError(-32000, "busy") for _ in expected]
+    op = Mock(side_effect=[*errors, "ok"])
+
+    assert (
+        retry_on_overload(op, initial_delay_s=initial_delay, max_attempts=len(expected) + 1) == "ok"
+    )
+    assert sleeps == pytest.approx(expected)
 
 
 def test_retry_examples_compare_status_with_enum() -> None:
