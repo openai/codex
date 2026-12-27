@@ -10,43 +10,48 @@ from _bootstrap import ensure_local_sdk_src, runtime_config
 ensure_local_sdk_src()
 
 from openai_codex import Codex
+from openai_codex.types import ThreadItem
 
 with Codex(config=runtime_config()) as codex:
-    thread = codex.thread_start(model="gpt-5.4", config={"model_reasoning_effort": "high"})
+    thread = codex.thread_start()
     steer_turn = thread.turn("Count from 1 to 40 with commas, then one summary sentence.")
-    steer_result = steer_turn.steer("Keep it brief and stop after 10 numbers.")
 
+    # Wait for the server to mark the turn active before steering or interrupting.
+    steer_result = None
     steer_event_count = 0
     steer_completed_status = None
-    steer_deltas = []
+    steer_preview = ""
     for event in steer_turn.stream():
         steer_event_count += 1
-        if event.method == "item/agentMessage/delta":
-            steer_deltas.append(event.payload.delta)
-            continue
-        if event.method == "turn/completed":
+        if event.method == "turn/started":
+            steer_result = steer_turn.steer("Keep it brief and stop after 10 numbers.")
+        elif event.method == "item/completed":
+            item = getattr(event.payload, "item", None)
+            if isinstance(item, ThreadItem) and item.root.type == "agentMessage":
+                steer_preview = item.root.text
+        elif event.method == "turn/completed":
             steer_completed_status = event.payload.turn.status.value
 
-    if steer_completed_status is None:
-        raise RuntimeError("stream ended without turn/completed")
-    steer_preview = "".join(steer_deltas).strip()
+    if steer_result is None or steer_completed_status is None:
+        raise RuntimeError("expected turn/started and turn/completed")
 
     interrupt_turn = thread.turn("Count from 1 to 200 with commas, then one summary sentence.")
-    interrupt_result = interrupt_turn.interrupt()
 
+    interrupt_result = None
     interrupt_event_count = 0
     interrupt_completed_status = None
     interrupt_deltas = []
     for event in interrupt_turn.stream():
         interrupt_event_count += 1
-        if event.method == "item/agentMessage/delta":
+        if event.method == "turn/started":
+            interrupt_result = interrupt_turn.interrupt()
+        elif event.method == "item/agentMessage/delta":
             interrupt_deltas.append(event.payload.delta)
-            continue
-        if event.method == "turn/completed":
+        elif event.method == "turn/completed":
             interrupt_completed_status = event.payload.turn.status.value
 
-    if interrupt_completed_status is None:
-        raise RuntimeError("stream ended without turn/completed")
+    if interrupt_result is None or interrupt_completed_status is None:
+        raise RuntimeError("expected turn/started and turn/completed")
     interrupt_preview = "".join(interrupt_deltas).strip()
 
     print("steer.result:", steer_result.model_dump(mode="json", by_alias=True))

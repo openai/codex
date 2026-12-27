@@ -494,19 +494,21 @@ def test_real_turn_interrupt_smoke(runtime_env: PreparedRuntimeEnv) -> None:
             from openai_codex import Codex
 
             with Codex() as codex:
-                thread = codex.thread_start(
-                    model="gpt-5.4",
-                    config={"model_reasoning_effort": "high"},
-                )
+                thread = codex.thread_start()
                 turn = thread.turn("Count from 1 to 200 with commas.")
-                turn.interrupt()
+                status = None
+                for event in turn.stream():
+                    if event.method == "turn/started":
+                        turn.interrupt()
+                    elif event.method == "turn/completed":
+                        status = event.payload.turn.status.value
                 follow_up = thread.turn("Say 'ok' only.").run()
-                print(json.dumps({"status": follow_up.status.value}))
+                print(json.dumps({"interrupted_turn": status, "follow_up": follow_up.status.value}))
             """
         ),
     )
 
-    assert data["status"] in {"completed", "failed"}
+    assert data == {"interrupted_turn": "interrupted", "follow_up": "completed"}
 
 
 @pytest.mark.parametrize(("folder", "script"), EXAMPLE_CASES)
@@ -565,5 +567,5 @@ def test_real_examples_run_and_assert(
             "selected.model:" in out and "agent.message.params:" in out and "items.params:" in out
         )
     elif folder == "14_turn_controls":
-        assert "steer.result:" in out and "steer.final.status:" in out
-        assert "interrupt.result:" in out and "interrupt.final.status:" in out
+        assert "steer.result:" in out and "steer.final.status: completed" in out
+        assert "interrupt.result:" in out and "interrupt.final.status: interrupted" in out
