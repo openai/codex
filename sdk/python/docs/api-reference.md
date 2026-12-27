@@ -234,6 +234,73 @@ async with AsyncCodex() as codex:
     ...
 ```
 
+## Hosting an MCP server in your app
+
+`openai_codex.mcp_host.McpHost(app, *, trusted_python, path="/mcp")` runs an existing
+Streamable HTTP ASGI app in a background thread. Its tools and resources can
+use data already in your Python process. Pass the returned entry under a fresh
+server name in the thread's `mcp_servers` configuration.
+
+Use a local CLI. The example assumes you have signed in to Codex and installed
+`mcp>=1.26,<2` in your application environment. That package includes Uvicorn.
+
+**Choose a trusted interpreter for the bridge.** It runs with the host's
+permissions. Its executable, environment and packages must stay outside every
+client's writable roots. A project-local `.venv` in a writable workspace is
+unsafe, including when another client can change it before the next launch.
+The host cannot infer the permissions of future clients.
+
+For example, if clients cannot write to `~/.venvs`, create a bridge environment
+there. On Windows, use `Scripts/python.exe` in place of `bin/python`.
+
+```sh
+python -m venv ~/.venvs/codex-mcp
+~/.venvs/codex-mcp/bin/python -m pip install "mcp>=1.26,<2"
+```
+
+```python
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+from openai_codex import Codex, CodexConfig
+from openai_codex.mcp_host import McpHost
+
+inventory = FastMCP("inventory")
+stock = {"pears": 3}
+
+
+@inventory.tool()
+def count(item: str) -> int:
+    return stock.get(item, 0)
+
+
+python = Path.home() / ".venvs/codex-mcp/bin/python"
+with McpHost(inventory.streamable_http_app(), trusted_python=python) as entry:
+    with Codex(CodexConfig(experimental_api=False)) as codex:
+        thread = codex.thread_start(config={"mcp_servers": {"inventory": entry}})
+        print(thread.run("Use inventory to count the pears.").final_response)
+```
+
+With `AsyncCodex`, use `async with McpHost(...)`, then `async with AsyncCodex(...)`
+and await `thread_start` and `run`. Multiple clients can share a live host. Close
+them before leaving its context. Create a fresh FastMCP server for a new host
+because FastMCP's Streamable HTTP session manager can start only once.
+
+Codex starts a private stdio bridge with the specified interpreter in isolated
+mode (`-I`). The SDK captures the bridge code when you import `mcp_host`, so
+later clients do not reload a script from the workspace. The bridge connects
+directly to the app on an ephemeral
+`127.0.0.1` port. It ignores proxy settings for that connection and leaves the
+client's environment alone. The server runs in your app. Only the transport
+runs in the child process.
+
+The host checks a fresh bearer credential on every HTTP request and removes it
+before calling the app. Use an app that does not need its own Authorization
+header. The entry contains the credential for the bridge. Keep it in memory,
+never log or persist it, and discard it on exit. The context shuts down the
+app and releases the port.
+
 ## Login handles
 
 ### ChatgptLoginHandle / AsyncChatgptLoginHandle

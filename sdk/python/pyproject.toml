@@ -28,6 +28,7 @@ Documentation = "https://github.com/openai/codex/tree/main/sdk/python/docs"
 format = ["ruff>=0.15.8"]
 test = [
   "pytest>=8.0",
+  "uvicorn>=0.31.1",
   "websockets>=15,<17",
   "datamodel-code-generator==0.64.0",
   { include-group = "format" },
@@ -35,6 +36,7 @@ test = [
 dev = [
   { include-group = "test" },
   { include-group = "format" },
+  "mcp>=1.26,<2",
   "ty==1.0.0",
 ]
 
