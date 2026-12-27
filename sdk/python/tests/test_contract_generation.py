@@ -146,6 +146,51 @@ def test_model_provider_errors_round_trip_wire_names(payload):
     assert error.model_dump(by_alias=True) == payload
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"type": "turnStarted", "position": 1, "turnId": "t1", "startedAt": 10},
+        {
+            "type": "turnCompleted",
+            "position": 4,
+            "turnId": "t1",
+            "status": "completed",
+            "error": None,
+            "startedAt": 10,
+            "completedAt": 11,
+            "durationMs": 950,
+        },
+    ],
+)
+def test_timeline_turn_boundaries_round_trip_wire_names(payload):
+    from openai_codex.generated.v2_all import ThreadTimelineEntry
+
+    entry = ThreadTimelineEntry.model_validate(payload)
+    assert entry.model_dump(mode="json", by_alias=True) == payload
+
+
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        {"type": "turnInputAccepted", "handoffId": "h1", "turnId": "t1", "mode": "start"},
+        {"type": "sessionInputSaved", "reason": "sessionEnd"},
+    ],
+)
+def test_realtime_input_receipts_round_trip_wire_names(receipt):
+    from openai_codex.generated.v2_all import ThreadRealtimeItem
+
+    payload = {
+        "id": "r1",
+        "realtimeSessionId": "s1",
+        "inputItemId": "i1",
+        "sourceEventIds": ["e1"],
+        "input": "hello",
+        **receipt,
+    }
+    item = ThreadRealtimeItem.model_validate(payload)
+    assert item.model_dump(mode="json", by_alias=True, exclude_unset=True) == payload
+
+
 def test_answer_display_is_read_in_thread_history_and_notifications():
     from openai_codex.generated.v2_all import ItemCompletedNotification, ThreadItemsListResponse
 

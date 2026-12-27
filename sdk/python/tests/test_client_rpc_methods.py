@@ -32,6 +32,8 @@ from openai_codex.generated.v2_all import (
     ThreadForkParams,
     ThreadListParams,
     ThreadQueueChangedNotification,
+    ThreadRealtimeItemCompletedNotification,
+    ThreadRealtimeItemStartedNotification,
     ThreadResumeResponse,
     ThreadStartParams,
     ThreadTokenUsageUpdatedNotification,
@@ -513,6 +515,30 @@ def test_notifications_are_typed_with_canonical_v2_methods() -> None:
     assert event.method == "thread/tokenUsage/updated"
     assert isinstance(event.payload, ThreadTokenUsageUpdatedNotification)
     assert event.payload.turn_id == "turn-1"
+
+
+@pytest.mark.parametrize(
+    ("method", "payload_type"),
+    [
+        ("thread/realtime/item/started", ThreadRealtimeItemStartedNotification),
+        ("thread/realtime/item/completed", ThreadRealtimeItemCompletedNotification),
+    ],
+)
+def test_realtime_promotion_notifications_keep_typed_payloads(method, payload_type) -> None:
+    params = {
+        "threadId": "thread-1",
+        "item": {
+            "type": "bemItemPromoted",
+            "id": "promotion-1",
+            "realtimeSessionId": "session-1",
+            "turnId": "turn-1",
+            "itemId": "item-1",
+            "presentation": {"type": "wholeItem"},
+        },
+    }
+    event = CodexClient()._coerce_notification(method, params)
+    assert isinstance(event.payload, payload_type)
+    assert event.payload.model_dump(mode="json", by_alias=True, exclude_unset=True) == params
 
 
 def test_unknown_notifications_fall_back_to_unknown_payloads() -> None:

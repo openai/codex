@@ -534,6 +534,27 @@ def _normalized_schema_bundle_text(schema_dir: Path) -> str:
     _preserve_guardian_approval_path_wrappers(schema)
     definitions = schema.get("definitions", {})
     if isinstance(definitions, dict):
+        # Serde sends camelCase for these variant fields even when the schema
+        # lists their Rust names. Normalize both the keys and required fields.
+        wire_names = {
+            "turn_id": "turnId",
+            "started_at": "startedAt",
+            "completed_at": "completedAt",
+            "duration_ms": "durationMs",
+            "item_id": "itemId",
+            "handoff_id": "handoffId",
+            "input_item_id": "inputItemId",
+            "source_event_ids": "sourceEventIds",
+        }
+        for name in ("ThreadTimelineEntry", "ThreadRealtimeItem"):
+            for variant in definitions.get(name, {}).get("oneOf", []):
+                properties = variant.get("properties", {})
+                for field, alias in wire_names.items():
+                    if field in properties:
+                        properties[alias] = properties.pop(field)
+                if "required" in variant:
+                    variant["required"] = [wire_names.get(k, k) for k in variant["required"]]
+
         # Pydantic represents the tagged item union as its existing nominal variant classes.
         # Give each variant the shared fields so live and persisted items parse identically.
         thread_item = definitions.get("ThreadItem", {})
