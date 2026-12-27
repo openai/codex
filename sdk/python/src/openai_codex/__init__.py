@@ -51,6 +51,7 @@ from .errors import (
     RetryLimitExceededError,
     ServerBusyError,
     TransportClosedError,
+    TurnFailedError,
     is_retryable_error,
 )
 from .retry import retry_on_overload
@@ -84,6 +85,7 @@ __all__ = [
     "retry_on_overload",
     "CodexError",
     "OutputParseError",
+    "TurnFailedError",
     "TransportClosedError",
     "JsonRpcError",
     "CodexRpcError",

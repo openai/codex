@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import AsyncIterator, Iterator
 
+from .errors import TurnFailedError
 from .generated.v2_all import (
     AgentMessageThreadItem,
     ItemCompletedNotification,
@@ -74,9 +75,8 @@ def _final_assistant_response_from_items(items: list[ThreadItem]) -> str | None:
 def _raise_for_failed_turn(turn: Turn) -> None:
     if turn.status != TurnStatus.failed:
         return
-    if turn.error is not None and turn.error.message:
-        raise RuntimeError(turn.error.message)
-    raise RuntimeError(f"turn failed with status {turn.status.value}")
+    message = turn.error.message if turn.error is not None else None
+    raise TurnFailedError(message or f"turn failed with status {turn.status.value}", turn.error)
 
 
 def _collect_turn_result(stream: Iterator[Notification], *, turn_id: str) -> TurnResult:

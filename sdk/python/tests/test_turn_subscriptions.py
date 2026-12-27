@@ -272,6 +272,95 @@ def test_both_handles_observe_failure_and_release_state(failure):
     assert client._router._turn_states == {}
 
 
+@pytest.mark.parametrize("async_api", [False, True])
+@pytest.mark.parametrize(
+    "error",
+    [
+        {
+            "message": "unavailable",
+            "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 503}},
+            "additionalDetails": "private diagnostic",
+        },
+        {"message": "limit reached", "codexErrorInfo": "usageLimitExceeded"},
+        None,
+    ],
+)
+def test_run_preserves_failed_turn_error(async_api, error):
+    from openai_codex import TurnFailedError, is_retryable_error
+
+    codex = AsyncCodex()
+    codex._initialized = True
+    client = codex._client._sync
+    handle = (
+        AsyncTurnHandle(codex, "thread-1", "turn-1")
+        if async_api
+        else TurnHandle(client, "thread-1", "turn-1")
+    )
+    event = client._coerce_notification(
+        "turn/completed",
+        {
+            "threadId": "thread-1",
+            "turn": {"id": "turn-1", "items": [], "status": "failed", "error": error},
+        },
+    )
+    client._router.route_notification(event)
+
+    with pytest.raises(RuntimeError) as caught:
+        if async_api:
+            asyncio.run(handle.run())
+        else:
+            handle.run()
+
+    exc = caught.value
+    assert str(exc) == (error["message"] if error else "turn failed with status failed")
+    assert isinstance(exc, TurnFailedError)
+    assert exc.error == event.payload.turn.error
+    assert "private diagnostic" not in repr(exc)
+    assert not is_retryable_error(exc)
+
+
+@pytest.mark.parametrize("async_api", [False, True])
+def test_failed_turn_error_is_private_to_each_handle(async_api):
+    from openai_codex import TurnFailedError
+
+    codex = AsyncCodex()
+    codex._initialized = True
+    client = codex._client._sync
+    first, second = [
+        AsyncTurnHandle(codex, "thread-1", "turn-1")
+        if async_api
+        else TurnHandle(client, "thread-1", "turn-1")
+        for _ in range(2)
+    ]
+    error = {
+        "message": "unavailable",
+        "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 503}},
+    }
+    event = client._coerce_notification(
+        "turn/completed",
+        {
+            "threadId": "thread-1",
+            "turn": {"id": "turn-1", "items": [], "status": "failed", "error": error},
+        },
+    )
+    client._router.route_notification(event)
+
+    def run(handle):
+        with pytest.raises(TurnFailedError) as caught:
+            if async_api:
+                asyncio.run(handle.run())
+            else:
+                handle.run()
+        return caught.value
+
+    original = run(first)
+    original.error.message = "edited"
+    original.error.codex_error_info.root.http_connection_failed.http_status_code = 400
+    joined = run(second)
+    assert joined.error.model_dump(mode="json", by_alias=True, exclude_none=True) == error
+    assert str(joined) == "unavailable"
+
+
 def test_abandoned_handle_releases_completed_history():
     client = CodexClient()
     handle = TurnHandle(client, "thread-1", "turn-1")

@@ -59,6 +59,7 @@ EXPECTED_ROOT_EXPORTS = [
     "retry_on_overload",
     "CodexError",
     "OutputParseError",
+    "TurnFailedError",
     "TransportClosedError",
     "JsonRpcError",
     "CodexRpcError",

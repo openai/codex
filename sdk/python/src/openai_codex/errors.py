@@ -2,9 +2,20 @@ from __future__ import annotations
 
 from typing import Any
 
+from .generated.v2_all import TurnError
+
 
 class CodexError(Exception):
     """Base exception for SDK errors."""
+
+
+class TurnFailedError(CodexError, RuntimeError):
+    """A turn failed. Inspect error for the details the server provided."""
+
+    def __init__(self, message: str, error: TurnError | None = None) -> None:
+        super().__init__(message)
+        # Other handles can still be reading the same completion notification.
+        self.error = error.model_copy(deep=True) if error is not None else None
 
 
 class JsonRpcError(CodexError):

@@ -450,9 +450,16 @@ from openai_codex import (
     MethodNotFoundError,
     InvalidParamsError,
     ServerBusyError,
+    TurnFailedError,
     is_retryable_error,
 )
 ```
+
+When a turn fails, sync and async `run()` calls raise `TurnFailedError`.
+Catch `TurnFailedError` before its base classes, `CodexError` and `RuntimeError`,
+to handle turn failures separately. The exception's `error` attribute holds
+the server's `TurnError` or `None` if the server omitted it. When present,
+`error.codex_error_info` identifies the failure and can include an HTTP status code.
 
 - `retry_on_overload(...)` retries transient overload errors with exponential backoff + jitter.
 - `is_retryable_error(exc)` checks if an exception is transient/overload-like.
