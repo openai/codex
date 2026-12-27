@@ -1,8 +1,10 @@
 import type { ThreadArchiveParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadArchiveParams";
+import type { ThreadDeleteParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadDeleteParams";
+import type { ThreadDeleteResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadDeleteResponse";
 import type { ThreadUnarchiveParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadUnarchiveParams";
 import type { ThreadUnarchiveResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadUnarchiveResponse";
 import { appServerRequest } from "./appServer";
-import { savedThreadId } from "./appServerResume";
+import { requireThreadId } from "./appServerResume";
 import { CodexOptions } from "./codexOptions";
 import { CodexCli } from "./cli";
 import { Thread } from "./thread";
@@ -15,6 +17,7 @@ import type {
   ThreadTurnPage,
 } from "./threadHistory";
 import { StartThreadOptions, ThreadOptions } from "./threadOptions";
+import { ThreadTags } from "./threadTags";
 
 /**
  * Codex is the main class for interacting with the Codex agent.
@@ -23,6 +26,9 @@ import { StartThreadOptions, ThreadOptions } from "./threadOptions";
  */
 export class Codex {
   private readonly cli: CodexCli;
+
+  /** App-local tags, scoped to this client and never sent to Codex. */
+  readonly threadTags = new ThreadTags();
 
   constructor(options: CodexOptions = {}) {
     this.cli = new CodexCli(options);
@@ -88,11 +94,38 @@ export class Codex {
       throw new Error("App Server restored a different thread");
     }
   }
-}
 
-function requireThreadId(id: string): string {
-  if (typeof id !== "string" || !savedThreadId.test(id)) {
-    throw new TypeError("Expected a saved thread UUID");
+  /**
+   * Permanently delete a saved thread by UUID from the shared Codex store.
+   * This can also delete spawned descendants. Obtain confirmation from the
+   * user first. Only this ID's tags on this client are cleared on success.
+   */
+  async deleteThread(id: string, options: { confirm: true }): Promise<void> {
+    if (!options || !Object.hasOwn(options, "confirm") || options.confirm !== true) {
+      throw new TypeError(
+        "Deleting a thread requires explicit confirmation with { confirm: true }",
+      );
+    }
+    const key = requireThreadId(id);
+    if (this.cli.idleServers.has(key)) {
+      throw new Error("Call close() on the last thread handle before deleting a retained session");
+    }
+    try {
+      const params: ThreadDeleteParams = { threadId: key };
+      const result = await appServerRequest<ThreadDeleteResponse>(
+        this.cli,
+        "thread/delete",
+        params,
+      );
+      if (!result || typeof result !== "object" || Array.isArray(result)) {
+        throw new Error("Invalid thread/delete response");
+      }
+    } catch (error) {
+      // Neither launch errors nor server diagnostics should expose config or credentials.
+      const code = (error as NodeJS.ErrnoException)?.code;
+      throw new Error(`Codex delete failed${code ? ` (${code})` : ""}`);
+    }
+    this.cli.toolDefinitions.delete(key);
+    this.threadTags.set(key, []);
   }
-  return id.toLowerCase();
 }

@@ -63,6 +63,7 @@ export type {
 } from "./threadHistory";
 
 export type { CodexLauncher, CodexOptions, CodexProcess } from "./codexOptions";
+export type { ThreadTags } from "./threadTags";
 
 export type {
   StartThreadOptions,

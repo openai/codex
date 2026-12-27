@@ -4,7 +4,9 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, jest } from "@jest/globals";
 
+import { appServerRequest } from "../src/appServer";
 import { CodexCli } from "../src/cli";
+import { Codex } from "../src/codex";
 import type { CodexOptions } from "../src/codexOptions";
 import type { FunctionTool } from "../src/functionTools";
 import { type StructuredRunOptions, TurnFailedError } from "../src/index";
@@ -1896,6 +1898,76 @@ it("rejects unpaired surrogates in an output schema before sending the prompt", 
   await expect(result).rejects.toThrow("Invalid Unicode");
   expect(thread.id).toBeNull();
   expect(requests.some((request) => request.method === "turn/start")).toBe(false);
+});
+
+it("leaves a retained command and its tags alone until the caller closes the handle", async () => {
+  const id = "123e4567-e89b-12d3-a456-426614174000";
+  const server = fakeServer(null, undefined, id);
+  const start = jest
+    .spyOn(CodexCli.prototype, "startAppServer")
+    .mockReturnValue(server.child as unknown as ReturnType<CodexCli["startAppServer"]>);
+  const client = new Codex({ codexPathOverride: "unused", env: {} });
+  const thread = client.startThread({ skipGitRepoCheck: true });
+  try {
+    const run = thread.run("Start");
+    await new Promise(setImmediate);
+    server.receive(command("item/started", id));
+    server.receive({ method: "turn/completed", params: { threadId: id, turn } });
+    await run;
+    client.threadTags.set(id, ["keep"]);
+    await expect(client.deleteThread(id, { confirm: true })).rejects.toThrow("close()");
+    expect(client.threadTags.get(id)).toEqual(["keep"]);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(server.child.stdin.writableEnded).toBe(false);
+  } finally {
+    start.mockRestore();
+    await thread.close();
+  }
+});
+
+it("does not replace the saved login with an inherited key to delete a thread", async () => {
+  const { cli, child, receive, requests } = fakeServer();
+  cli.options.env = { CODEX_API_KEY: "inherited" };
+  const deletion = appServerRequest(cli, "thread/delete", { threadId: "thread" });
+  await new Promise(setImmediate);
+  expect(requests.map(({ method }) => method)).toEqual([
+    "initialize",
+    "initialized",
+    "config/read",
+    "thread/delete",
+  ]);
+  receive({ id: "thread/delete", result: {} });
+  await deletion;
+  expect(child.stdin.writableEnded).toBe(true);
+});
+
+it("refuses deletion before sending an explicit API key to a persistent store", async () => {
+  const { cli, config, requests } = fakeServer();
+  cli.options.apiKey = "explicit";
+  config.cli_auth_credentials_store = "file";
+  await expect(appServerRequest(cli, "thread/delete", { threadId: "thread" })).rejects.toThrow(
+    "in-memory",
+  );
+  expect(requests.map(({ method }) => method)).toEqual([
+    "initialize",
+    "initialized",
+    "config/read",
+  ]);
+});
+
+it("honors cancellation while reading the client options before launch", async () => {
+  const { cli, thread, start } = fakeServer();
+  const controller = new AbortController();
+  Object.defineProperty(cli.options, "apiKey", {
+    get() {
+      controller.abort();
+      return undefined;
+    },
+  });
+  await expect(thread.run("Hello", { signal: controller.signal })).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  expect(start).not.toHaveBeenCalled();
 });
 
 it("cancels during preparation without launching a child", async () => {

@@ -7,6 +7,13 @@ type Request = (method: string, params: unknown) => Promise<unknown>;
 // IDs returned by thread/start and thread/resume have the standard hyphenated form.
 export const savedThreadId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
+export function requireThreadId(id: string): string {
+  if (typeof id !== "string" || !savedThreadId.test(id)) {
+    throw new TypeError("Expected a saved thread UUID");
+  }
+  return id.toLowerCase();
+}
+
 // Match the UUID forms accepted by exec. A missing UUID is a resume error,
 // never a reason to look up a title or silently start another conversation.
 export function canonicalThreadId(value: string): string | null {

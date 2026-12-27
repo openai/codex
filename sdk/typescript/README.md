@@ -811,6 +811,50 @@ if (id) {
 
 Both methods return `Promise<void>`. They reject session names, invalid IDs, and failed App Server requests. If the App Server falls back to defaults because of invalid configuration, neither method changes the archive state. See the [runnable example](samples/archive_thread.ts).
 
+### Tagging and deleting saved threads
+
+Use the UUID from `thread.id` after a turn starts. Tags stay in memory on one `Codex` client, so
+they work across resumed handles and never reach the CLI or model. Store them in your app's database
+if you need them across restarts.
+
+```typescript
+codex.threadTags.set(savedThreadId, ["review", "bug"]);
+console.log(codex.threadTags.get(savedThreadId)); // ["review", "bug"]
+console.log(codex.threadTags.find("review")); // Locally tagged IDs
+```
+
+`set` replaces the tags and removes duplicates. Pass `[]` to clear them. UUIDs are normalized to lowercase.
+Tag matching is case-sensitive and doesn't check whether a session still exists.
+
+**Deletion is permanent for every client sharing the Codex store and can also remove spawned
+subagent threads.** Ask the user to confirm the specific saved ID before calling `deleteThread`.
+It requires a UUID and `{ confirm: true }` and sends `thread/delete` to App Server without another
+prompt. Finish active turns and call `await thread.close()` on the last handle you used first.
+Deletion rejects if this client still holds an idle server for the thread. It never starts or resumes
+a turn. It uses your saved login unless you pass `apiKey` explicitly to `new Codex()`. If App Server
+falls back to default settings because it cannot load the configuration, deletion stops.
+
+```typescript
+if (await confirmDeletion(savedThreadId)) {
+  await codex.deleteThread(savedThreadId, { confirm: true });
+}
+```
+
+Only the deleted ID's tags on this client are cleared on success. Other clients' tags and tags
+on deleted descendants can become stale. If deletion fails or the connection closes before the
+reply, the promise rejects and local tags stay unchanged. Check the store before retrying.
+
+To try [the interactive example](samples/thread_tags.mjs), build the SDK with `pnpm build`
+from `sdk/typescript` using the repository's Node.js 24 runtime. Set `CODEX_EXECUTABLE` to the
+path of a CLI with `thread/delete` support (tested with 0.179.0) and `SAVED_THREAD_ID` to a disposable
+session's UUID. Run the example from the same directory on Node.js 18 or later.
+
+```sh
+node samples/thread_tags.mjs "$SAVED_THREAD_ID"
+```
+
+Press Enter to keep the thread. Only typing its exact UUID at the terminal prompt confirms deletion.
+
 ### Working directory controls
 
 Codex runs in the current working directory by default. To avoid unrecoverable errors, Codex requires the working directory to be a Git repository. You can skip the Git repository check by passing the `skipGitRepoCheck` option when creating a thread.
@@ -1247,11 +1291,11 @@ await thread.run("Run the tests using the installed dependencies");
 
 ## Developing the SDK
 
-From `sdk/typescript`, run `pnpm typecheck` to check the source, tests, and samples
+From `sdk/typescript`, run `pnpm typecheck` to check the source, tests, and TypeScript samples
 without building the SDK. It uses `tsrs`, the Rust port of TypeScript 7.1.
 `pnpm build` uses Microsoft's native TypeScript 7.1 compiler to check and emit
-the bundled declarations. `pnpm lint` runs Oxlint. To run a sample, build the
-SDK first and use the repository's Node.js 24 runtime. The legacy MCP SSE tests
+the bundled declarations. `pnpm lint` runs Oxlint. Use the repository's Node.js 24 runtime
+to build the SDK and run the TypeScript samples. The legacy MCP SSE tests
 launch the packaged relay, so rebuild after changing its source.
 
 `pnpm test` checks types once before starting Jest so each worker only transpiles

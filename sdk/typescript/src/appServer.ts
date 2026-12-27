@@ -253,7 +253,8 @@ function isInvalidConfigWarning(message: ServerNotification) {
 export function launchError(error: unknown) {
   // Spawn errors can include credentials from the command line.
   const reason = (error as NodeJS.ErrnoException)?.code;
-  return new Error(`Failed to start App Server${reason ? ` (${reason})` : ""}`);
+  const failure = new Error(`Failed to start App Server${reason ? ` (${reason})` : ""}`);
+  return reason ? Object.assign(failure, { code: reason }) : failure;
 }
 
 /** Issue one saved-thread request without starting a turn or taking over a live writer. */
