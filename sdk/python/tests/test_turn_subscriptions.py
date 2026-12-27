@@ -14,8 +14,17 @@ from openai_codex.client import CodexClient
 from openai_codex.errors import TransportClosedError
 
 
-def turn_events(client, *, status="completed", text="done", summary=(), item_id="message"):
-    scope = {"threadId": "thread-1", "turnId": "turn-1"}
+def turn_events(
+    client,
+    *,
+    thread_id="thread-1",
+    turn_id="turn-1",
+    status="completed",
+    text="done",
+    summary=(),
+    item_id="message",
+):
+    scope = {"threadId": thread_id, "turnId": turn_id}
     usage = {
         "inputTokens": 2,
         "cachedInputTokens": 0,
@@ -43,9 +52,9 @@ def turn_events(client, *, status="completed", text="done", summary=(), item_id=
         client._coerce_notification(
             "turn/completed",
             {
-                "threadId": "thread-1",
+                "threadId": thread_id,
                 "turn": {
-                    "id": "turn-1",
+                    "id": turn_id,
                     "items": list(summary),
                     "itemsView": "summary" if summary else "notLoaded",
                     "status": status,
@@ -167,15 +176,21 @@ def test_slow_subscriber_keeps_unread_deltas_until_it_consumes_them():
 
 @pytest.mark.parametrize("async_api", [False, True])
 @pytest.mark.parametrize("low_level", [False, True])
-@pytest.mark.parametrize("completed", [False, True])
-def test_events_or_failure_before_turn_start_returns(monkeypatch, async_api, low_level, completed):
+@pytest.mark.parametrize("outcome", ["disconnect", "completed", "joined"])
+def test_events_or_failure_before_turn_start_returns(monkeypatch, async_api, low_level, outcome):
     codex = AsyncCodex()
     codex._initialized = True
     client = codex._client._sync if async_api else CodexClient()
+    events = [] if outcome == "disconnect" else turn_events(client)
+    if outcome == "joined":
+        # This item is still unread by the original handle when the join request starts.
+        original = TurnHandle(client, "thread-1", "turn-1")
+        earlier = turn_events(client, text="earlier", item_id="earlier")[0]
+        client._router.route_notification(earlier)
 
     def request_raw(method, params):
         assert method == "turn/start"
-        for event in turn_events(client) if completed else []:
+        for event in events:
             client._router.route_notification(event)
         client._router.fail_all(TransportClosedError("transport failed"))
         return {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}
@@ -190,18 +205,24 @@ def test_events_or_failure_before_turn_start_returns(monkeypatch, async_api, low
     async def scenario():
         if low_level:
             started = await value(public.turn_start("thread-1", "hello"))
+            if outcome == "joined":
+                assert await value(public.next_turn_notification(started.turn.id)) == events[0]
             assert (
                 await value(public.wait_for_turn_completed(started.turn.id))
             ).turn.id == "turn-1"
         else:
             handle = await value(thread.turn("hello"))
-            assert (await value(handle.run())).final_response == "done"
+            result = await value(handle.run())
+            assert result.items == [events[0].payload.item]
+            assert result.final_response == "done"
 
-    if completed:
-        asyncio.run(scenario())
-    else:
+    if outcome == "disconnect":
         with pytest.raises(TransportClosedError, match="transport failed"):
             asyncio.run(scenario())
+    else:
+        asyncio.run(scenario())
+    if outcome == "joined":
+        assert original.run().items == [earlier.payload.item, events[0].payload.item]
     assert client._router._turn_states == {}
 
 
@@ -240,6 +261,34 @@ def test_failed_start_releases_early_completed_state():
             raise ValueError("request failed")
     assert client._router._turn_states == {}
     assert client._router._pending_turn_requests == {}
+
+
+@pytest.mark.parametrize("async_api", [False, True])
+def test_interleaved_streams_stop_at_their_own_completion(async_api):
+    codex = AsyncCodex()
+    codex._initialized = True
+    client = codex._client._sync
+    handle = AsyncTurnHandle if async_api else TurnHandle
+    owner = codex if async_api else client
+    first = handle(owner, "thread-1", "turn-1").stream()
+    second = handle(owner, "thread-2", "turn-2").stream()
+    one = turn_events(client, text="one")
+    two = turn_events(client, thread_id="thread-2", turn_id="turn-2", text="two")
+    for event in chain.from_iterable(zip(two, one, strict=True)):
+        client._router.route_notification(event)
+    client._router.fail_all(TransportClosedError("end of stream"))
+
+    async def scenario():
+        assert await anext(first) == one[0]
+        assert [event async for event in second] == two
+        assert [event async for event in first] == one[1:]
+
+    if async_api:
+        asyncio.run(scenario())
+    else:
+        assert next(first) == one[0]
+        assert list(second) == two
+        assert list(first) == one[1:]
 
 
 def test_closing_one_stream_leaves_other_subscriber_intact():
