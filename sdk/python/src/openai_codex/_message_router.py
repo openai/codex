@@ -79,6 +79,7 @@ class MessageRouter:
         """Create empty response, turn, and global notification queues."""
         # GC can release abandoned subscriptions during another routing operation.
         self._lock = threading.RLock()
+        self._closed_reason: str | None = None
         self._response_waiters: dict[str, queue.Queue[ResponseQueueItem]] = {}
         self._login_notifications: dict[str, queue.Queue[NotificationQueueItem]] = {}
         self._pending_login_notifications: dict[str, deque[Notification]] = {}
@@ -89,11 +90,23 @@ class MessageRouter:
         self._goal_operations: dict[str, _GoalOperationState] = {}
         self._global_notifications: queue.Queue[NotificationQueueItem] = queue.Queue()
 
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._closed_reason is not None
+
+    def ensure_open(self) -> None:
+        """Reject work once the reader can no longer deliver a response."""
+        with self._lock:
+            if self._closed_reason is not None:
+                raise TransportClosedError(self._closed_reason)
+
     def create_response_waiter(self, request_id: str) -> queue.Queue[ResponseQueueItem]:
         """Register a one-shot queue for a JSON-RPC response id."""
 
         waiter: queue.Queue[ResponseQueueItem] = queue.Queue(maxsize=1)
         with self._lock:
+            self.ensure_open()
             self._response_waiters[request_id] = waiter
         return waiter
 
@@ -103,13 +116,19 @@ class MessageRouter:
         with self._lock:
             self._response_waiters.pop(request_id, None)
 
+    @staticmethod
+    def _next_notification(notifications: queue.Queue[NotificationQueueItem]) -> Notification:
+        item = notifications.get()
+        if isinstance(item, BaseException):
+            # Leave EOF for the next reader without retaining this reader's traceback.
+            notifications.put(TransportClosedError(str(item)))
+            raise item
+        return item
+
     def next_global_notification(self) -> Notification:
         """Block until the next notification that is not scoped to a turn."""
 
-        item = self._global_notifications.get()
-        if isinstance(item, BaseException):
-            raise item
-        return item
+        return self._next_notification(self._global_notifications)
 
     def register_login(self, login_id: str) -> None:
         """Register a queue for one interactive login attempt."""
@@ -118,10 +137,11 @@ class MessageRouter:
         with self._lock:
             if login_id in self._login_notifications:
                 return
-            pending = self._pending_login_notifications.pop(login_id, deque())
+            for notification in self._pending_login_notifications.pop(login_id, ()):
+                login_queue.put(notification)
+            if self._closed_reason is not None:
+                login_queue.put(TransportClosedError(self._closed_reason))
             self._login_notifications[login_id] = login_queue
-        for notification in pending:
-            login_queue.put(notification)
 
     def unregister_login(self, login_id: str) -> None:
         """Stop routing future notifications for one login attempt."""
@@ -136,15 +156,13 @@ class MessageRouter:
             login_queue = self._login_notifications.get(login_id)
         if login_queue is None:
             raise RuntimeError(f"login {login_id!r} is not registered for waiting")
-        item = login_queue.get()
-        if isinstance(item, BaseException):
-            raise item
-        return item
+        return self._next_notification(login_queue)
 
     @contextmanager
     def pending_turn(self, thread_id: str) -> Generator[dict[str, int], None, None]:
         """Buffer events from the point a turn/start request is sent."""
         with self._lock:
+            self.ensure_open()
             cursors = {turn_id: state.next_event for turn_id, state in self._turn_states.items()}
             self._pending_turn_requests[thread_id] = None
         try:
@@ -177,6 +195,7 @@ class MessageRouter:
     def subscribe_turn(self, turn_id: str) -> _TurnSubscription:
         """Attach a consumer starting at the next event for this turn."""
         with self._lock:
+            self.ensure_open()
             state = self._turn_states.setdefault(turn_id, _TurnState(turn_id))
             return _TurnSubscription(self, state, state.next_event)
 
@@ -237,6 +256,7 @@ class MessageRouter:
 
     def _register_goal(self, state: _GoalOperationState) -> _GoalOperationState:
         with self._lock:
+            self.ensure_open()
             if state.thread_id in self._goal_operations:
                 raise RuntimeError(
                     f"thread {state.thread_id!r} already has an active goal operation"
@@ -254,6 +274,11 @@ class MessageRouter:
         """Return whether a logical goal operation owns this thread route."""
         with self._lock:
             return thread_id in self._goal_operations
+
+    def owns_goal(self, state: _GoalOperationState) -> bool:
+        """Only the original operation can cancel a goal on this connection."""
+        with self._lock:
+            return self._goal_operations.get(state.thread_id) is state
 
     def route_response(self, msg: dict[str, JsonValue]) -> None:
         """Deliver a JSON-RPC response or error to its request waiter."""
@@ -285,35 +310,33 @@ class MessageRouter:
     def route_notification(self, notification: Notification) -> None:
         """Deliver a notification to a turn queue or the global queue."""
 
-        login_id = self._notification_login_id(notification)
-        if login_id is not None:
-            with self._lock:
+        with self._turn_condition:
+            if self._closed_reason is not None:
+                return
+            login_id = self._notification_login_id(notification)
+            if login_id is not None:
                 login_queue = self._login_notifications.get(login_id)
                 if login_queue is None:
                     self._pending_login_notifications.setdefault(login_id, deque()).append(
                         notification
                     )
-                    return
-            login_queue.put(notification)
-            return
+                else:
+                    login_queue.put(notification)
+                return
 
-        turn_id = self._notification_turn_id(notification)
-        thread_id = self._notification_thread_id(notification)
-        if thread_id is not None:
-            with self._lock:
-                goal_state = self._goal_operations.get(thread_id)
-            if goal_state is not None and (
+            turn_id = self._notification_turn_id(notification)
+            thread_id = self._notification_thread_id(notification)
+            if thread_id is not None and (
                 turn_id is not None or notification.method.startswith("thread/goal/")
             ):
-                if goal_state.observe(notification):
+                goal_state = self._goal_operations.get(thread_id)
+                if goal_state is not None and goal_state.observe(notification):
                     if goal_state.is_finished():
                         self.unregister_goal(goal_state)
                     return
-        if turn_id is None:
-            self._global_notifications.put(notification)
-            return
-
-        with self._turn_condition:
+            if turn_id is None:
+                self._global_notifications.put(notification)
+                return
             state = self._turn_states.setdefault(turn_id, _TurnState(turn_id, thread_id))
             state.thread_id = thread_id or state.thread_id
             state.events[state.next_event] = notification
@@ -327,11 +350,12 @@ class MessageRouter:
         """Wake every blocked waiter when the reader thread exits."""
 
         with self._lock:
+            if self._closed_reason is not None:
+                return
+            self._closed_reason = str(exc)
             response_waiters = list(self._response_waiters.values())
             self._response_waiters.clear()
             login_queues = list(self._login_notifications.values())
-            self._login_notifications.clear()
-            self._pending_login_notifications.clear()
             for thread_id in self._pending_turn_requests:
                 self._pending_turn_requests[thread_id] = exc
             for state in list(self._turn_states.values()):

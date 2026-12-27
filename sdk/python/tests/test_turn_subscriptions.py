@@ -188,7 +188,7 @@ def test_events_or_failure_before_turn_start_returns(monkeypatch, async_api, low
         earlier = turn_events(client, text="earlier", item_id="earlier")[0]
         client._router.route_notification(earlier)
 
-    def request_raw(method, params):
+    def request_raw(method, params, *, router):
         assert method == "turn/start"
         for event in events:
             client._router.route_notification(event)
@@ -450,7 +450,7 @@ def test_cancelled_turn_start_releases_result_after_response(monkeypatch):
         released = threading.Event()
         subscribe = client._sync._router.prepare_turn
 
-        def request_raw(method, params):
+        def request_raw(method, params, *, router):
             entered.set()
             assert respond.wait(timeout=2)
             for event in turn_events(client._sync):
@@ -519,7 +519,7 @@ def test_cancelled_queued_start_does_not_send_a_request(monkeypatch):
 def test_low_level_start_keeps_implicit_registration_and_explicit_unregister(monkeypatch):
     client = CodexClient()
 
-    def request_raw(method, params):
+    def request_raw(method, params, *, router):
         for event in turn_events(client):
             client._router.route_notification(event)
         return {"turn": {"id": "turn-1", "status": "completed", "items": []}}

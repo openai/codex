@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
@@ -173,12 +174,12 @@ def _initialized_client(
     client = CodexClient()
     requests: list[tuple[str, JsonObject | None]] = []
 
-    def request_raw(method: str, params: JsonObject | None) -> JsonObject:
+    def request_raw(method: str, params: JsonObject | None, *, router) -> JsonObject:
         requests.append((method, params))
         return metadata if method == "initialize" else {}
 
     monkeypatch.setattr(client, "_request_raw", request_raw)
-    monkeypatch.setattr(client, "notify", lambda *_args: None)
+    monkeypatch.setattr(client, "_write_message", lambda *_args: None)
     client.initialize()
     requests.clear()
     return client, requests
@@ -362,7 +363,7 @@ def test_model_list_preserves_daybreak_availability_from_older_and_newer_hosts(
         "nextCursor": None,
     }
     client = CodexClient()
-    monkeypatch.setattr(client, "_request_raw", lambda _method, _params: wire)
+    monkeypatch.setattr(client, "_request_raw", lambda _method, _params, *, router: wire)
 
     response = client.model_list()
 
@@ -801,14 +802,8 @@ def test_client_reader_routes_interleaved_turn_notifications_by_turn_id() -> Non
         },
     ]
 
-    def fake_read_message() -> dict[str, object]:
-        """Feed the reader loop a realistic interleaved stdout sequence."""
-        if messages:
-            return messages.pop(0)
-        raise EOFError
-
-    client._read_message = fake_read_message  # type: ignore[method-assign]
-    client._reader_loop()
+    stdout = io.StringIO("".join(json.dumps(message) + "\n" for message in messages))
+    client._reader_loop(stdout, client._router)
 
     first_turn_events = [
         client.next_turn_notification("turn-1"),
