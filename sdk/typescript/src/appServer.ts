@@ -5,7 +5,6 @@ import { Readable } from "node:stream";
 import { isDeepStrictEqual, types } from "node:util";
 
 import type { InitializeResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/InitializeResponse";
-import type { ResponseItem } from "../../../codex-rs/app-server-protocol/schema/typescript/ResponseItem";
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
@@ -271,6 +270,7 @@ async function* runConnection(
   const commands = new Map<string, string | null>();
   let retain = reusing;
   let resumedCodeMode = false;
+  let resumedTools = false;
   // An idle writer stays with its previous handle until the new prompt passes validation.
   let released = reusing;
   let restoreIdle: (() => boolean) | undefined;
@@ -328,20 +328,14 @@ async function* runConnection(
 
   function release() {
     if (released) return true;
-    if (
-      !retain ||
-      !connection.open ||
-      generation !== session.generation ||
-      session.threadId !== threadId
-    )
+    if (!retain || !connection.open) return false;
+    if (generation !== session.generation || session.threadId !== threadId) {
+      session.shutdown(connection);
       return false;
+    }
     session.keep(connection);
     released = true;
     return true;
-  }
-
-  function trackCodeMode(item: ResponseItem) {
-    if (item.type === "custom_tool_call" && item.name === "exec") retain = true;
   }
 
   function finish(error?: Error, interrupt = false) {
@@ -358,13 +352,20 @@ async function* runConnection(
         });
         if (line) child.stdin.write(line);
       };
-      // The server can save a session ID before the SDK sees the tool result.
-      if (commands.size) retain = true;
-      // A slow reader can leave the first Code Mode call queued behind other events.
-      if (retain || lines.isPaused()) {
+      // A slow reader can leave a stateful tool call queued behind other events.
+      if (retain || commands.size || lines.isPaused() || beforeTurnReply.length) {
         interruption = connection
-          .waitForInterrupt(turnId, turnAnnounced, beforeTurnReply, interruptTurn, trackCodeMode)
+          .waitForInterrupt(
+            turnId,
+            turnAnnounced,
+            beforeTurnReply,
+            interruptTurn,
+            trackTools,
+            resumedTools,
+          )
           .then(async (idle) => {
+            // The interrupt can be acknowledged before a command reports its session ID.
+            if (commands.size) retain = true;
             if (!idle || !release()) await connection.close();
           });
       } else interruptTurn(turnId ?? "");
@@ -709,7 +710,8 @@ async function* runConnection(
       onNotification ? enqueue : undefined,
     );
     started = true;
-    retain ||= resumedCodeMode || (!!connection.cells.resumedTurns && tools.definitions.length > 0);
+    resumedTools = !!connection.cells.resumedTurns && tools.definitions.length > 0;
+    retain ||= resumedCodeMode || resumedTools;
     enqueue({ type: "thread.started", thread_id: threadId });
     for (const warning of startupWarnings) enqueue(warning);
     startupWarnings.length = 0;
@@ -891,6 +893,53 @@ async function* runConnection(
       turnId = message.params.turn.id;
       turnAnnounced = true;
     }
+    if (trackTools(message, turnId)) {
+      for (const call of beforeWait.splice(0)) dispatchTool(call);
+    }
+    if (
+      message.method === "turn/completed" &&
+      message.params.turn.status === "completed" &&
+      !goals.waiting &&
+      onNotification
+    ) {
+      finalEvent = message;
+    }
+    if (onNotification && isTurnNotification(message)) {
+      const { params } = message;
+      const id = "turn" in params ? params.turn.id : params.turnId;
+      if (params.threadId === threadId && id === turnId) enqueue(message);
+    }
+    for (const event of adapter.handle(message)) {
+      if (event.type === "turn.completed" && !goals.waiting && !finalEvent) finalEvent = event;
+      enqueue(event);
+      // Like exec's nonzero exit, reject only after the reader receives turn.failed.
+      if (event.type === "turn.failed") {
+        // The server ended this turn. A provider error leaves earlier commands available.
+        if (retain) {
+          started = false;
+          finalEvent = event;
+        }
+        return finish(new TurnFailedError(event.error));
+      }
+    }
+    if (message.method === "turn/completed") {
+      cancelCallbacks();
+      if (message.params.turn.status === "interrupted") throw new Error("Turn interrupted");
+      // Keep reading the next turn ID while the goal continuation timer is running.
+      if (goals?.waiting) lines.resume();
+      else {
+        finish();
+        // Hand off the writer even if the reader paused before the last event.
+        // Goal chains can have earlier completions still buffered for the caller.
+        const { id, rootTurnId } = message.params.turn;
+        if (!rootTurnId || rootTurnId === id) release();
+      }
+    }
+  }
+
+  // Draining an interrupt must update tool state without dispatching callbacks.
+  // Only the active reader uses the return value to unblock calls pending a wait.
+  function trackTools(message: ServerNotification, activeTurn: string) {
     if (
       message.method === "item/started" &&
       message.params.item.type === "commandExecution" &&
@@ -913,10 +962,8 @@ async function* runConnection(
     } else if (message.method === "rawResponseItem/completed") {
       // Code Mode keeps cell IDs and stored values in the server, even without a shell command.
       const item = message.params.item;
-      if (cells.observe(item, turnId)) {
-        for (const call of beforeWait.splice(0)) dispatchTool(call);
-      }
-      trackCodeMode(item);
+      const waiting = cells.observe(item, activeTurn);
+      if (item.type === "custom_tool_call" && item.name === "exec") retain = true;
       if (item.type === "custom_tool_call_output" && commands.size) {
         retain = true;
       } else if (
@@ -937,6 +984,7 @@ async function* runConnection(
         }
         commands.delete(call_id);
       }
+      return waiting;
     } else if (
       (message.method === "item/started" || message.method === "item/completed") &&
       (message.params.item.type === "mcpToolCall" ||
@@ -952,40 +1000,7 @@ async function* runConnection(
     }
     if (message.method === "turn/completed") {
       if (commands.size) retain = true;
-      if (message.params.turn.status === "completed" && !goals.waiting && onNotification)
-        finalEvent = message;
-    }
-    if (onNotification && isTurnNotification(message)) {
-      const { params } = message;
-      const id = "turn" in params ? params.turn.id : params.turnId;
-      if (params.threadId === threadId && id === turnId) enqueue(message);
-    }
-    for (const event of adapter.handle(message)) {
-      if (event.type === "turn.completed" && !goals.waiting && !finalEvent) finalEvent = event;
-      enqueue(event);
-      // Like exec's nonzero exit, reject only after the reader receives turn.failed.
-      if (event.type === "turn.failed") {
-        // The server ended this turn. A provider error leaves earlier commands available.
-        if (retain) {
-          started = false;
-          finalEvent = event;
-        }
-        return finish(new TurnFailedError(event.error));
-      }
-    }
-    if (message.method === "turn/completed") {
-      if (message.params.turn.status === "completed") cells.complete(turnId);
-      cancelCallbacks();
-      if (message.params.turn.status === "interrupted") throw new Error("Turn interrupted");
-      // Keep reading the next turn ID while the goal continuation timer is running.
-      if (goals?.waiting) lines.resume();
-      else {
-        finish();
-        // Hand off the writer even if the reader paused before the last event.
-        // Goal chains can have earlier completions still buffered for the caller.
-        const { id, rootTurnId } = message.params.turn;
-        if (!rootTurnId || rootTurnId === id) release();
-      }
+      if (message.params.turn.status === "completed") cells.complete(activeTurn);
     }
   }
 

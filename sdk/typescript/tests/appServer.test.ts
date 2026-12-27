@@ -182,31 +182,78 @@ it("keeps earlier commands when a parallel tool request arrives during an interr
   await server.thread.close();
 });
 
-it.each(["current", "other"])(
-  "keeps buffered Code Mode state only for the interrupted turn (%s)",
-  async (source) => {
-    const { thread, child, receive, start } = fakeServer();
-    const controller = new AbortController();
-    const { events } = await thread.runStreamed("Store a value", { signal: controller.signal });
-    await events.next();
-    receive(started);
-    for (let i = 0; i < 35; i++) receive({ method: "warning", params: { message: String(i) } });
-    expect(child.stdout.isPaused()).toBe(true);
-    const turnId = source === "current" ? turn.id : "other";
+function pauseStream(receive: (message: unknown) => void) {
+  for (let i = 0; i < 35; i++) receive({ method: "warning", params: { message: String(i) } });
+}
+
+it.each([
+  "Code Mode",
+  "command",
+  "short command",
+  "MCP",
+  "spawn",
+  "V2 spawn",
+  "other turn",
+  "other thread",
+])("keeps buffered tool state only for the interrupted turn (%s)", async (source) => {
+  const { thread, child, receive, start } = fakeServer();
+  const controller = new AbortController();
+  const { events } = await thread.runStreamed("Store a value", { signal: controller.signal });
+  await events.next();
+  receive(started);
+  pauseStream(receive);
+  expect(child.stdout.isPaused()).toBe(true);
+  const params = {
+    threadId: source === "other thread" ? "other" : "thread",
+    turnId: source === "other turn" ? "other" : turn.id,
+  };
+  if (source === "command" || source === "short command") {
+    receive(command("item/started"));
+    if (source === "short command") receive(command("item/completed"));
+    receive(commandResult);
+  } else if (source === "MCP") {
+    const item = { type: "mcpToolCall", id: "page", status: "completed" };
+    receive({ method: "item/completed", params: { ...params, item } });
+  } else if (source === "spawn") {
+    const item = { type: "collabAgentToolCall", tool: "spawnAgent", status: "completed" };
+    receive({ method: "item/completed", params: { ...params, item } });
+  } else if (source === "V2 spawn") {
+    const item = { type: "subAgentActivity", kind: "started", agentThreadId: "child" };
+    receive({ method: "item/started", params: { ...params, item } });
+  } else {
     const item = { type: "custom_tool_call", name: "exec", call_id: "cell" };
-    receive({ method: "rawResponseItem/completed", params: { threadId: "thread", turnId, item } });
+    receive({ method: "rawResponseItem/completed", params: { ...params, item } });
+  }
+  controller.abort();
+  receive({ id: "turn/interrupt", result: {} });
+  await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
+  const closed = source.startsWith("other") || source === "short command";
+  expect(child.stdin.writableEnded).toBe(closed);
+  if (!closed) {
+    const next = thread.run("Read the stored value");
+    await new Promise(setImmediate);
+    expect(start).toHaveBeenCalledTimes(1);
+    receive(completed);
+    await next;
+    await thread.close();
+  }
+});
+
+it.each([turn.id, "other"])(
+  "checks buffered commands against a late start reply (%s)",
+  async (id) => {
+    const { thread, child, receive, delayTurnReply } = fakeServer();
+    delayTurnReply();
+    const controller = new AbortController();
+    const { events } = await thread.runStreamed("Start", { signal: controller.signal });
+    await events.next();
+    receive(command("item/started"));
     controller.abort();
-    receive({ id: "turn/interrupt", result: {} });
+    receive(completed);
+    receive({ id: "turn/start", result: { turn: { ...turn, id } } });
     await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
-    expect(child.stdin.writableEnded).toBe(source !== "current");
-    if (source === "current") {
-      const next = thread.run("Read the stored value");
-      await new Promise(setImmediate);
-      expect(start).toHaveBeenCalledTimes(1);
-      receive(completed);
-      await next;
-      await thread.close();
-    }
+    expect(child.stdin.writableEnded).toBe(id !== turn.id);
+    await thread.close();
   },
 );
 
@@ -238,6 +285,71 @@ it("keeps a command when the turn finishes just ahead of the interrupt", async (
   expect(server.child.stdin.writableEnded).toBe(false);
   await server.thread.close();
 });
+
+it.each([
+  { reply: "success", status: "completed" },
+  { reply: "success", status: "interrupted" },
+  { reply: "success", status: "failed" },
+  { reply: "success", status: null },
+  { reply: "error", status: "completed" },
+  { reply: "error", status: null },
+])(
+  "checks resumed callbacks when interrupt $reply precedes turn status $status",
+  async ({ reply, status }) => {
+    const { thread, child, receive, delayTurnReply } = fakeServer("thread");
+    const execute = jest.fn(() => "found");
+    const tools = [
+      { name: "lookup", description: "Lookup", inputSchema: { type: "object" }, execute },
+    ];
+    const controller = new AbortController();
+    const { events } = await thread.runStreamed("Yield a cell", {
+      tools,
+      signal: controller.signal,
+    });
+    await events.next();
+    receive(started);
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    try {
+      controller.abort();
+      // App Server replies to pending interrupts before announcing the turn's outcome.
+      if (reply === "success") receive({ id: "turn/interrupt", result: {} });
+      else receive({ id: "turn/interrupt", error: { message: "no active turn" } });
+      await new Promise(setImmediate);
+      receive({ method: "turn/completed", params: { threadId: "other", turn } });
+      if (status)
+        receive({
+          method: "turn/completed",
+          params: { threadId: "thread", turn: { ...turn, status } },
+        });
+      else jest.advanceTimersByTime(2000);
+      await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
+    } finally {
+      jest.useRealTimers();
+    }
+
+    const closed = reply === "error" && !status;
+    expect(child.stdin.writableEnded).toBe(closed);
+    if (closed) return;
+
+    delayTurnReply();
+    const next = thread.run("Wait", { tools });
+    await new Promise(setImmediate);
+    const nextTurn = { ...turn, id: "next" };
+    receive({ id: "turn/start", result: { turn: nextTurn } });
+    // Resumed cells identify the original turn on both the start and the request.
+    const callId = "exec-00000000-0000-4000-8000-000000000001";
+    const params = { threadId: "thread", turnId: turn.id };
+    const fields = { tool: "lookup", arguments: {}, namespace: null };
+    const item = { type: "dynamicToolCall", id: callId, status: "inProgress", ...fields };
+    receive({ method: "item/started", params: { ...params, item } });
+    receive({ id: 1, method: "item/tool/call", params: { ...params, ...fields, callId } });
+    await new Promise(setImmediate);
+    receive({ method: "turn/completed", params: { threadId: "thread", turn: nextTurn } });
+    await next;
+    await thread.close();
+    expect(execute).toHaveBeenCalledTimes(status === "completed" ? 1 : 0);
+  },
+);
 
 it.each(["abort", "break"])(
   "keeps prior commands on %s before the turn/start reply",
@@ -703,6 +815,21 @@ it.each([true, false])("waits for exit at turn.completed (retained=%s)", async (
   await thread.close();
   expect(closed).toHaveBeenCalled();
   await events.return(undefined);
+});
+
+it("releases the writer at turn.completed after close during a command", async () => {
+  const { thread, child, receive } = fakeServer();
+  const { events } = await thread.runStreamed("Start");
+  await events.next();
+  receive(command("item/started"));
+  expect((await events.next()).value).toMatchObject({ type: "item.started" });
+  await thread.close();
+
+  const closed = once(child, "close");
+  receive(completed);
+  expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+  expect(child.stdin.writableEnded).toBe(true);
+  await closed;
 });
 
 it.each(["same handle", "new handle"])(
@@ -1827,6 +1954,7 @@ it("keeps exact numeric IDs distinct from strings in host arguments and MCP resu
 
 const waitCases = [
   "wait",
+  "buffered",
   "omitted",
   "ambiguous",
   "terminated",
@@ -1838,6 +1966,8 @@ const waitCases = [
   "early failure",
   "no wait",
   "resumed",
+  "resumed buffered",
+  "resumed interrupted",
   "resumed omitted",
   "resumed disabled at origin",
 ] as const;
@@ -1866,14 +1996,25 @@ it.each(waitCases)(
     }
     for (const cell of ["1", "2"]) {
       const id = "turn-" + cell;
-      const run = thread.run("Start", {
+      const options = {
         tools:
           mode === "resumed disabled at origin" && cell === "1"
             ? []
             : [{ ...tool, execute: original }],
-      });
+      };
+      const buffered =
+        cell === "1" && (mode.endsWith("buffered") || mode === "resumed interrupted");
+      const events = buffered ? (await thread.runStreamed("Start", options)).events : undefined;
+      const run = events ? events.next() : thread.run("Start", options);
       await new Promise(setImmediate);
       receive({ id: "turn/start", result: { turn: { ...turn, id } } });
+      if (events) {
+        receive({
+          method: "turn/started",
+          params: { threadId, turn: { ...started.params.turn, id } },
+        });
+        pauseStream(receive);
+      }
       const cells = mode === "ambiguous" && cell === "1" ? ["1", "3"] : [cell];
       for (const call_id of cells) {
         raw(id, {
@@ -1888,8 +2029,19 @@ it.each(waitCases)(
           output: "Script running with cell ID " + call_id + "\nWall time 0.1 seconds\nOutput:\n",
         });
       }
-      complete(id);
+      if (events && mode === "resumed interrupted") {
+        receive({
+          method: "turn/completed",
+          params: { threadId, turn: { ...turn, id, status: "interrupted" } },
+        });
+      } else complete(id);
       await run;
+      if (events) {
+        const stopped = events.return(undefined);
+        await new Promise(setImmediate);
+        receive({ id: "turn/interrupt", error: { message: "no active turn" } });
+        await stopped;
+      }
     }
 
     const next = thread.run("Wait", {
@@ -2009,7 +2161,11 @@ it.each(waitCases)(
     await next;
     await thread.close();
     expect(original).not.toHaveBeenCalled();
-    const accepted = mode === "wait" || mode === "resumed" || mode.startsWith("functions.");
+    const accepted =
+      mode === "wait" ||
+      mode === "resumed" ||
+      mode.startsWith("functions.") ||
+      mode.endsWith("buffered");
     expect(current).toHaveBeenCalledTimes(accepted ? 1 : 0);
     if (accepted) {
       expect(current).toHaveBeenCalledWith({ id: 4 }, expect.anything());
