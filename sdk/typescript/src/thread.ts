@@ -2,7 +2,7 @@ import { runAppServerTurn } from "./appServer";
 import { AppServerSession } from "./appServerConnection";
 import { missingUsage } from "./appServerEvents";
 import { ThreadEvent, Usage } from "./events";
-import type { CodexCli } from "./cli";
+import { abortError, type CodexCli } from "./cli";
 import { TurnTools } from "./functionTools";
 import { AgentMessageItem, ThreadItem } from "./items";
 import { StartThreadOptions, ThreadOptions } from "./threadOptions";
@@ -41,6 +41,30 @@ export type UserInput =
     };
 
 export type Input = string | UserInput[];
+
+// Pin the caller's callbacks and cancellation signal for this turn. In
+// particular, never re-read a mutable toolConfirmation option during startup.
+function snapshotOptions(
+  options: TurnOptions,
+  signal: AbortSignal | undefined,
+  toolConfirmation: TurnOptions["toolConfirmation"],
+): TurnOptions {
+  const { onNotification, cyberAccessProgram, outputSchema, tools } = options;
+  return {
+    onNotification: onNotification?.bind(options),
+    cyberAccessProgram,
+    outputSchema,
+    tools,
+    toolConfirmation:
+      toolConfirmation === undefined
+        ? undefined
+        : {
+            confirm: toolConfirmation.confirm.bind(toolConfirmation),
+            timeoutMs: toolConfirmation.timeoutMs,
+          },
+    signal,
+  };
+}
 
 // Keep pending user text out of JSON while allowing proxied Thread instances.
 const queuedContext = Symbol("queuedContext");
@@ -94,32 +118,76 @@ export class Thread {
 
   /** Provides the input to the agent and streams events as they are produced during the turn. */
   async runStreamed(input: Input, turnOptions: TurnOptions = {}): Promise<StreamedTurn> {
-    return { events: this.runStreamedInternal(input, turnOptions) };
+    let options: TurnOptions | undefined;
+    try {
+      const { toolConfirmation } = turnOptions;
+      if (toolConfirmation === undefined)
+        return { events: this.runStreamedInternal(input, turnOptions, {}) };
+
+      // Pin the signal even if a later getter throws. Never retry a failed getter.
+      options = {};
+      options.signal = turnOptions.signal;
+      options = snapshotOptions(turnOptions, options.signal, toolConfirmation);
+    } catch (error) {
+      // Only the first read claims the queue and any isolated job attempt.
+      return { events: this.runStreamedInternal(input, options ?? turnOptions, { error }) };
+    }
+
+    // Async generators queue return/throw behind a pending next(). Revoke a
+    // live confirmation immediately, even when the next event depends on it.
+    const closed = new AbortController();
+    const events = this.runStreamedInternal(input, turnOptions, {
+      options,
+      closed: closed.signal,
+    });
+    const finish = events.return.bind(events);
+    const fail = events.throw.bind(events);
+    events.return = (value) => {
+      closed.abort();
+      return finish(value);
+    };
+    events.throw = (error) => {
+      closed.abort();
+      return fail(error);
+    };
+    return { events };
   }
 
   private async *runStreamedInternal(
     input: Input,
     turnOptions: TurnOptions = {},
+    stream?: { options?: TurnOptions; closed?: AbortSignal; error?: unknown },
   ): AsyncGenerator<ThreadEvent> {
     // Another run can start a different thread while this one waits for a reply.
     const resumeId = this.id;
     if (this._isolation) {
-      // Claim the attempt before reading caller options. Even a throwing getter uses it.
+      // A failed setup still consumes the attempt, even if a getter threw during submission.
       if (resumeId !== null || this._isolationUsed) {
         throw new Error("Start a new thread for each isolated job.");
       }
       this._isolationUsed = true;
     }
 
-    // Claim before setup so later calls cannot take this turn's context, even if setup fails.
-    if (this[queuedContext].length > 0 && !turnOptions.signal?.aborted) {
-      const context = this[queuedContext];
-      this[queuedContext] = [];
+    // A throwing signal getter is a setup failure. Only a pre-aborted turn keeps the queue.
+    const context = this[queuedContext];
+    this[queuedContext] = [];
+    const { signal } = stream?.options ?? turnOptions;
+    if (signal?.aborted) {
+      this[queuedContext] = context.concat(this[queuedContext]);
+      throw abortError(signal);
+    }
+    if (stream && "error" in stream) throw stream.error;
+    if (context.length > 0) {
       input = context.concat(typeof input === "string" ? { type: "text", text: input } : input);
     }
 
+    // Streams already checked for confirmation. Keep ordinary streams lazy
+    // and take the queue before reading any setup options for run().
+    const options =
+      stream?.options ??
+      snapshotOptions(turnOptions, signal, stream ? undefined : turnOptions.toolConfirmation);
     const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
-    let suppliedTools = turnOptions.tools;
+    let suppliedTools = options.tools;
     if (this._isolation) {
       // Register the same tools we validate, even if the caller uses array accessors.
       suppliedTools = [...(suppliedTools ?? [])];
@@ -139,13 +207,18 @@ export class Thread {
       resumeId,
       this._threadOptions,
       input,
-      turnOptions,
+      options,
       tools,
       this._isolation,
+      stream?.closed,
     );
     for await (const event of events) {
       if (event.type === "thread.started") {
-        if (!this._isolation && tools.registered === tools.definitions) {
+        if (
+          !this._isolation &&
+          !options.toolConfirmation &&
+          tools.registered === tools.definitions
+        ) {
           const catalog = tools.definitions.length ? tools.definitions : emptyCatalog;
           this._cli.toolDefinitions.set(event.thread_id, catalog);
         }

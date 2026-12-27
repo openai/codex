@@ -45,3 +45,5 @@ export type {
   WebSearchMode,
 } from "./threadOptions";
 export type { CyberAccessProgram, TurnNotification, TurnOptions } from "./turnOptions";
+
+export type { ToolConfirmationOptions, ToolConfirmationRequest } from "./toolConfirmation";

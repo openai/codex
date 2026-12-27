@@ -1,5 +1,6 @@
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ThreadItem as ServerItem } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem";
+import type { ToolConfirmationOptions } from "./toolConfirmation";
 import type { FunctionTool } from "./functionTools";
 
 export type CyberAccessProgram = "standard" | "daybreak_blue" | "daybreak_red";
@@ -87,6 +88,11 @@ export type TurnOptions = {
    * tool schemas. Pass callbacks again on each turn that may run them.
    */
   tools?: readonly FunctionTool[];
+  /**
+   * Experimental Linux-only confirmation for a new read-only thread with a trusted PreToolUse hook.
+   * Incompatible with tools and isolatedDynamicTools.
+   */
+  toolConfirmation?: ToolConfirmationOptions;
   /** AbortSignal to cancel the turn. */
   signal?: AbortSignal;
 };

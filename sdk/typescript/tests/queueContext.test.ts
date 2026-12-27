@@ -75,11 +75,41 @@ describe("Thread.queueContext", () => {
     const controller = new AbortController();
     controller.abort();
     await expect(thread.run("cancelled", { signal: controller.signal })).rejects.toThrow();
+    await expect(
+      thread.run("cancelled before setup", {
+        signal: controller.signal,
+        get outputSchema(): unknown {
+          throw new Error("unexpected setup");
+        },
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
     await client.resumeThread("same-id", { skipGitRepoCheck: true }).run("other handle");
     await thread.run("next");
 
     expect(inputs).toEqual([[text("other handle")], [text("pending\n\nnext")]]);
   });
+
+  it.each(["run", "runStreamed"])(
+    "claims queued text before reading %s setup options",
+    async (method) => {
+      const { client, inputs } = recordingClient();
+      const thread = client.startThread({ skipGitRepoCheck: true });
+      const options = {
+        get outputSchema(): unknown {
+          throw new Error("setup failed");
+        },
+      };
+      thread.queueContext("private");
+      if (method === "run") {
+        await expect(thread.run("invalid", options)).rejects.toThrow("setup failed");
+      } else {
+        const { events } = await thread.runStreamed("invalid", options);
+        await expect(events.next()).rejects.toThrow("setup failed");
+      }
+      await thread.run("next");
+      expect(inputs).toEqual([[text("next")]]);
+    },
+  );
 
   it("does not send queued text on a later turn if reading the tool catalog fails", async () => {
     const { client, inputs } = recordingClient();
@@ -94,6 +124,52 @@ describe("Thread.queueContext", () => {
     await thread.run("second");
     expect(inputs).toEqual([[text("second")]]);
   });
+
+  it("claims queued text on the first read even if confirmation setup fails", async () => {
+    const { client, inputs } = recordingClient();
+    const thread = client.startThread({ skipGitRepoCheck: true });
+    const options = {
+      toolConfirmation: { confirm: () => false },
+      get tools(): never {
+        throw new Error("Tool catalog unavailable");
+      },
+    };
+    thread.queueContext("pending");
+    const unread = await thread.runStreamed("unused", options);
+    await unread.events.return(undefined);
+    await thread.run("first");
+    thread.queueContext("private");
+    const { events } = await thread.runStreamed("invalid", options);
+    await expect(events.next()).rejects.toThrow("Tool catalog unavailable");
+    await thread.run("next");
+    expect(inputs).toEqual([[text("pending\n\nfirst")], [text("next")]]);
+  });
+
+  it.each(["run", "runStreamed"])(
+    "does not retry a failed signal getter or replay queued text in %s",
+    async (method) => {
+      const { client, inputs } = recordingClient();
+      const thread = client.startThread({ skipGitRepoCheck: true });
+      thread.queueContext("private");
+      let reads = 0;
+      const options = {
+        toolConfirmation: { confirm: () => false },
+        get signal(): AbortSignal {
+          if (++reads === 1) throw new Error("Signal unavailable");
+          return AbortSignal.abort();
+        },
+      };
+      if (method === "run") {
+        await expect(thread.run("invalid", options)).rejects.toThrow("Signal unavailable");
+      } else {
+        const { events } = await thread.runStreamed("invalid", options);
+        await expect(events.next()).rejects.toThrow("Signal unavailable");
+      }
+      expect(reads).toBe(1);
+      await thread.run("next");
+      expect(inputs).toEqual([[text("next")]]);
+    },
+  );
 
   it("does not replay text after setup failure or cancellation during a turn", async () => {
     const { client, inputs } = recordingClient();

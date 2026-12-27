@@ -3,6 +3,7 @@ import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema
 import type { SandboxPolicy } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/SandboxPolicy";
 import type { CellHistory } from "./appServerCells";
 import type { CodexCli } from "./cli";
+import type { ToolConfirmation } from "./toolConfirmation";
 
 export type Message =
   | ServerRequest
@@ -94,8 +95,14 @@ export class AppServerConnection {
   constructor(
     readonly child: Child,
     readonly settings: string,
+    readonly confirmation?: ToolConfirmation,
   ) {
     this.closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    if (confirmation) {
+      confirmation.child = child;
+      // Keep the port reserved until the private child exits, even on cancellation.
+      void this.closed.then(() => confirmation.close());
+    }
     this.lines = child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       if (!this.thread) this.stderr = (this.stderr + chunk).slice(-4096);

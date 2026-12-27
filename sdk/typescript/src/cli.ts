@@ -164,8 +164,10 @@ export class CodexCli {
     launch: ReturnType<CodexCli["prepareAppServer"]>,
     apiKey?: string,
     keySource?: "login" | "environment",
+    checkEnv?: (env: Record<string, string>) => void,
   ) {
     const { executable, args, options } = this.appServerCommand(launch, apiKey, keySource);
+    checkEnv?.(options.env);
     return spawn(executable, ["app-server", "--listen", "stdio://", ...args], options);
   }
 

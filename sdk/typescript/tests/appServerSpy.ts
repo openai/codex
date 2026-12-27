@@ -14,7 +14,7 @@ const actualChildProcess =
 const spawnMock = child_process.spawn as jest.MockedFunction<typeof actualChildProcess.spawn>;
 
 /** Observe the real CLI process and its JSONL requests without simulating its responses. */
-export function appServerSpy() {
+export function appServerSpy(atSpawn?: () => void) {
   const previousImplementation = spawnMock.getMockImplementation() ?? actualChildProcess.spawn;
   const children: child_process.ChildProcess[] = [];
   const args: string[][] = [];
@@ -28,6 +28,7 @@ export function appServerSpy() {
     const options = spawnArgs[2] as child_process.SpawnOptions | undefined;
     cwd.push(options?.cwd);
     hasApiKey.push(Boolean(options?.env?.CODEX_API_KEY));
+    atSpawn?.();
     const child = previousImplementation(...spawnArgs);
     children.push(child);
     if (child.stdin) {
@@ -47,6 +48,7 @@ export function appServerSpy() {
     children,
     params(
       method:
+        | "remoteControl/disable"
         | "thread/start"
         | "thread/resume"
         | "thread/list"

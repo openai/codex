@@ -186,11 +186,13 @@ export async function appServerOptions(
     }
     // Resume retargets only the root that matches the saved cwd. Keep the link
     // in both fields so adding a directory cannot pin the original checkout.
-    if (logicalCwd !== cwd && roots[0] === cwd) roots = [logicalCwd, ...roots.slice(1)];
+    // Ephemeral confirmation turns stay in the physical directory whose hooks we verified.
+    const saveLink = logicalCwd !== cwd && turn.toolConfirmation === undefined;
+    if (saveLink && roots[0] === cwd) roots = [logicalCwd, ...roots.slice(1)];
     return {
       input: items,
       // Save the logical cwd for future resumes.
-      cwd: logicalCwd !== cwd ? logicalCwd : undefined,
+      cwd: saveLink ? logicalCwd : undefined,
       effort: modelReasoningEffort,
       outputSchema: schema,
       cyberAccessProgram: cyberAccessProgram && cyberPrograms[cyberAccessProgram],

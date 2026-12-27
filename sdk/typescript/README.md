@@ -259,6 +259,150 @@ the requested turn and its automatic goal continuations. It skips notifications 
 turn ID, including hooks that run outside a turn. Raw model responses and account events stay
 out of the callback. The regular SDK events still arrive through `runStreamed()`.
 
+### Confirming tool calls in the host app (experimental)
+
+Use `toolConfirmation` to ask the user about a proposal before a trusted `PreToolUse` hook
+returns. Only `true` lets Codex continue its normal checks. The callback cannot grant sandbox
+permissions, answer native approvals or change the proposal.
+
+Start a fresh, read-only thread with sandbox network access disabled for each run.
+Use this option only where the active approvals reviewer is `user`. Automatic review
+could approve an escalation outside the host.
+This option uses an ephemeral thread on Linux and requires direct loopback networking.
+The SDK checks the active sandbox, reviewer and managed network policy. It needs an
+unfiltered Linux `/proc` to verify that the App Server child owns each connection and has
+no listening TCP sockets that could forward requests. It issues one MCP session ID after
+that check and requires direct tool discovery before sending the prompt.
+
+Use a dedicated `CODEX_HOME` with mode `0700` and an absolute path. Isolate the executable,
+home, configuration, state database and their parent directories from untrusted writers,
+including processes left running by earlier tools. File permissions alone cannot isolate
+processes running under the same account. Keep the configuration stable across launches.
+Use a state database that has never been paired for remote control. Do not use proxies,
+shared state or a `CODEX_HOME/.env` file. The SDK keeps remote control disabled for the
+private child without changing the saved preference. Other SDK calls keep their existing behavior.
+
+In this dedicated home's `config.toml`, set the following options. Keep your existing security
+rules and approval policy. Do not register an MCP server named `sdk_confirmation`.
+
+```toml
+[features]
+plugins = false
+multi_agent_v2 = false
+
+[agents]
+enabled = false
+```
+
+Save the following as `hooks.json` in the same home. Review and trust this exact hook with
+`/hooks` in Codex. The SDK checks the hook's native trust and configuration hash before
+starting the thread and again before starting the turn. It rejects other hooks, including
+ones that could change a proposal after the user sees it.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "sdk_confirmation",
+            "tool": "confirm",
+            "input": {
+              "session_id": "${session_id}",
+              "turn_id": "${turn_id}",
+              "tool_use_id": "${tool_use_id}",
+              "cwd": "${cwd}",
+              "tool_name": "${tool_name}",
+              "tool_input": "${tool_input}"
+            },
+            "onFailure": "block",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The app supplies the confirmation UI. This example declines overlapping prompts and asks for
+a different code each time so a late answer cannot approve the next call. Treat all proposal
+and model text as untrusted and dismiss the prompt when the signal aborts.
+
+```typescript
+import { randomInt } from "node:crypto";
+import { createInterface } from "node:readline/promises";
+import { Codex } from "@openai/codex-sdk";
+
+function printable(value: unknown) {
+  return JSON.stringify(value).replace(
+    /[^ -~]/g,
+    (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
+}
+
+try {
+  const thread = new Codex().startThread({ sandboxMode: "read-only" });
+  let prompting = false;
+  let sequence = 0;
+  const result = await thread.run("Run pwd.", {
+    toolConfirmation: {
+      timeoutMs: 15_000,
+      async confirm(request, signal) {
+        if (prompting) return false;
+        prompting = true;
+        const ui = createInterface({ input: process.stdin, output: process.stderr });
+        try {
+          const code = `${++sequence}-${randomInt(100000, 1000000)}`;
+          const answer = await ui.question(
+            `${printable(request)}\nType ${code} to continue, or press Enter to deny. `,
+            { signal },
+          );
+          return answer.trim() === code;
+        } finally {
+          prompting = false;
+          ui.close();
+        }
+      },
+    },
+  });
+  console.log(printable(result.finalResponse));
+} catch (error) {
+  console.error(printable(error instanceof Error ? error.message : "Turn failed"));
+  process.exitCode = 1;
+}
+```
+
+The SDK registers a private, app-only MCP tool on loopback for this run. A refusal, exception,
+invalid answer, cancellation or timeout blocks the call. The default and maximum callback
+timeout is 30 seconds. Closing a streamed turn cancels a pending prompt, even when the app
+is waiting for the next event. The native hook blocks on invocation failure. The SDK also rejects
+messages over 1,048,576 UTF-16 code units, numbers other than safe integers and any message
+that changes when the SDK parses it and serializes it again.
+
+**Coverage depends on the CLI.** The SDK checks the hook declaration and matches the hook run
+IDs emitted by Codex CLI 0.179.0. An incompatible version can reject startup or deny calls.
+The callback sees the working directory Codex reports for the call, which can differ from
+the thread directory. For shell proposals, the SDK also matches the original
+`exec_command` from App Server to the live hook. The callback sees `toolName: "exec_command"`
+and `toolInput.command` for the session's default shell and login mode. The SDK includes
+the proposed options in `toolInput`. Codex may ignore options such as `timeout_ms`.
+The SDK rejects interpreter and login overrides,
+interactive terminals, unknown execution options and commands it cannot match. Interactive
+terminals could receive more input without another confirmation. The hook may omit other
+details such as the shell environment.
+The SDK denies MCP proposals (`mcp__` names) without prompting because the hook can report
+the same name for distinct tools such as `read` and `_read`. You cannot combine confirmation
+with host functions (`tools`) or jobs that require them (`isolatedDynamicTools`). For example,
+a function named `Bash` can look identical to a shell proposal. Calls outside `PreToolUse`
+coverage do not prompt. Keep native policy in place to enforce restrictions.
+
+To run the [terminal example](samples/tool_confirmation.ts), build the package, set
+`CODEX_HOME` and `CODEX_EXECUTABLE`, then run `node samples/tool_confirmation.ts` from
+`sdk/typescript` with Node.js 24.
+
 ### Structured output
 
 The Codex agent can produce a JSON response that conforms to a specified schema. The schema can be provided for each turn as a plain JSON object.

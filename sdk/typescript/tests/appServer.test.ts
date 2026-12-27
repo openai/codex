@@ -46,7 +46,7 @@ function fakeServer(
     const { id } = request;
     if (id === "thread/read")
       receive({ id, result: { thread: { modelProvider: "openai", cwd: "/" } } });
-    if (id === "config/read") receive({ id, result: { config } });
+    if (id === "config/read") receive({ id, result: { config, layers: [] } });
     if (id === "thread/list" && history.length) {
       const index = Number(request.params.cursor ?? 0);
       const {
@@ -1153,6 +1153,112 @@ it.each([undefined, "1.2.3-alpha.4"])("initializes with SDK build version %s", a
   }
 });
 
+it("rejects confirmation on an isolated job before launch and consumes its one attempt", async () => {
+  const { thread, start } = isolatedServer(confirmation);
+  const tools = [new Lookup("read")];
+  const confirm = jest.fn(() => true);
+  thread.queueContext("Private context");
+  const { events } = await thread.runStreamed("Lookup", { tools, toolConfirmation: { confirm } });
+  await expect(events.next()).rejects.toThrow("isolatedDynamicTools");
+  await expect(thread.run("Retry", { tools })).rejects.toThrow("Start a new thread");
+  expect(start).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
+});
+
+it("consumes the isolated attempt when reading confirmation options fails", async () => {
+  const { thread, start } = isolatedServer(confirmation);
+  const { events } = await thread.runStreamed("Lookup", {
+    get toolConfirmation(): never {
+      throw new Error("Confirmation unavailable");
+    },
+  });
+  await expect(events.next()).rejects.toThrow("Confirmation unavailable");
+  await expect(thread.run("Retry", { tools: [new Lookup("read")] })).rejects.toThrow(
+    "Start a new thread",
+  );
+  expect(start).not.toHaveBeenCalled();
+});
+
+it("rejects host functions that could look like built-ins in a confirmation prompt", async () => {
+  const { thread, start } = fakeServer();
+  await expect(
+    thread.run("test", {
+      tools: [
+        {
+          name: "Bash",
+          description: "Host action",
+          inputSchema: { type: "object", properties: { command: { type: "string" } } },
+          execute: () => "done",
+        },
+      ],
+      toolConfirmation: { confirm: () => true },
+    }),
+  ).rejects.toThrow("host functions");
+  expect(start).not.toHaveBeenCalled();
+});
+
+it.each(["paired", "unsupported", "delayed", "changed"] as const)(
+  "withholds confirmation access when remote control is %s",
+  async (mode) => {
+    const { child, thread, requests, receive } = fakeServer();
+    const disabled = { status: "disabled", environmentId: null };
+    const paired = { ...disabled, environmentId: "remote" };
+    child.stdin.on("data", (data: Buffer) => {
+      const { id } = JSON.parse(data.toString());
+      if (id === "remoteControl/status/read")
+        receive({ id, result: mode === "paired" ? paired : disabled });
+      if (id === "remoteControl/disable") {
+        if (mode === "unsupported") receive({ id, error: { message: "unsupported" } });
+        else if (mode === "delayed") receive({ id, result: paired });
+        else {
+          receive({ id, result: disabled });
+          receive({ method: "remoteControl/status/changed", params: paired });
+        }
+      }
+    });
+    await expect(thread.run("test", { toolConfirmation: { confirm: () => true } })).rejects.toThrow(
+      /remote control|unsupported/,
+    );
+    const disable = requests.filter((r) => r.method === "remoteControl/disable");
+    expect(disable.map((r) => r.params)).toEqual(mode === "paired" ? [] : [{ ephemeral: true }]);
+    expect(requests.some((r) => r.method === "thread/start")).toBe(false);
+  },
+);
+
+it.each([{ network: { enabled: true } }, {}])(
+  "withholds registration if managed proxy policy is enabled or unknown (%j)",
+  async (requirements) => {
+    const { child, thread, requests, receive, config } = fakeServer();
+    config.agents = { enabled: false };
+    child.stdin.on("data", (data: Buffer) => {
+      const { id } = JSON.parse(data.toString());
+      if (id === "remoteControl/status/read" || id === "remoteControl/disable")
+        receive({ id, result: { status: "disabled", environmentId: null } });
+      if (id === "configRequirements/read") receive({ id, result: { requirements } });
+      if (id === "experimentalFeature/list")
+        receive({ id, error: { message: "unexpected feature query" } });
+    });
+    await expect(thread.run("test", { toolConfirmation: { confirm: () => true } })).rejects.toThrow(
+      "without a managed proxy",
+    );
+    expect(requests.some((r) => r.method === "thread/start")).toBe(false);
+  },
+);
+
+it("refuses remote control even before the initialize response", async () => {
+  const { thread, requests, receive, child } = fakeServer();
+  child.stdin.prependOnceListener("data", () => {
+    receive({
+      method: "remoteControl/status/changed",
+      params: { status: "connecting", environmentId: null },
+    });
+  });
+  await expect(thread.run("test", { toolConfirmation: { confirm: () => true } })).rejects.toThrow(
+    "remote control",
+  );
+  expect(requests.map((request) => request.method)).toEqual(["initialize"]);
+});
+
 it("delivers startup warnings after thread.started and before the first turn", async () => {
   const { thread, receive } = fakeServer(null, {
     method: "configWarning",
@@ -1572,6 +1678,21 @@ it("delivers turn.failed before rejecting the next read even if the server exits
   expect((await events.next()).value).toEqual({ type: "turn.failed", error });
   await expect(events.next()).rejects.toThrow(error.message);
   expect((await events.next()).done).toBe(true);
+});
+
+it("preserves the receiver of a notification method", async () => {
+  const { thread, receive } = fakeServer();
+  const options = {
+    count: 0,
+    onNotification() {
+      this.count++;
+    },
+  };
+  const run = thread.run("Hello", options);
+  await new Promise(setImmediate);
+  receive(completed);
+  await run;
+  expect(options.count).toBe(1);
 });
 
 it.each(["unauthorized", "usageLimitExceeded", { httpConnectionFailed: { httpStatusCode: 401 } }])(
