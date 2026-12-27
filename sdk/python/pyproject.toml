@@ -45,7 +45,7 @@ addopts = "-q"
 testpaths = ["tests"]
 
 [tool.ty.src]
-include = ["src", "tests/test_structured_output.py"]
+include = ["src", "examples", "tests/test_structured_output.py"]
 exclude = ["src/openai_codex/generated"]
 
 [tool.ruff]

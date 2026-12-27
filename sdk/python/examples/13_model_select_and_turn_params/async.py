@@ -16,6 +16,7 @@ from openai_codex import (
     Sandbox,
 )
 from openai_codex.types import (
+    JsonObject,
     ReasoningEffort,
     ReasoningSummary,
 )
@@ -61,7 +62,7 @@ def _pick_highest_turn_effort(model) -> ReasoningEffort:
     )
 
 
-OUTPUT_SCHEMA = {
+OUTPUT_SCHEMA: JsonObject = {
     "type": "object",
     "properties": {
         "summary": {"type": "string"},

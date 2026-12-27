@@ -15,12 +15,14 @@ from openai_codex import (
     AsyncCodex,
 )
 from openai_codex.types import (
+    AgentMessageDeltaNotification,
+    ThreadTokenUsage,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
 )
 
 
-def _format_usage(usage: object) -> str:
+def _format_usage(usage: ThreadTokenUsage) -> str:
     last = usage.last
     total = usage.total
     return (
@@ -58,7 +60,7 @@ async def main() -> None:
             print("assistant> ", end="", flush=True)
             async for event in turn.stream():
                 payload = event.payload
-                if event.method == "item/agentMessage/delta":
+                if isinstance(payload, AgentMessageDeltaNotification):
                     delta = payload.delta
                     if delta:
                         print(delta, end="", flush=True)

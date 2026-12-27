@@ -12,6 +12,11 @@ ensure_local_sdk_src()
 import asyncio
 
 from openai_codex import AsyncCodex
+from openai_codex.types import (
+    AgentMessageDeltaNotification,
+    ItemCompletedNotification,
+    TurnCompletedNotification,
+)
 
 
 async def main() -> None:
@@ -33,7 +38,7 @@ async def main() -> None:
                 saw_started = True
                 print("stream.started")
                 continue
-            if event.method == "item/agentMessage/delta":
+            if isinstance(event.payload, AgentMessageDeltaNotification):
                 delta = event.payload.delta
                 if delta:
                     if not saw_delta:
@@ -41,12 +46,12 @@ async def main() -> None:
                     print(delta, end="", flush=True)
                     saw_delta = True
                 continue
-            if event.method == "item/completed":
+            if isinstance(event.payload, ItemCompletedNotification):
                 root = event.payload.item.root
                 if root.type == "agentMessage":
                     completed_texts.append(root.text)
                 continue
-            if event.method == "turn/completed":
+            if isinstance(event.payload, TurnCompletedNotification):
                 completed_status = event.payload.turn.status.value
 
         if completed_status is None:

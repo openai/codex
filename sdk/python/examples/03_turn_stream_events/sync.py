@@ -10,6 +10,11 @@ from _bootstrap import ensure_local_sdk_src, runtime_config
 ensure_local_sdk_src()
 
 from openai_codex import Codex
+from openai_codex.types import (
+    AgentMessageDeltaNotification,
+    ItemCompletedNotification,
+    TurnCompletedNotification,
+)
 
 with Codex(config=runtime_config()) as codex:
     thread = codex.thread_start(model="gpt-5.4", config={"model_reasoning_effort": "high"})
@@ -27,7 +32,7 @@ with Codex(config=runtime_config()) as codex:
             saw_started = True
             print("stream.started")
             continue
-        if event.method == "item/agentMessage/delta":
+        if isinstance(event.payload, AgentMessageDeltaNotification):
             delta = event.payload.delta
             if delta:
                 if not saw_delta:
@@ -35,12 +40,12 @@ with Codex(config=runtime_config()) as codex:
                 print(delta, end="", flush=True)
                 saw_delta = True
             continue
-        if event.method == "item/completed":
+        if isinstance(event.payload, ItemCompletedNotification):
             root = event.payload.item.root
             if root.type == "agentMessage":
                 completed_texts.append(root.text)
             continue
-        if event.method == "turn/completed":
+        if isinstance(event.payload, TurnCompletedNotification):
             completed_status = event.payload.turn.status.value
 
     if completed_status is None:

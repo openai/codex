@@ -7,7 +7,7 @@ import sys
 import tempfile
 import zlib
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Generator
 
 _SDK_PYTHON_DIR = Path(__file__).resolve().parents[1]
 _SDK_PYTHON_STR = str(_SDK_PYTHON_DIR)
@@ -102,7 +102,7 @@ def generated_sample_image_data_url() -> str:
 
 
 @contextlib.contextmanager
-def temporary_sample_image_path() -> Iterator[Path]:
+def temporary_sample_image_path() -> Generator[Path, None, None]:
     with tempfile.TemporaryDirectory(prefix="codex-python-example-image-") as temp_root:
         image_path = Path(temp_root) / "generated_sample.png"
         image_path.write_bytes(_generated_sample_png_bytes())

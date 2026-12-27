@@ -14,10 +14,11 @@ from openai_codex import (
     Codex,
 )
 from openai_codex.types import (
+    JsonObject,
     ReasoningSummary,
 )
 
-OUTPUT_SCHEMA = {
+OUTPUT_SCHEMA: JsonObject = {
     "type": "object",
     "properties": {
         "summary": {"type": "string"},
@@ -46,6 +47,8 @@ with Codex(config=runtime_config()) as codex:
         summary=SUMMARY,
     )
     result = turn.run()
+    if result.final_response is None:
+        raise RuntimeError("Expected JSON, but the turn returned no final response")
     structured_text = result.final_response.strip()
     try:
         structured = json.loads(structured_text)

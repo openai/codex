@@ -10,7 +10,11 @@ from _bootstrap import ensure_local_sdk_src, runtime_config
 ensure_local_sdk_src()
 
 from openai_codex import Codex
-from openai_codex.types import ThreadItem
+from openai_codex.types import (
+    AgentMessageDeltaNotification,
+    ItemCompletedNotification,
+    TurnCompletedNotification,
+)
 
 with Codex(config=runtime_config()) as codex:
     thread = codex.thread_start()
@@ -25,11 +29,11 @@ with Codex(config=runtime_config()) as codex:
         steer_event_count += 1
         if event.method == "turn/started":
             steer_result = steer_turn.steer("Keep it brief and stop after 10 numbers.")
-        elif event.method == "item/completed":
-            item = getattr(event.payload, "item", None)
-            if isinstance(item, ThreadItem) and item.root.type == "agentMessage":
-                steer_preview = item.root.text
-        elif event.method == "turn/completed":
+        elif isinstance(event.payload, ItemCompletedNotification):
+            root = event.payload.item.root
+            if root.type == "agentMessage":
+                steer_preview = root.text
+        elif isinstance(event.payload, TurnCompletedNotification):
             steer_completed_status = event.payload.turn.status.value
 
     if steer_result is None or steer_completed_status is None:
@@ -45,9 +49,9 @@ with Codex(config=runtime_config()) as codex:
         interrupt_event_count += 1
         if event.method == "turn/started":
             interrupt_result = interrupt_turn.interrupt()
-        elif event.method == "item/agentMessage/delta":
+        elif isinstance(event.payload, AgentMessageDeltaNotification):
             interrupt_deltas.append(event.payload.delta)
-        elif event.method == "turn/completed":
+        elif isinstance(event.payload, TurnCompletedNotification):
             interrupt_completed_status = event.payload.turn.status.value
 
     if interrupt_result is None or interrupt_completed_status is None:
