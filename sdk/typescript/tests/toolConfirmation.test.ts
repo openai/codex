@@ -7,7 +7,7 @@ import path from "node:path";
 import { AppServerConnection } from "../src/appServerConnection";
 import { appServerSpy } from "./appServerSpy";
 import { ToolConfirmation } from "../src/toolConfirmation";
-import type { ToolConfirmationRequest, TurnOptions, ThreadOptions } from "../src/index";
+import type { ActiveTurn, ToolConfirmationRequest, TurnOptions, ThreadOptions } from "../src/index";
 import { describe, expect, it, jest } from "@jest/globals";
 import {
   assistantMessage,
@@ -342,6 +342,43 @@ linux("Tool confirmation", () => {
     }
   }, 30000);
 
+  it("accepts steering while a tool awaits confirmation without authorizing the call", async () => {
+    const { thread } = await fixture();
+    const proxy = await startResponsesTestProxy({ responseBodies: [call("image"), done] });
+    const correction = "Skip the image and summarize the text";
+    let active!: ActiveTurn;
+    let steered: string | undefined;
+    try {
+      await thread(proxy.url).run("Inspect the image", {
+        onTurnStarted(turn) {
+          active = turn;
+        },
+        toolConfirmation: {
+          async confirm({ turnId }) {
+            await active.steer(correction);
+            steered = turnId;
+            return false;
+          },
+        },
+      });
+      expect(steered).toBe(active.turnId);
+      expect(proxy.requests[1]?.json.input).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            call_id: "image",
+            output: expect.stringContaining("Tool use was not confirmed"),
+          }),
+          expect.objectContaining({
+            role: "user",
+            content: [{ type: "input_text", text: correction }],
+          }),
+        ]),
+      );
+    } finally {
+      await proxy.close();
+    }
+  }, 30000);
+
   it("applies each answer only to its own live call, even with native approvals disabled", async () => {
     const { thread, cwd } = await fixture();
     const proxy = await startResponsesTestProxy({
@@ -498,11 +535,19 @@ linux("Tool confirmation", () => {
       let prompt!: (signal: AbortSignal) => void;
       const prompted = new Promise<AbortSignal>((resolve) => (prompt = resolve));
       const notification = jest.fn(() => new Promise<void>(() => {}));
+      let active!: ActiveTurn;
+      let late: Promise<unknown> | undefined;
       const options: TurnOptions = {
         signal: controller.signal,
+        onTurnStarted(turn) {
+          active = turn;
+        },
         onNotification: mode === "notification" ? notification : undefined,
         toolConfirmation: {
           async confirm(_, signal) {
+            signal.addEventListener("abort", () => {
+              late = active.steer("Too late").catch((error: unknown) => error);
+            });
             prompt(signal);
             await once(signal, "abort");
             return true;
@@ -513,6 +558,7 @@ linux("Tool confirmation", () => {
       const { events } = await thread(proxy.url).runStreamed("test", options);
       // The caller reuses its options before the first read.
       delete options.toolConfirmation;
+      delete options.onTurnStarted;
       delete options.onNotification;
       try {
         await events.next();
@@ -537,6 +583,8 @@ linux("Tool confirmation", () => {
           clearTimeout(timeout);
         }
         expect(revoked).toBe(true);
+        expect(spy.params("turn/steer")).toEqual([]);
+        expect(await late).toMatchObject({ message: "Turn is no longer active" });
         const config = spy.params("thread/start")[0]!.config as {
           "mcp_servers.sdk_confirmation": { url: string };
         };

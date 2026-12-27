@@ -30,6 +30,10 @@ export type ThreadResponse = {
 
 type Child = ReturnType<CodexCli["startAppServer"]>;
 
+export function isSteerId(id: string) {
+  return typeof id === "string" && id.startsWith("turn/steer/");
+}
+
 export type IdleServers = Map<
   string,
   { owner: WeakRef<AppServerSession>; connection: AppServerConnection }
@@ -87,6 +91,8 @@ export class AppServerConnection {
   readonly closed: Promise<void>;
   thread?: ThreadResponse;
   readonly cells: CellHistory = { yielded: new Map() };
+  // A reply from a cancelled turn can arrive after this connection is reused.
+  nextSteerId = 0;
   stderr = "";
   private closing = false;
   private readonly scheduleShutdown: () => void;
@@ -247,6 +253,7 @@ export class AppServerConnection {
           // Parallel tool requests can still arrive while the interrupt is in flight.
           // Only replies can acknowledge it. Never dispatch more calls during cancellation.
           if ("method" in message) observe(message);
+          else if (isSteerId(message.id)) return;
           else if (!turnId && message.id === "turn/start") {
             if ("error" in message) return done(true);
             if (!("result" in message)) return done(false);

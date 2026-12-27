@@ -252,6 +252,11 @@ export async function appServerOptions(
     modelReasoningEffort,
     onNotification,
     turnParams,
+    steerInput(input: Input) {
+      const items = appServerInput(input, turn.preserveInputOrder, isolation);
+      if (!items.length) throw new Error("No prompt provided via stdin.");
+      return items;
+    },
     preserveTrust,
     directories,
   };

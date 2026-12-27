@@ -4,6 +4,15 @@ import type { ToolConfirmationOptions } from "./toolConfirmation";
 import type { FunctionTool } from "./functionTools";
 import type { McpElicitationHandler } from "./mcpElicitation";
 import type { UserInputHandler } from "./userInput";
+import type { Input } from "./thread";
+
+/** A handle to one running turn on the connection that started it. */
+export type ActiveTurn = {
+  readonly threadId: string;
+  readonly turnId: string;
+  /** Resolves when App Server accepts the input. Rejects if this turn has ended. */
+  steer(input: Input): Promise<void>;
+};
 
 export type CyberAccessProgram = "standard" | "daybreak_blue" | "daybreak_red";
 
@@ -71,6 +80,8 @@ export function cloneTurnNotification(message: TurnNotification): TurnNotificati
 }
 
 export type TurnOptions = {
+  /** Receives a fresh handle when the turn or an automatic goal continuation starts. */
+  onTurnStarted?: (turn: ActiveTurn) => void;
   /**
    * Receive typed App Server notifications for this turn in order. These can
    * include sensitive command and hook output, file contents and tool arguments.
@@ -86,7 +97,7 @@ export type TurnOptions = {
   /** JSON schema describing the expected agent output. */
   outputSchema?: unknown;
   /**
-   * Send text and local images to App Server in array order, keeping text entries separate.
+   * Send the prompt and each correction in array order, keeping text entries separate.
    * By default, images come first and text entries are joined with a blank line.
    */
   preserveInputOrder?: boolean;

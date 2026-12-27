@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { expect, it } from "@jest/globals";
 
+import type { ActiveTurn } from "../src";
 import type { CodexConfigObject } from "../src/codexOptions";
 import { appServerSpy, observeThreadSettings } from "./appServerSpy";
 import {
@@ -235,10 +236,108 @@ it("rejects ambiguous registrations and deferred functions without a namespace",
   }
 });
 
+it("steers a running lookup without starting a new turn or steering its follow-up", async () => {
+  const proxy = await startResponsesTestProxy({ responseBodies: [direct, done, done] });
+  const { client, cleanup } = createTestClient({ baseUrl: proxy.url });
+  const thread = client.startThread({ model: "fixture" });
+  try {
+    const handles: ActiveTurn[] = [];
+    const signal = AbortSignal.timeout(15000);
+    const correction = "Include the quantity in boxes of six.";
+    const answer = await thread.run("Look up the quantity", {
+      signal,
+      onTurnStarted: (handle) => handles.push(handle),
+      tools: [
+        {
+          ...lookup,
+          async execute() {
+            // App Server cannot finish the tool call until the host replies.
+            await handles[0]!.steer(correction);
+            return "42";
+          },
+        },
+      ],
+    });
+    expect(answer.finalResponse).toBe("Done");
+    expect(handles).toHaveLength(1);
+    expect(handles[0]!.threadId).toBe(thread.id);
+    expect(proxy.requests).toHaveLength(2);
+    expect(proxy.requests[1]!.json.input).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "function_call_output", call_id: "direct", output: "42" }),
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "input_text", text: correction }],
+        }),
+      ]),
+    );
+
+    const { events } = await thread.runStreamed("Check the answer", {
+      signal,
+      onTurnStarted: (handle) => handles.push(handle),
+    });
+    const types = [];
+    for await (const event of events) types.push(event.type);
+    expect(types.at(-1)).toBe("turn.completed");
+    expect(handles).toHaveLength(2);
+    expect(handles[1]!.threadId).toBe(thread.id);
+    expect(handles[1]!.turnId).not.toBe(handles[0]!.turnId);
+    await expect(handles[0]!.steer("Too late")).rejects.toThrow("no longer active");
+    expect(proxy.requests).toHaveLength(3);
+  } finally {
+    await thread.close();
+    cleanup();
+    await proxy.close();
+  }
+}, 20000);
+
 const instructions = {
   baseInstructions: "Look up the requested value.",
   developerInstructions: "Return just the number.",
 };
+
+it.each([undefined, true])(
+  "accepts only text corrections during an isolated job (preserveInputOrder: %s)",
+  async (preserveInputOrder) => {
+    const proxy = await startResponsesTestProxy({ responseBodies: [direct, done] });
+    const { client, cleanup } = createTestClient({ baseUrl: proxy.url });
+    try {
+      const job = client.startThread({ model: "fixture", isolatedDynamicTools: instructions });
+      let active!: ActiveTurn;
+      let imageError: unknown;
+      const correction = "Report the quantity in pairs.";
+      await job.run("Look up the quantity", {
+        signal: AbortSignal.timeout(15000),
+        preserveInputOrder,
+        onTurnStarted(turn) {
+          active = turn;
+        },
+        tools: [
+          {
+            ...lookup,
+            async execute() {
+              const image = active.steer([{ type: "local_image", path: "chart.png" }]);
+              imageError = await image.catch((error) => error);
+              await active.steer(correction);
+              return "42";
+            },
+          },
+        ],
+      });
+      expect(imageError).toMatchObject({ message: "isolatedDynamicTools requires text input" });
+      expect(proxy.requests[1]!.json.input).toContainEqual(
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "input_text", text: correction }],
+        }),
+      );
+    } finally {
+      cleanup();
+      await proxy.close();
+    }
+  },
+  20000,
+);
 
 it("runs only the app tool with explicit instructions in a fresh temporary thread", async () => {
   await writeFile(path.join(process.env.CODEX_HOME!, "AGENTS.md"), "Ambient home instructions");
@@ -877,12 +976,18 @@ it("lets the turn continue after a callback fails without leaking the exception"
 it("signals an outstanding callback when the caller cancels the turn", async () => {
   const proxy = await startResponsesTestProxy({ responseBodies: [direct, done] });
   const { client, cleanup } = createTestClient({ baseUrl: proxy.url });
+  const thread = client.startThread({ model: "fixture" });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
     let callbackSignal: AbortSignal | undefined;
-    const answer = client.startThread({ model: "fixture" }).run("Run the lookup", {
+    let active!: ActiveTurn;
+    let steering: Promise<unknown> | undefined;
+    const answer = thread.run("Run the lookup", {
       signal: controller.signal,
+      onTurnStarted(turn) {
+        active = turn;
+      },
       tools: [
         {
           ...lookup,
@@ -890,6 +995,7 @@ it("signals an outstanding callback when the caller cancels the turn", async () 
             callbackSignal = signal;
             return new Promise<string>((resolve) => {
               signal.addEventListener("abort", () => resolve("cancelled"), { once: true });
+              steering = active.steer("Check the next key").catch((error) => error);
               controller.abort();
             });
           },
@@ -897,14 +1003,20 @@ it("signals an outstanding callback when the caller cancels the turn", async () 
       ],
     });
     await expect(answer).rejects.toMatchObject({ name: "AbortError" });
+    await expect(steering).resolves.toMatchObject({ name: "AbortError" });
+    await expect(active.steer("Too late")).rejects.toThrow("no longer active");
     expect(callbackSignal?.aborted).toBe(true);
     expect(proxy.requests).toHaveLength(1);
+    const followUp = await thread.run("Continue", { signal: AbortSignal.timeout(10000) });
+    expect(followUp.finalResponse).toBe("Done");
+    expect(thread.id).toBe(active.threadId);
   } finally {
     clearTimeout(timer);
+    await thread.close();
     cleanup();
     await proxy.close();
   }
-}, 15000);
+}, 25000);
 
 it("uses only the current turn's callback when resuming a thread", async () => {
   const proxy = await startResponsesTestProxy({

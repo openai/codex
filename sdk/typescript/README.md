@@ -441,6 +441,49 @@ The tracker never guesses a child ID, opens a child session or reads saved histo
 
 See the [streaming sample](samples/subagent_activity.ts) for handling missing results.
 
+### Steering a running turn
+
+Use `onTurnStarted` with `run()` or `runStreamed()` to get an `ActiveTurn` handle. Call its
+`steer()` method to add a correction while Codex works. The callback runs as soon as App Server
+identifies the turn, even if your app is still reading earlier events.
+
+```typescript
+import { Codex } from "@openai/codex-sdk";
+
+const thread = new Codex().startThread();
+const { events } = await thread.runStreamed("Review the test coverage", {
+  async onTurnStarted(turn) {
+    try {
+      await turn.steer("Focus on the authentication tests.");
+    } catch (error) {
+      console.error(`Could not steer turn ${turn.turnId}`, error);
+    }
+  },
+});
+
+for await (const event of events) {
+  if (event.type === "item.completed") console.log(event.item);
+}
+```
+
+Like `run()`, `steer()` accepts text and local images. Set [`preserveInputOrder: true`](#attaching-images)
+when you start the turn to keep each correction's text and images in order. Jobs with
+`isolatedDynamicTools` accept only text.
+
+The promise resolves when App Server accepts the input for that handle's `threadId` and
+`turnId`. Keep reading the original stream for the answer.
+If the turn ends or you cancel it before App Server confirms the input, `steer()` rejects. A fast
+turn can end before the callback runs. Each automatic goal continuation gets a fresh handle.
+Keep the original handle with any delayed input so it cannot reach a later turn.
+
+For an interactive example, build the SDK and run [samples/steer.ts](samples/steer.ts) from
+`sdk/typescript` with Node.js 24 and a signed-in Codex CLI.
+
+```bash
+pnpm build
+CODEX_EXECUTABLE="$(command -v codex)" node samples/steer.ts
+```
+
 ### Estimating token costs
 
 Use `estimateCost` with usage and your own prices in USD per million tokens. For a new thread where you know which model handled the run, pass `run().usage` or the usage from `turn.completed`:
@@ -742,7 +785,8 @@ See the [runnable example](samples/structured_output_zod.ts). With only `outputS
 By default, the SDK sends all local images first, then joins the text entries into one prompt
 with a blank line between entries. To keep each label next to its image, pass
 `{ preserveInputOrder: true }` to `run()` or `runStreamed()` for that turn. The SDK keeps each
-entry separate and preserves the array order in the `turn/start` request to App Server.
+entry separate and preserves the array order in both the initial prompt (`turn/start`) and
+[corrections to the running turn](#steering-a-running-turn) (`turn/steer`).
 
 For example, run this in a Git repository with `before.png` and `after.png` in the current directory.
 

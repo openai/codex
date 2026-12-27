@@ -14,6 +14,8 @@ import type { HooksListParams } from "../../../codex-rs/app-server-protocol/sche
 import type { HooksListResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/HooksListResponse";
 import type { ThreadReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadReadResponse";
 import type { ThreadStartResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadStartResponse";
+import type { TurnSteerParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TurnSteerParams";
+import type { TurnSteerResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TurnSteerResponse";
 import {
   appServerApiKey,
   authenticateAppServer,
@@ -32,6 +34,7 @@ import {
 import { AppServerCells } from "./appServerCells";
 import {
   AppServerConnection,
+  isSteerId,
   type AppServerSession,
   type Message,
   type ThreadResponse,
@@ -52,6 +55,7 @@ import { ToolConfirmation } from "./toolConfirmation";
 import {
   cloneTurnNotification,
   isTurnNotification,
+  type ActiveTurn,
   type ServerTurnNotification,
   type TurnOptions,
 } from "./turnOptions";
@@ -604,7 +608,7 @@ async function* runConnection(
     requiredHook,
     streamClosed,
   } = context;
-  const { signal, onUserInput, onMcpElicitation } = turn;
+  const { signal, onTurnStarted, onUserInput, onMcpElicitation } = turn;
   // Closing the stream or losing the turn server must also stop its lookups.
   const lookupController =
     streamClosed || options.linkedCheckout ? new AbortController() : undefined;
@@ -626,7 +630,8 @@ async function* runConnection(
     },
   });
   function enqueue(event: ThreadEvent | ServerTurnNotification) {
-    if (!events.push(event) && !goals?.waiting) lines.pause();
+    // A reader or notification handler may itself be awaiting a steering reply.
+    if (!events.push(event) && !goals?.waiting && !pendingSteers.size) lines.pause();
   }
   const startupWarnings: ThreadEvent[] = [];
   let brokenRules: string | undefined;
@@ -667,6 +672,58 @@ async function* runConnection(
     () => finished,
     fail,
   );
+
+  let activeTurn: ActiveTurn | undefined;
+  const pendingSteers = new Map<
+    string,
+    { resolve: (value: TurnSteerResponse) => void; reject: (err: Error) => void }
+  >();
+
+  function activate(threadId: string, turnId: string) {
+    if (!onTurnStarted || activeTurn) return;
+    function checkActive() {
+      if (activeTurn !== handle || signal?.aborted || streamClosed?.aborted)
+        throw new Error("Turn is no longer active");
+    }
+    const handle: ActiveTurn = {
+      threadId,
+      turnId,
+      async steer(input) {
+        // Abort listeners can run before the SDK, and input accessors can cancel the turn.
+        checkActive();
+        const params: TurnSteerParams = {
+          threadId,
+          expectedTurnId: turnId,
+          input: options.steerInput(input),
+        };
+        const id = `turn/steer/${connection.nextSteerId++}`;
+        // A malformed correction must not end the turn.
+        const line = serializeRequest({ method: "turn/steer", id, params }) + "\n";
+        checkActive();
+        const result = await new Promise<TurnSteerResponse>((resolve, reject) => {
+          pendingSteers.set(id, { resolve, reject });
+          child.stdin.write(line);
+          lines.resume();
+        });
+        if (result?.turnId !== turnId) throw new Error("turn/steer returned an unexpected turn ID");
+      },
+    };
+    activeTurn = handle;
+    // Report every accepted start, even if the same batch also ends the turn.
+    void Promise.resolve()
+      .then(() => onTurnStarted(handle))
+      .catch((error) => {
+        if (activeTurn === handle)
+          finish(error instanceof Error ? error : new Error("Turn start handler failed"), true);
+      });
+  }
+
+  function endTurn(error?: Error) {
+    activeTurn = undefined;
+    for (const rpc of pendingSteers.values())
+      rpc.reject(error ?? new Error("Turn is no longer active"));
+    pendingSteers.clear();
+  }
 
   function finishCancellation() {
     finish(signal?.aborted ? abortError(signal) : undefined, true);
@@ -715,6 +772,8 @@ async function* runConnection(
     clearTimeout(registrationTimeout);
     signal?.removeEventListener("abort", cancel);
     streamClosed?.removeEventListener("abort", cancel);
+    // Revoking confirmation can synchronously invoke the caller's abort listeners.
+    endTurn(error);
     confirmation?.stop();
     if (interrupt && started && !goals?.waiting && child.stdin.writable) {
       // An interrupt can be sent after this consumer has stopped reading.
@@ -726,10 +785,14 @@ async function* runConnection(
         });
         if (line) child.stdin.write(line);
       };
-      // A slow reader can leave a stateful tool call queued behind other events.
+      // A steer can resume a paused reader before buffered tool calls reach the handler.
       if (
         !confirmation &&
-        (retain || commands.size || lines.isPaused() || beforeTurnReply.length)
+        (retain ||
+          commands.size ||
+          lines.isPaused() ||
+          lines.readableLength > 0 ||
+          beforeTurnReply.length)
       ) {
         interruption = connection
           .waitForInterrupt(
@@ -1218,7 +1281,7 @@ async function* runConnection(
       );
     }
     threadId = result.thread.id;
-    if (!threadId) throw new Error("Missing App Server thread ID");
+    if (typeof threadId !== "string" || !threadId) throw new Error("Missing App Server thread ID");
     const checkedRules = brokenRules;
     if (brokenRules || (result.model && (catalogHome || catalogFile))) {
       await checkTurnSettings(result);
@@ -1400,6 +1463,21 @@ async function* runConnection(
   }
 
   function handle(message: Message) {
+    if (("result" in message || "error" in message) && isSteerId(message.id)) {
+      const rpc = pendingSteers.get(message.id);
+      // Ignore late replies before inspecting their payloads.
+      if (!rpc) return;
+      if ("error" in message) rpc.reject(new Error(`${message.id}: ${message.error.message}`));
+      else rpc.resolve(message.result as TurnSteerResponse);
+      pendingSteers.delete(message.id);
+      if (
+        !pendingSteers.size &&
+        !goals?.waiting &&
+        events.readableLength >= events.readableHighWaterMark
+      )
+        lines.pause();
+      return;
+    }
     if ("error" in message) {
       const error =
         (message.id === "config/read" ||
@@ -1457,7 +1535,7 @@ async function* runConnection(
         void startTurn(result).catch(fail);
       } else if (message.id === "turn/start" && !turnId) {
         turnId = (message.result as { turn: { id: string } }).turn.id;
-        if (!turnId) throw new Error("Missing App Server turn ID");
+        if (typeof turnId !== "string" || !turnId) throw new Error("Missing App Server turn ID");
         for (const early of beforeTurnReply) {
           if (!finished) handle(early);
         }
@@ -1556,6 +1634,13 @@ async function* runConnection(
         callbacks.delete(callId);
       }
     }
+    if (
+      (message.method === "turn/started" || message.method === "turn/completed") &&
+      (message.params.threadId !== threadId ||
+        typeof message.params.turn.id !== "string" ||
+        !message.params.turn.id)
+    )
+      return;
     if (!goals?.accept(message, turnId)) return;
     if (message.method === "serverRequest/resolved" && message.params.threadId === threadId) {
       const { requestId } = message.params;
@@ -1567,7 +1652,9 @@ async function* runConnection(
     if (message.method === "turn/started") {
       turnId = message.params.turn.id;
       turnAnnounced = true;
+      if (message.params.turn.status === "inProgress") activate(message.params.threadId, turnId);
     }
+    if (message.method === "turn/completed") endTurn();
     if (trackTools(message, turnId)) {
       for (const call of beforeWait.splice(0)) dispatchTool(call);
     }

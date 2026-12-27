@@ -56,6 +56,7 @@ export function appServerSpy(atSpawn?: () => void) {
         | "thread/unarchive"
         | "thread/delete"
         | "turn/start"
+        | "turn/steer"
         | "account/login/start",
     ) {
       const requests = inputs.flatMap((input) => input.read().trim().split("\n"));

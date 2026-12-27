@@ -59,9 +59,17 @@ function snapshotOptions(
   toolConfirmation: TurnOptions["toolConfirmation"],
   prompts: Pick<TurnOptions, "onUserInput" | "onMcpElicitation"> | undefined,
 ): TurnOptions {
-  const { onNotification, cyberAccessProgram, outputSchema, preserveInputOrder, tools } = options;
+  const {
+    onNotification,
+    onTurnStarted,
+    cyberAccessProgram,
+    outputSchema,
+    preserveInputOrder,
+    tools,
+  } = options;
   return {
     onNotification: onNotification?.bind(options),
+    onTurnStarted: onTurnStarted?.bind(options),
     cyberAccessProgram,
     outputSchema,
     preserveInputOrder,

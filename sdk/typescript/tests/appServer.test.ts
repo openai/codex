@@ -9,7 +9,7 @@ import { CodexCli } from "../src/cli";
 import { Codex } from "../src/codex";
 import type { CodexOptions } from "../src/codexOptions";
 import type { FunctionTool } from "../src/functionTools";
-import { type StructuredRunOptions, TurnFailedError } from "../src/index";
+import { type ActiveTurn, type StructuredRunOptions, TurnFailedError } from "../src/index";
 import { Thread } from "../src/thread";
 import type { TurnOptions } from "../src/turnOptions";
 import type { UserInputHandler, UserInputRequest } from "../src/userInput";
@@ -221,6 +221,7 @@ function pauseStream(receive: (message: unknown) => void) {
 
 it.each([
   "Code Mode",
+  "Code Mode after steering",
   "command",
   "short command",
   "MCP",
@@ -231,9 +232,16 @@ it.each([
 ])("keeps buffered tool state only for the interrupted turn (%s)", async (source) => {
   const { thread, child, receive, start } = fakeServer();
   const controller = new AbortController();
-  const { events } = await thread.runStreamed("Store a value", { signal: controller.signal });
+  let active!: ActiveTurn;
+  const { events } = await thread.runStreamed("Store a value", {
+    signal: controller.signal,
+    onTurnStarted(handle) {
+      active = handle;
+    },
+  });
   await events.next();
   receive(started);
+  await Promise.resolve();
   pauseStream(receive);
   expect(child.stdout.isPaused()).toBe(true);
   const params = {
@@ -257,8 +265,10 @@ it.each([
     const item = { type: "custom_tool_call", name: "exec", call_id: "cell" };
     receive({ method: "rawResponseItem/completed", params: { ...params, item } });
   }
+  const pending = source === "Code Mode after steering" && active.steer("Check the value");
   controller.abort();
   receive({ id: "turn/interrupt", result: {} });
+  if (pending) await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
   const closed = source.startsWith("other") || source === "short command";
   expect(child.stdin.writableEnded).toBe(closed);
@@ -289,6 +299,28 @@ it.each([turn.id, "other"])(
     await thread.close();
   },
 );
+
+it("interrupts only the active turn when its start handler rejects", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  const run = server.thread.run("Continue", {
+    async onTurnStarted() {
+      throw new Error("Consumer failed");
+    },
+  });
+  const rejected = expect(run).rejects.toThrow("Consumer failed");
+  await new Promise(setImmediate);
+  server.receive(started);
+  await new Promise(setImmediate);
+  server.receive({ id: "turn/interrupt", result: {} });
+  await rejected;
+  expect(server.requests.at(-1)).toMatchObject({
+    method: "turn/interrupt",
+    params: { threadId: "thread", turnId: turn.id },
+  });
+  expect(server.child.stdin.writableEnded).toBe(false);
+  await server.thread.close();
+});
 
 it("discards an interrupted connection when the server refuses the interrupt", async () => {
   const server = fakeServer();
@@ -1175,6 +1207,231 @@ it.each([undefined, "1.2.3-alpha.4"])("initializes with SDK build version %s", a
   }
 });
 
+it("redacts a project error even when the pending reply also has a result", async () => {
+  const { thread, child, receive, requests } = fakeServer("thread");
+  child.stdin.prependListener("data", (line: Buffer) => {
+    const { id } = JSON.parse(line.toString());
+    if (id === "config/read") {
+      const error = { message: "Error parsing project config file: private setting" };
+      receive({ id, error, result: null });
+    }
+  });
+  await expect(thread.run("Continue")).rejects.toThrow(
+    new Error("Invalid configuration. Check config.toml and CLI overrides."),
+  );
+  expect(requests.some(({ method }) => method === "turn/start")).toBe(false);
+});
+
+it("steers only the admitted turn and matches concurrent replies by request and turn ID", async () => {
+  const { thread, requests, receive, delayTurnReply } = fakeServer("thread");
+  delayTurnReply();
+  const handles: ActiveTurn[] = [];
+  const { events } = await thread.runStreamed("Hello", {
+    onTurnStarted: (handle) => handles.push(handle),
+  });
+  await events.next();
+  for (const threadId of ["other", ""])
+    receive({ ...started, params: { ...started.params, threadId } });
+  receive({
+    ...started,
+    params: { threadId: "thread", turn: { ...started.params.turn, id: "queued" } },
+  });
+  receive(started);
+  await Promise.resolve();
+  expect(handles).toHaveLength(0);
+  receive({ id: "turn/start", result: { turn: started.params.turn } });
+  expect((await events.next()).value).toEqual({ type: "turn.started" });
+  expect(handles).toHaveLength(1);
+  const { steer } = handles[0]!;
+  await expect(steer(" ")).rejects.toThrow("No prompt");
+  await expect(steer("\u0085")).rejects.toThrow("No prompt");
+  const first = steer([
+    { type: "text", text: "\uFEFFCheck" },
+    { type: "local_image", path: "img.png" },
+    { type: "text", text: "this" },
+  ]);
+  const second = steer("Also check the logs");
+  const [a, b] = requests.filter((request) => request.method === "turn/steer");
+  expect(a!.params).toEqual({
+    threadId: "thread",
+    expectedTurnId: turn.id,
+    input: [
+      { type: "localImage", path: "img.png" },
+      { type: "text", text: "Check\n\nthis", text_elements: [] },
+    ],
+  });
+  receive({ id: b!.id, error: { code: -32601, message: "Steering unavailable" } });
+  receive({ id: a!.id, result: { turnId: "other" } });
+  await expect(second).rejects.toThrow("Steering unavailable");
+  await expect(first).rejects.toThrow("unexpected turn ID");
+  receive(completed);
+  expect((await events.next()).value.type).toBe("turn.completed");
+  expect((await events.next()).done).toBe(true);
+  await expect(steer("Too late")).rejects.toThrow("no longer active");
+});
+
+it("keeps the turn's input order for corrections even if the caller changes the options", async () => {
+  const { thread, requests, receive } = fakeServer();
+  let active!: ActiveTurn;
+  const options = {
+    preserveInputOrder: true,
+    onTurnStarted(handle: ActiveTurn) {
+      active = handle;
+    },
+  };
+  const run = thread.run("Inspect the chart", options);
+  await new Promise(setImmediate);
+  options.preserveInputOrder = false;
+  receive(started);
+  await Promise.resolve();
+  await expect(active.steer([{ type: "text", text: "\uFEFF \u0085" }])).rejects.toThrow(
+    "No prompt",
+  );
+  await expect(active.steer([{ type: "local_image", path: "\ud800" }])).rejects.toThrow(
+    "Invalid Unicode",
+  );
+  const correction = active.steer([
+    { type: "text", text: "\uFEFFCompare" },
+    { type: "local_image", path: "chart.png" },
+    { type: "text", text: "with the previous chart" },
+  ]);
+  const sent = requests.filter((request) => request.method === "turn/steer");
+  expect(sent).toHaveLength(1);
+  receive({ id: sent[0]!.id, result: { turnId: turn.id } });
+  await correction;
+  receive(completed);
+  await run;
+  expect(sent[0]!.params).toEqual({
+    threadId: "thread",
+    expectedTurnId: turn.id,
+    input: [
+      { type: "text", text: "Compare", text_elements: [] },
+      { type: "localImage", path: "chart.png" },
+      { type: "text", text: "with the previous chart", text_elements: [] },
+    ],
+  });
+});
+
+it("ignores late steering replies during an interrupt and on the next prompt", async () => {
+  const { thread, start, requests, receive, delayTurnReply } = fakeServer();
+  const controller = new AbortController();
+  const handles: ActiveTurn[] = [];
+  let late: Promise<unknown> | undefined;
+  controller.signal.addEventListener("abort", () => {
+    late = handles[0]!.steer("Too late").catch((error: unknown) => error);
+  });
+  const onTurnStarted = (handle: ActiveTurn) => handles.push(handle);
+  const run = thread.run("Start", { onTurnStarted, signal: controller.signal });
+  await new Promise(setImmediate);
+  receive(started);
+  receive(command("item/started"));
+  await Promise.resolve();
+  const first = handles[0]!.steer("Use the earlier result");
+  const second = handles[0]!.steer("Check the command");
+  const [a, b] = requests.filter((request) => request.method === "turn/steer");
+  const cancelled = handles[0]!.steer([
+    {
+      type: "text",
+      get text() {
+        controller.abort();
+        return "Cancelled while reading the correction";
+      },
+    },
+  ]);
+  receive({ id: b!.id, result: { turnId: turn.id } });
+  receive({ id: "turn/interrupt", result: {} });
+  await expect(cancelled).rejects.toThrow("no longer active");
+  await expect(first).rejects.toMatchObject({ name: "AbortError" });
+  await expect(second).rejects.toMatchObject({ name: "AbortError" });
+  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  expect(requests.filter((request) => request.method === "turn/steer")).toHaveLength(2);
+  expect(await late).toMatchObject({ message: "Turn is no longer active" });
+
+  delayTurnReply();
+  const next = { ...started.params.turn, id: "t2" };
+  const followUp = thread.run("Read the command output", {
+    onTurnStarted,
+    async onNotification({ method }) {
+      if (method === "turn/started")
+        await handles[1]!.steer([{ type: "local_image", path: "chart.png" }]);
+    },
+  });
+  await new Promise(setImmediate);
+  expect(start).toHaveBeenCalledTimes(1);
+  receive({ id: "turn/start", result: { turn: next } });
+  receive({ method: "turn/started", params: { threadId: "thread", turn: next } });
+  await new Promise(setImmediate);
+  const current = requests.at(-1)!;
+  expect(current.params).toEqual({
+    threadId: "thread",
+    expectedTurnId: next.id,
+    input: [{ type: "localImage", path: "chart.png" }],
+  });
+  receive({ id: a!.id, error: { message: "Old turn ended" } });
+  receive({ id: b!.id, error: null });
+  receive({ id: current.id, result: { turnId: next.id } });
+  receive({ ...completed, params: { threadId: "thread", turn: { ...turn, id: next.id } } });
+  await followUp;
+  await thread.close();
+});
+
+it("rejects a pending steer and the stream on a malformed RPC error", async () => {
+  const { thread, requests, receive } = fakeServer();
+  let active!: ActiveTurn;
+  const { events } = await thread.runStreamed("Hello", {
+    onTurnStarted(turn) {
+      active = turn;
+    },
+  });
+  await events.next();
+  receive(started);
+  await events.next();
+  const pending = active.steer("Check again");
+  receive({ id: requests.at(-1)!.id, error: null });
+  await expect(pending).rejects.toThrow("Invalid App Server message");
+  await expect(events.next()).rejects.toThrow("Invalid App Server message");
+});
+
+it("expires handles and pending replies between goal turns", async () => {
+  const { thread, requests, receive } = fakeServer();
+  const handles: ActiveTurn[] = [];
+  const { events } = await thread.runStreamed("Hello", {
+    onTurnStarted: (handle) => handles.push(handle),
+  });
+  await events.next();
+  receive(started);
+  await events.next();
+  receive({
+    method: "thread/goal/updated",
+    params: { threadId: "thread", turnId: turn.id, goal: { status: "active" } },
+  });
+  const old = handles[0]!;
+  const pending = old.steer("Only for turn one");
+  const late = requests.at(-1)!.id;
+  receive(completed);
+  await expect(pending).rejects.toThrow("no longer active");
+  await expect(old.steer("Between turns")).rejects.toThrow("no longer active");
+  const next = { ...started.params.turn, id: "t2", rootTurnId: turn.id };
+  receive({ method: "turn/started", params: { threadId: "thread", turn: next } });
+  await Promise.resolve();
+  await expect(old.steer("Wrong turn")).rejects.toThrow("no longer active");
+  const current = handles[1]!.steer("Only for turn two");
+  const request = requests.at(-1)!;
+  expect(request.params).toMatchObject({ expectedTurnId: next.id });
+  receive({ id: late, error: { message: "Late rejection" } });
+  receive({ id: late, result: { turnId: turn.id } });
+  receive({ id: request.id, result: { turnId: next.id } });
+  await current;
+  receive({ method: "thread/goal/cleared", params: { threadId: "thread" } });
+  receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { ...next, status: "completed" } },
+  });
+  const types = [];
+  for await (const event of events) types.push(event.type);
+  expect(types).toEqual(["turn.completed", "turn.started", "turn.completed"]);
+});
+
 const requiredCommand = { command: "check", matcher: "^Bash$" };
 const pinnedHook = {
   ...requiredCommand,
@@ -1553,9 +1810,16 @@ it("exposes the page URL and results on streamed web searches", async () => {
   expect(pages).toEqual([{ url, results }]);
 });
 
-it("pauses a slow reader's stream and drains every item in order", async () => {
-  const { thread, child, receive } = fakeServer();
-  const { events } = await thread.runStreamed("Hello");
+it("reads steering replies for a paused reader and drains every item in order", async () => {
+  const { thread, child, receive, requests } = fakeServer();
+  let active!: ActiveTurn;
+  const { events } = await thread.runStreamed("Hello", {
+    onTurnStarted: (handle) => {
+      active = handle;
+    },
+  });
+  await events.next();
+  receive(started);
   await events.next();
   for (let i = 0; i < 100; i++) {
     receive({
@@ -1567,6 +1831,10 @@ it("pauses a slow reader's stream and drains every item in order", async () => {
       },
     });
   }
+  expect(child.stdout.isPaused()).toBe(true);
+  const reply = active.steer("Check the rest");
+  receive({ id: requests.at(-1)!.id, result: { turnId: turn.id } });
+  await reply;
   expect(child.stdout.isPaused()).toBe(true);
   receive(completed);
   for (let i = 0; i < 100; i++) {
@@ -1743,7 +2011,8 @@ it("keeps events before the turn/start reply and waits for shutdown", async () =
   child.on("close", () => {
     closed = true;
   });
-  const result = thread.run("Hello");
+  const handles: ActiveTurn[] = [];
+  const result = thread.run("Hello", { onTurnStarted: (handle) => handles.push(handle) });
   await new Promise(setImmediate);
   receive({ method: "turn/completed", params: { threadId: "other", turn } });
   receive({
@@ -1761,6 +2030,8 @@ it("keeps events before the turn/start reply and waits for shutdown", async () =
   receive(completed);
   receive({ id: "turn/start", result: { turn } });
   await expect(result).resolves.toMatchObject({ finalResponse: "Hi" });
+  expect(handles).toHaveLength(1);
+  await expect(handles[0]!.steer("Missed it")).rejects.toThrow("no longer active");
   expect(closed).toBe(true);
 });
 
@@ -1986,14 +2257,25 @@ it("cancels during preparation without launching a child", async () => {
 it("interrupts the running turn and closes stdin on abort", async () => {
   const { thread, child, requests, receive } = fakeServer();
   const controller = new AbortController();
-  const { events } = await thread.runStreamed("Hello", { signal: controller.signal });
+  let active!: ActiveTurn;
+  const { events } = await thread.runStreamed("Hello", {
+    signal: controller.signal,
+    onTurnStarted: (handle) => {
+      active = handle;
+    },
+  });
+  await events.next();
+  receive(started);
   await events.next();
   // This command returned without yielding a session.
   receive(command("item/started"));
   receive(command("item/completed"));
   receive(commandResult);
   receive({ method: "warning", params: { message: "buffered" } });
+  const pending = active.steer("In flight");
   controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await expect(active.steer("Too late")).rejects.toThrow("no longer active");
   await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
   expect(requests.at(-1)).toMatchObject({ method: "turn/interrupt" });
   expect(child.stdin.writableEnded).toBe(true);
@@ -2577,7 +2859,14 @@ it("closes a pending prompt even when a notification handler is still running", 
   const { thread, receive, requests } = fakeServer();
   const onNotification = jest.fn(() => new Promise<void>(() => {}));
   const onUserInput = jest.fn<UserInputHandler>(() => new Promise(() => {}));
-  const { events } = await thread.runStreamed("Hello", { onUserInput, onNotification });
+  let active!: ActiveTurn;
+  const { events } = await thread.runStreamed("Hello", {
+    onUserInput,
+    onNotification,
+    onTurnStarted(turn) {
+      active = turn;
+    },
+  });
   await events.next();
   const pending = events.next();
   receive(started);
@@ -2586,7 +2875,12 @@ it("closes a pending prompt even when a notification handler is still running", 
   expect(onNotification).toHaveBeenCalledTimes(1);
   const signal = onUserInput.mock.calls[0]![1];
   expect(signal.aborted).toBe(false);
+  const correction = expect(active.steer("Use a light background")).rejects.toThrow(
+    "Turn is no longer active",
+  );
+  expect(requests.at(-1)?.method).toBe("turn/steer");
   await events.return(undefined);
+  await correction;
   expect((await pending).done).toBe(true);
   expect(signal.aborted).toBe(true);
   expect(requests.filter((r) => !r.method)).toEqual([]);
@@ -3792,6 +4086,55 @@ it.each(["granted", "refused", "cancelled"])(
     await server.thread.close();
   },
 );
+
+it("keeps the submitted steering callback and next prompt separate during registration", async () => {
+  const server = fakeServer("thread");
+  const { thread, resume, receive, requests } = server;
+  resume.dynamicToolRegistrations = [];
+  await leaveCommandRunning(server);
+
+  let active!: ActiveTurn;
+  const options = {
+    tools: [new Lookup("current")],
+    onTurnStarted(handle: ActiveTurn) {
+      expect(this).toBe(options);
+      active = handle;
+    },
+  };
+  resume.deferred = true;
+  const lookup = thread.run("Lookup", options);
+  await once(server.child.stdin, "data");
+  expect(requests.at(-1)?.method).toBe("thread/resume");
+  options.onTurnStarted = () => {};
+  thread.queueContext("For the next prompt");
+  receive({
+    id: "thread/resume",
+    result: { thread: { id: thread.id }, dynamicToolRegistrations: [{ name: "lookup" }] },
+  });
+  receive(started);
+  await new Promise(setImmediate);
+  expect(active).toMatchObject({ threadId: thread.id, turnId: turn.id });
+  const correction = active.steer("Use metric units");
+  const request = requests.at(-1)!;
+  expect(request).toMatchObject({
+    method: "turn/steer",
+    params: { input: [{ type: "text", text: "Use metric units" }] },
+  });
+  receive({ id: request.id, result: { turnId: turn.id } });
+  await correction;
+  receive(completed);
+  await lookup;
+
+  const next = thread.run("Continue");
+  await new Promise(setImmediate);
+  expect(requests.at(-1)).toMatchObject({
+    method: "turn/start",
+    params: { input: [{ type: "text", text: "For the next prompt\n\nContinue" }] },
+  });
+  receive(completed);
+  await next;
+  await thread.close();
+});
 
 it("registers a newly enabled tool on the server holding a resumed command", async () => {
   const server = fakeServer("thread");

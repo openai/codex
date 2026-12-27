@@ -74,6 +74,7 @@ export type {
   WebSearchMode,
 } from "./threadOptions";
 export type {
+  ActiveTurn,
   CyberAccessProgram,
   StructuredRunOptions,
   TurnNotification,
