@@ -4,18 +4,20 @@ import type { ThreadTurnsListResponse } from "../../../codex-rs/app-server-proto
 
 type Request = (method: string, params: unknown) => Promise<unknown>;
 
+// IDs returned by thread/start and thread/resume have the standard hyphenated form.
+export const savedThreadId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
 // Match the UUID forms accepted by exec. A missing UUID is a resume error,
 // never a reason to look up a title or silently start another conversation.
 export function canonicalThreadId(value: string): string | null {
   if (/^[0-9a-f]{32}$/i.test(value)) {
     return value.toLowerCase().replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
   }
-  const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
   const id =
     value.startsWith("{") && value.endsWith("}")
       ? value.slice(1, -1)
       : value.replace(/^urn:uuid:/, "");
-  return uuid.test(id) ? id.toLowerCase() : null;
+  return savedThreadId.test(id) ? id.toLowerCase() : null;
 }
 
 /** Like exec resume, look up non-UUID arguments by exact title in this directory. */

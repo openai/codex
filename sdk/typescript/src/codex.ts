@@ -1,3 +1,8 @@
+import type { ThreadArchiveParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadArchiveParams";
+import type { ThreadUnarchiveParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadUnarchiveParams";
+import type { ThreadUnarchiveResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadUnarchiveResponse";
+import { appServerRequest } from "./appServer";
+import { savedThreadId } from "./appServerResume";
 import { CodexOptions } from "./codexOptions";
 import { CodexCli } from "./cli";
 import { Thread } from "./thread";
@@ -36,4 +41,30 @@ export class Codex {
     }
     return new Thread(this.cli, options, id);
   }
+
+  /** Archive a saved thread by UUID, retaining its history for later use. */
+  async archiveThread(id: string): Promise<void> {
+    const params: ThreadArchiveParams = { threadId: requireThreadId(id) };
+    await appServerRequest(this.cli, "thread/archive", params);
+  }
+
+  /** Restore an archived thread so it can be resumed with the same UUID. */
+  async unarchiveThread(id: string): Promise<void> {
+    const params: ThreadUnarchiveParams = { threadId: requireThreadId(id) };
+    const result = await appServerRequest<ThreadUnarchiveResponse>(
+      this.cli,
+      "thread/unarchive",
+      params,
+    );
+    if (result.thread.id !== params.threadId) {
+      throw new Error("App Server restored a different thread");
+    }
+  }
+}
+
+function requireThreadId(id: string): string {
+  if (typeof id !== "string" || !savedThreadId.test(id)) {
+    throw new TypeError("Expected a saved thread UUID");
+  }
+  return id.toLowerCase();
 }

@@ -675,6 +675,31 @@ await thread.run("Implement the fix");
 
 Save `thread.id` after the first turn. A title can become ambiguous after a rename.
 
+### Archiving and restoring a thread
+
+After a turn finishes, use the UUID from `thread.id` to archive a saved thread. Archiving keeps the conversation history. Codex can include spawned subagent threads when archiving and restoring their parent.
+
+Call `close()` on the last handle you used before archiving. This stops any remaining commands and releases in-memory Code Mode values. If the SDK still holds a server open for the thread, `archiveThread()` rejects. To continue later, unarchive the thread in the same Codex home and resume it with the original ID.
+
+```typescript
+const id = thread.id;
+if (id) {
+  await thread.close();
+  await codex.archiveThread(id);
+
+  // Later, when you need the conversation again
+  await codex.unarchiveThread(id);
+  const restored = codex.resumeThread(id);
+  try {
+    console.log((await restored.run("Summarize our progress")).finalResponse);
+  } finally {
+    await restored.close();
+  }
+}
+```
+
+Both methods return `Promise<void>`. They reject session names, invalid IDs, and failed App Server requests. If the App Server falls back to defaults because of invalid configuration, neither method changes the archive state. See the [runnable example](samples/archive_thread.ts).
+
 ### Working directory controls
 
 Codex runs in the current working directory by default. To avoid unrecoverable errors, Codex requires the working directory to be a Git repository. You can skip the Git repository check by passing the `skipGitRepoCheck` option when creating a thread.

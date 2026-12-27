@@ -22,7 +22,13 @@ function toolCall(name: string, args: Record<string, unknown>) {
 
 const itWithBash = process.platform === "win32" ? it.skip : it;
 
-itWithBash.each(["run", "break at turn.completed", "resumeThread", "resume by title"])(
+itWithBash.each([
+  "run",
+  "break at turn.completed",
+  "resumeThread",
+  "resume by title",
+  "a rejected archive",
+])(
   "keeps a command available to write_stdin after %s",
   async (mode) => {
     let sessionId: number;
@@ -88,6 +94,9 @@ itWithBash.each(["run", "break at turn.completed", "resumeThread", "resume by ti
       if (!session) throw new Error(`Expected a running command, got: ${started}`);
       sessionId = Number(session[1]);
 
+      if (mode === "a rejected archive") {
+        await expect(client.archiveThread(thread.id!.toUpperCase())).rejects.toThrow("close()");
+      }
       if (mode === "resumeThread") next = client.resumeThread(thread.id!, options);
       if (mode === "resume by title") next = client.resumeThread("Start the command", options);
       await next.run("Send hello", { signal });

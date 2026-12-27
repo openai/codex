@@ -5,6 +5,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { isDeepStrictEqual, types } from "node:util";
 
+import type { ClientRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ClientRequest";
 import type { InitializeResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/InitializeResponse";
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
@@ -170,6 +171,142 @@ function startupHint(stderr: string): string | undefined {
     return "Check that the Codex binary supports app-server --listen stdio://.";
   }
   return undefined;
+}
+
+function appServerRequests(
+  connection: AppServerConnection,
+  finished: () => boolean,
+  fail: (error: unknown) => void,
+) {
+  // Startup requests are sequential. The server can interleave its own requests at any time.
+  let pending:
+    | { id: string; resolve: (value: unknown) => void; reject: (err: Error) => void }
+    | undefined;
+
+  function encode(message: unknown) {
+    try {
+      return serializeRequest(message) + "\n";
+    } catch (error) {
+      // Keep outgoing serialization errors distinct from malformed incoming messages.
+      fail(error);
+    }
+  }
+
+  function send(message: unknown) {
+    if (finished()) return;
+    const line = encode(message);
+    if (line) connection.child.stdin.write(line);
+  }
+
+  function request(id: string, params: unknown): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      if (finished()) throw new Error("App Server closed during initialization");
+      pending = { id, resolve, reject };
+      send({ method: id, id, params });
+    });
+  }
+
+  function resolve(message: Extract<Message, { result: unknown }>) {
+    if (!pending || message.id !== pending.id) return false;
+    pending.resolve(message.result);
+    pending = undefined;
+    return true;
+  }
+
+  function reject(error?: Error) {
+    // Use the local request ID. Server diagnostics can include sensitive config.
+    pending?.reject(error ?? new Error(`App Server request failed: ${pending.id}`));
+    pending = undefined;
+  }
+
+  async function initialize() {
+    const result = (await request("initialize", {
+      clientInfo: {
+        name: "codex_sdk_ts",
+        version: typeof __CODEX_SDK_VERSION__ === "string" ? __CODEX_SDK_VERSION__ : "0.0.0",
+      },
+      capabilities: { experimentalApi: true },
+    })) as InitializeResponse;
+    connection.stderr = "";
+    send({ method: "initialized" });
+    return result;
+  }
+
+  return { encode, send, request, initialize, resolve, reject };
+}
+
+function isInvalidConfigWarning(message: ServerNotification) {
+  return (
+    message.method === "configWarning" &&
+    message.params.summary === "Invalid configuration; using defaults."
+  );
+}
+
+function launchError(error: unknown) {
+  // Spawn errors can include credentials from the command line.
+  const reason = (error as NodeJS.ErrnoException)?.code;
+  return new Error(`Failed to start App Server${reason ? ` (${reason})` : ""}`);
+}
+
+/** Issue one saved-thread request without starting a turn or taking over a live writer. */
+export async function appServerRequest<T>(
+  cli: CodexCli,
+  method: ClientRequest["method"],
+  params: { threadId: string },
+): Promise<T> {
+  // Local storage operations need no provider login. Only an explicit key
+  // should override the saved account, just as on the first launch for a turn.
+  const apiKey = cli.options.apiKey ? appServerApiKey(cli.options) : undefined;
+  let connection: AppServerConnection;
+  try {
+    const launch = cli.prepareAppServer(process.cwd(), {});
+    connection = new AppServerConnection(cli.startAppServer(launch, apiKey), "");
+  } catch (error) {
+    throw launchError(error);
+  }
+
+  const { send, request, initialize, resolve, reject } = appServerRequests(
+    connection,
+    () => !connection.open,
+    fail,
+  );
+  let initialized = false;
+  function fail(error: unknown) {
+    reject(initialized ? undefined : launchError(error));
+    void connection.close();
+  }
+
+  try {
+    let configError: Error | undefined;
+    connection.attach((message) => {
+      if ("error" in message) {
+        reject(configError);
+      } else if ("result" in message) {
+        resolve(message);
+      } else if ("id" in message) {
+        send({ id: message.id, error: { code: -32601, message: "Unsupported request" } });
+      } else if (isInvalidConfigWarning(message)) {
+        configError = new Error(invalidConfig);
+      }
+    }, fail);
+    await initialize();
+    initialized = true;
+    // Startup warnings follow the initialize reply. Wait for them before login
+    // or changing a saved thread with fallback storage settings.
+    const settings = (await request("config/read", {
+      includeLayers: false,
+      excludeOrigins: true,
+    })) as ConfigReadResponse;
+    if (configError) throw configError;
+    if (apiKey) await authenticateAppServer(apiKey, request, settings);
+    await cli.closingWriters.get(params.threadId);
+    if (cli.idleServers.has(params.threadId)) {
+      throw new Error("Call close() on the last thread handle before changing its archive state.");
+    }
+    return (await request(method, params)) as T;
+  } finally {
+    await connection.close();
+  }
 }
 
 /** A command and its unread output belong to the server that started it. */
@@ -488,33 +625,11 @@ async function* runConnection(
   let registrationTimeout: NodeJS.Timeout | undefined;
   let finalEvent: ThreadEvent | ServerTurnNotification | undefined;
   let interruption: Promise<void> | undefined;
-  // Startup requests are sequential. The server can interleave its own requests at any time.
-  let pending:
-    | { id: string; resolve: (value: unknown) => void; reject: (err: Error) => void }
-    | undefined;
-
-  function encode(message: unknown) {
-    try {
-      return serializeRequest(message) + "\n";
-    } catch (error) {
-      // Keep outgoing serialization errors distinct from malformed incoming messages.
-      fail(error);
-    }
-  }
-
-  function send(message: unknown) {
-    if (finished) return;
-    const line = encode(message);
-    if (line) child.stdin.write(line);
-  }
-
-  function request(id: string, params: unknown): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      if (finished) throw new Error("App Server closed during initialization");
-      pending = { id, resolve, reject };
-      send({ method: id, id, params });
-    });
-  }
+  const { encode, send, request, initialize, resolve, reject } = appServerRequests(
+    connection,
+    () => finished,
+    fail,
+  );
 
   function finishCancellation() {
     finish(signal?.aborted ? abortError(signal) : undefined, true);
@@ -598,7 +713,7 @@ async function* runConnection(
     cancelCallbacks();
     finished = true;
     goals?.close();
-    pending?.reject(error ?? new Error("App Server closed"));
+    reject(error ?? new Error("App Server closed"));
     // Destroying a Readable drops unread items. Only the caller can discard
     // accepted events. Server errors follow the last event in the queue.
     if (interrupt && error) events.destroy(error);
@@ -658,16 +773,8 @@ async function* runConnection(
   }
 
   async function start() {
-    const { codexHome, userAgent } = (await request("initialize", {
-      clientInfo: {
-        name: "codex_sdk_ts",
-        version: typeof __CODEX_SDK_VERSION__ === "string" ? __CODEX_SDK_VERSION__ : "0.0.0",
-      },
-      capabilities: { experimentalApi: true },
-    })) as InitializeResponse;
+    const { codexHome, userAgent } = await initialize();
     initialized = true;
-    connection.stderr = "";
-    send({ method: "initialized" });
     if (confirmation) await confirmation.isolate(request);
     if (lookup) {
       if (!codexHome || codexHome !== lookup.codexHome) throw new Error(invalidConfig);
@@ -1230,10 +1337,8 @@ async function* runConnection(
       throw error;
     }
     if ("result" in message) {
-      if (pending && message.id === pending.id) {
-        pending.resolve(message.result);
-        pending = undefined;
-      } else if (
+      if (resolve(message)) return;
+      if (
         !lookup &&
         !started &&
         message.id === (threadId !== null ? "thread/resume" : "thread/start")
@@ -1339,12 +1444,7 @@ async function* runConnection(
           return;
       }
       // Don't run with fallback policies or expose TOML lines in diagnostics.
-      if (
-        message.method === "configWarning" &&
-        message.params.summary === "Invalid configuration; using defaults."
-      ) {
-        throw new Error(invalidConfig);
-      }
+      if (isInvalidConfigWarning(message)) throw new Error(invalidConfig);
       // Match exec's refusal to run without the user's command rules. App Server
       // reports this as a startup warning and provides no structured error code.
       if (

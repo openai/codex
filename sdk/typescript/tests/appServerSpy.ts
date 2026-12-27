@@ -52,6 +52,8 @@ export function appServerSpy(atSpawn?: () => void) {
         | "thread/start"
         | "thread/resume"
         | "thread/list"
+        | "thread/archive"
+        | "thread/unarchive"
         | "turn/start"
         | "account/login/start",
     ) {
