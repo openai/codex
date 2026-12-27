@@ -1299,6 +1299,8 @@ async fn status_renders_unlimited_rounded_or_available_credits() {
         (true, true, None, "Unlimited"),
         (false, true, None, "Unlimited"),
         (true, false, Some("12.5"), "13 credits"),
+        (true, false, Some("0.25"), "<1 credit"),
+        (true, false, Some("0.75"), "<1 credit"),
         (true, false, None, "Available"),
         (true, false, Some(""), "Available"),
         (true, false, Some("0"), "Available"),
@@ -1817,7 +1819,7 @@ async fn status_snapshot_includes_credits_and_limits() {
         credits: Some(CreditsSnapshot {
             has_credits: true,
             unlimited: false,
-            balance: None,
+            balance: Some("0.25".to_string()),
         }),
         individual_limit: None,
         spend_control_reached: None,

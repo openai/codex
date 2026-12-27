@@ -462,8 +462,7 @@ pub(crate) fn format_status_limit_summary(percent_remaining: f64) -> String {
 }
 
 /// Formats the value of the workspace credits field when available.
-/// Unlimited credits are shown explicitly; finite credits show their rounded
-/// balance or `Available` when the balance is hidden.
+/// Show sub-credit balances as less than one and hide unavailable amounts.
 fn credit_status_value(credits: &CreditsSnapshotDisplay) -> Option<String> {
     if credits.unlimited {
         return Some("Unlimited".to_string());
@@ -475,10 +474,7 @@ fn credit_status_value(credits: &CreditsSnapshotDisplay) -> Option<String> {
         .balance
         .as_deref()
         .and_then(format_credit_balance)
-        .map_or_else(
-            || "Available".to_string(),
-            |display_balance| format!("{display_balance} credits"),
-        );
+        .unwrap_or_else(|| "Available".to_string());
     Some(value)
 }
 
@@ -491,15 +487,18 @@ fn format_credit_balance(raw: &str) -> Option<String> {
     if let Ok(int_value) = trimmed.parse::<i64>()
         && int_value > 0
     {
-        return Some(int_value.to_string());
+        return Some(format!("{int_value} credits"));
     }
 
     if let Ok(value) = trimmed.parse::<f64>()
         && value.is_finite()
         && value > 0.0
     {
+        if value < 1.0 {
+            return Some("<1 credit".to_string());
+        }
         let rounded = value.round() as i64;
-        return Some(rounded.to_string());
+        return Some(format!("{rounded} credits"));
     }
 
     None
