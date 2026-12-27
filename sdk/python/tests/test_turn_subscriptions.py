@@ -282,6 +282,7 @@ def test_both_handles_observe_failure_and_release_state(failure):
             "additionalDetails": "private diagnostic",
         },
         {"message": "limit reached", "codexErrorInfo": "usageLimitExceeded"},
+        {"message": "sign in again", "codexErrorInfo": "unauthorized"},
         None,
     ],
 )

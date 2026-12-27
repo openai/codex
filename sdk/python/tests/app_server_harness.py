@@ -101,10 +101,10 @@ class MockSseResponse:
 
 
 class MockResponsesServer:
-    """Local HTTP server that records `/v1/responses` requests and returns SSE."""
+    """Record `/v1/responses` requests and return queued streams or HTTP errors."""
 
     def __init__(self) -> None:
-        self._responses: queue.Queue[MockSseResponse] = queue.Queue()
+        self._responses: queue.Queue[MockSseResponse | tuple[int, Json]] = queue.Queue()
         self._requests: list[CapturedResponsesRequest] = []
         self._requests_lock = threading.Lock()
         self._server = _ResponsesHttpServer(("127.0.0.1", 0), _ResponsesHandler, self)
@@ -146,6 +146,10 @@ class MockResponsesServer:
                 delay_between_events_s=delay_between_events_s,
             )
         )
+
+    def enqueue_error(self, status: int, error_type: str) -> None:
+        """Return a provider error before the response stream opens."""
+        self._responses.put((status, {"error": {"type": error_type, "message": "Provider failed"}}))
 
     def enqueue_assistant_message(self, text: str, *, response_id: str = "resp-1") -> None:
         """Queue a completed assistant-message model response."""
@@ -199,7 +203,7 @@ class MockResponsesServer:
         with self._requests_lock:
             self._requests.append(request)
 
-    def _next_response(self) -> MockSseResponse:
+    def _next_response(self) -> MockSseResponse | tuple[int, Json]:
         """Return the next queued SSE response or fail the HTTP request."""
         return self._responses.get_nowait()
 
@@ -308,7 +312,7 @@ class _ResponsesHandler(BaseHTTPRequestHandler):
         self.send_error(404, f"unexpected GET {self.path}")
 
     def do_POST(self) -> None:
-        """Serve queued SSE responses for `/v1/responses` requests."""
+        """Serve queued responses for `/v1/responses` requests."""
         length = int(self.headers.get("content-length", "0"))
         body = self.rfile.read(length)
         if self.path.endswith("/analytics/codex/turn-costs"):
@@ -324,7 +328,12 @@ class _ResponsesHandler(BaseHTTPRequestHandler):
         try:
             response = self.server.mock._next_response()
         except queue.Empty:
-            self.send_error(500, "no queued SSE response")
+            self.send_error(500, "no queued response")
+            return
+
+        if isinstance(response, tuple):
+            status, payload = response
+            self._send_json(payload, status=status)
             return
 
         self.send_response(200)
@@ -336,10 +345,10 @@ class _ResponsesHandler(BaseHTTPRequestHandler):
             if response.delay_between_events_s:
                 time.sleep(response.delay_between_events_s)
 
-    def _send_json(self, payload: Json) -> None:
+    def _send_json(self, payload: Json, *, status: int = 200) -> None:
         """Write one JSON response."""
         body = json.dumps(payload).encode("utf-8")
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
         self.end_headers()

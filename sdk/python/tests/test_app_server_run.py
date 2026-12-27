@@ -17,8 +17,8 @@ from app_server_helpers import (
     assistant_message_with_phase,
 )
 
-from openai_codex import AsyncCodex, Codex
-from openai_codex.generated.v2_all import MessagePhase
+from openai_codex import AsyncCodex, Codex, TurnFailedError, is_retryable_error
+from openai_codex.generated.v2_all import ErrorNotification, MessagePhase, TurnCompletedNotification
 
 
 def test_sync_thread_run_uses_mock_responses(
@@ -331,6 +331,34 @@ def test_thread_run_raises_when_real_app_server_reports_failed_turn(tmp_path) ->
             thread = codex.thread_start()
             with pytest.raises(RuntimeError, match="boom from mock model"):
                 thread.run("trigger failure")
+
+
+@pytest.mark.parametrize(
+    ("status", "error_type"),
+    [(401, "invalid_api_key"), (429, "usage_limit_reached"), (503, "unavailable")],
+)
+def test_provider_error_matches_stream_and_run(tmp_path, status, error_type) -> None:
+    """A failed turn must preserve the provider classification without retrying the turn."""
+    with AppServerHarness(tmp_path) as harness:
+        harness.responses.enqueue_error(status, error_type)
+        harness.responses.enqueue_error(status, error_type)
+        with Codex(config=harness.app_server_config()) as codex:
+            thread = codex.thread_start()
+            events = list(thread.turn("stream").stream())
+            with pytest.raises(TurnFailedError) as caught:
+                thread.run("run")
+
+        assert len(harness.responses.requests()) == 2
+
+    (failure,) = [e.payload for e in events if isinstance(e.payload, ErrorNotification)]
+    (completed,) = [e.payload for e in events if isinstance(e.payload, TurnCompletedNotification)]
+    assert not failure.will_retry
+    assert not is_retryable_error(caught.value)
+    # Older servers classify some HTTP failures as "other". Preserve what the server sent.
+    assert failure.error.codex_error_info is not None
+    assert completed.turn.error == failure.error
+    assert caught.value.error is not None
+    assert caught.value.error.codex_error_info == failure.error.codex_error_info
 
 
 def test_final_answer_phase_survives_real_app_server_mapping(tmp_path) -> None:
