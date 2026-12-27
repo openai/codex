@@ -395,6 +395,7 @@ return a handle.
 - `turn(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None) -> TurnHandle`
 - `read(*, include_turns: bool = False) -> ThreadReadResponse`
 - `set_name(name: str) -> ThreadSetNameResponse`
+- `add_context(text: str) -> None`
 - `compact() -> ThreadCompactStartResponse`
 
 ### AsyncThread
@@ -403,6 +404,7 @@ return a handle.
 - `turn(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None) -> Awaitable[AsyncTurnHandle]`
 - `read(*, include_turns: bool = False) -> Awaitable[ThreadReadResponse]`
 - `set_name(name: str) -> Awaitable[ThreadSetNameResponse]`
+- `add_context(text: str) -> Awaitable[None]`
 - `compact() -> Awaitable[ThreadCompactStartResponse]`
 
 `run(...)` is the common-case convenience path. It accepts the same input and
@@ -738,6 +740,40 @@ deprecated; download remote images and pass their local paths with `LocalImageIn
 
 Use a plain `str` as shorthand for `TextInput(...)` anywhere a turn input is accepted:
 `thread.run("...")`, `thread.turn("...")`, and `turn.steer("...")`.
+
+### Add context between turns
+
+Use `thread.add_context(text)` to give Codex information for the next turn
+without asking for a response. It appends nonblank text to the thread's model
+history immediately. Each call returns `None` after the runtime accepts it.
+
+```python
+from openai_codex import Codex
+
+with Codex() as codex:
+    thread = codex.thread_start(developer_instructions="Summarize build results briefly.")
+    thread.run("What should I check before deploying?")
+    thread.add_context("Build 42 passed all tests.")
+    thread.add_context("Staging deployment failed a health check.")
+    print(thread.run("Is this build ready to deploy?").final_response)
+```
+
+With `AsyncThread`, use `await thread.add_context(text)`. Wait for each call
+to finish before adding more context or starting the next turn. The SDK
+raises `InvalidRequestError` if it detects an active turn. The idle check and
+append are separate requests, so avoid concurrent writes or compaction on the
+same thread. To send untrusted input that starts or joins a turn, use
+[`ExternalMessage`](#externalmessage).
+
+Codex receives the text as tool output named `add_context`, below user and
+developer instructions. It cannot grant approval. Use `developer_instructions`
+for trusted application instructions and keep external data out of that field.
+
+The text creates no visible turn in `thread.read(include_turns=True)`, but
+it can reach later model requests and persist when you resume a saved thread.
+Use `thread_start(ephemeral=True)` to avoid saving the thread. Tool output
+limits and context compaction can truncate or remove text. A cancelled await
+or lost response can leave the append in progress. Retrying can duplicate it.
 
 ### ExternalMessage
 

@@ -796,6 +796,14 @@ class Thread:
     def set_name(self, name: str) -> ThreadSetNameResponse:
         return self._client.thread_set_name(self.id, name)
 
+    def add_context(self, text: str) -> None:
+        """Append untrusted text to an idle thread without starting a turn.
+
+        The text has tool-level authority and can persist across turns and resumes.
+        Wait for any active turn to finish before calling this method.
+        """
+        self._client.thread_add_context(self.id, text)
+
     def compact(self) -> ThreadCompactStartResponse:
         return self._client.thread_compact(self.id)
 
@@ -953,6 +961,15 @@ class AsyncThread:
     async def set_name(self, name: str) -> ThreadSetNameResponse:
         await self._codex._ensure_initialized(self._generation)
         return await self._codex._client.thread_set_name(self.id, name)
+
+    async def add_context(self, text: str) -> None:
+        """Append untrusted text to an idle thread without starting a turn.
+
+        The text has tool-level authority and can persist across turns and resumes.
+        Wait for any active turn to finish before calling this method.
+        """
+        await self._codex._ensure_initialized(self._generation)
+        await self._codex._client.thread_add_context(self.id, text)
 
     async def compact(self) -> ThreadCompactStartResponse:
         await self._codex._ensure_initialized(self._generation)

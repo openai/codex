@@ -224,6 +224,7 @@ def test_events_or_failure_before_turn_start_returns(monkeypatch, async_api, low
     if outcome == "joined":
         assert original.run().items == [earlier.payload.item, events[0].payload.item]
     assert client._router._turn_states == {}
+    assert not client._router.has_active_turn("thread-1")
 
 
 def test_pending_join_starts_at_request_while_original_handle_finishes():
@@ -524,6 +525,10 @@ def test_cancellation_releases_turn_before_and_after_start_reply(monkeypatch):
                 await reader
             await stream.aclose()
             assert client._sync._router._turn_states == {}
+            # Cancelling a reader does not end the server's turn.
+            assert client._sync._router.has_active_turn("thread-1")
+            client._sync._router.route_notification(turn_events(client._sync)[-1])
+            assert not client._sync._router.has_active_turn("thread-1")
         finally:
             client.unregister_turn_notifications("turn-1")
 
@@ -533,6 +538,7 @@ def test_cancellation_releases_turn_before_and_after_start_reply(monkeypatch):
         reader = asyncio.create_task(anext(stream))
         await asyncio.sleep(0)
         executor.submit(lambda: None).result(timeout=2)
+        assert client._sync._router.has_active_turn("thread-1")
         client.unregister_turn_notifications("turn-1")
         client.register_turn_notifications("turn-1")
         client._sync._router.route_notification(events[0])

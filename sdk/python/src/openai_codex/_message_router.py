@@ -169,6 +169,8 @@ class MessageRouter:
         self._global_readers: dict[asyncio.AbstractEventLoop, deque[Future[None]]] = {}
         self._turn_condition = threading.Condition(self._lock)
         self._turn_states: dict[str, _TurnState] = {}
+        # A turn can outlive its handle, even before app-server reports it active.
+        self._active_turns: dict[str, _TurnState] = {}
         self._turn_notifications: dict[str, _TurnSubscription] = {}
         self._pending_turn_requests: dict[str, BaseException | None] = {}
         self._goal_operations: dict[str, _GoalOperationState] = {}
@@ -310,6 +312,10 @@ class MessageRouter:
             raise RuntimeError(f"login {login_id!r} is not registered for waiting")
         return self._next_notification(login_queue)
 
+    def has_active_turn(self, thread_id: str) -> bool:
+        with self._lock:
+            return thread_id in self._active_turns
+
     @contextmanager
     def pending_turn(self, thread_id: str) -> Generator[dict[str, int], None, None]:
         """Buffer events from the point a turn/start request is sent."""
@@ -334,14 +340,16 @@ class MessageRouter:
         with self._lock:
             state = self._turn_states.setdefault(turn_id, _TurnState(turn_id, thread_id))
             state.thread_id = thread_id
-            if not for_handle and turn_id in self._turn_notifications:
-                return _TurnRegistration(self._turn_notifications[turn_id], created=False)
             if not state.completed and (err := self._pending_turn_requests[thread_id]) is not None:
                 state.events[state.next_event] = err
                 state.next_event += 1
                 state.completed = True
                 state.wake_async_readers()
                 self._turn_condition.notify_all()
+            if not state.completed:
+                self._active_turns[thread_id] = state
+            if not for_handle and turn_id in self._turn_notifications:
+                return _TurnRegistration(self._turn_notifications[turn_id], created=False)
             subscription = _TurnSubscription(self, state, cursors.get(turn_id, 0))
             if not for_handle:
                 self._turn_notifications[turn_id] = subscription
@@ -382,6 +390,8 @@ class MessageRouter:
             del state.events[state.first_event]
             state.first_event += 1
         if not state.subscribers and self._turn_states.get(state.id) is state:
+            # The active turn can outlive the last reader and its event loop.
+            state.input_loop = None
             del self._turn_states[state.id]
 
     def register_turn(self, turn_id: str, *, allow_new: bool = True) -> _TurnRegistration:
@@ -547,6 +557,10 @@ class MessageRouter:
             state.next_event += 1
             if notification.method == "turn/completed":
                 state.completed = True
+                if thread_id is not None:
+                    active = self._active_turns.get(thread_id)
+                    if active and active.id == turn_id:
+                        self._active_turns.pop(thread_id, None)
                 if self.user_input and thread_id:
                     self.user_input.cancel(thread_id, turn_id)
             self._prune_turn_events(state)
@@ -564,6 +578,7 @@ class MessageRouter:
                 self.user_input.cancel()
             response_waiters = list(self._response_waiters.values())
             self._response_waiters.clear()
+            self._active_turns.clear()
             # Fail the queue before an async caller can replace it with a shared completion.
             for login_id, login_queue in list(self._login_notifications.items()):
                 login_queue.put(exc)

@@ -357,6 +357,10 @@ class AsyncCodexClient:
         """Rename a thread using the wrapped sync client."""
         return await self._call_sync(self._sync.thread_set_name, thread_id, name)
 
+    async def thread_add_context(self, thread_id: str, text: str) -> None:
+        """Append context through the wrapped sync client."""
+        await self._call_sync(self._sync.thread_add_context, thread_id, text)
+
     async def thread_compact(self, thread_id: str) -> ThreadCompactStartResponse:
         """Start thread compaction using the wrapped sync client."""
         return await self._call_sync(self._sync.thread_compact, thread_id)

@@ -128,6 +128,7 @@ def test_late_answers_cannot_escape(action):
     if action in ("abandon", "timeout"):
         assert replies.get(timeout=10) == {"id": 0, "result": {"answers": {}}}
     assert replies.empty()
+    assert client._router.has_active_turn("t") is (action not in ("complete", "fail"))
     sub.cursor.close()
 
 
@@ -180,7 +181,7 @@ def test_async_timeout_cancels_callback_and_ignores_late_value():
                 cancelled.set()
                 return {"format": "CSV"}
 
-        _, sub, inputs, reply, replies = setup_route(handler, timeout=1, asynchronous=True)
+        client, sub, inputs, reply, replies = setup_route(handler, timeout=1, asynchronous=True)
         sub.cursor.activate_user_input()
         inputs.dispatch(message(), reply)
         await asyncio.wait_for(cancelled.wait(), 10)
@@ -190,6 +191,8 @@ def test_async_timeout_cancels_callback_and_ignores_late_value():
         }
         assert replies.empty()
         sub.cursor.close()
+        assert client._router.has_active_turn("t")
+        assert sub.cursor._state.input_loop is None
 
     asyncio.run(scenario())
 

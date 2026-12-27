@@ -471,6 +471,7 @@ def test_old_thread_and_turn_cannot_send_input_to_another_server() -> None:
         async def reject_stale_requests():
             for method in (
                 thread.read,
+                partial(thread.add_context, "private"),
                 partial(thread.run, "private"),
                 handle.interrupt,
                 partial(handle.steer, "private"),

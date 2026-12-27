@@ -50,6 +50,7 @@ from .generated.v2_all import (
     ThreadGoalClearResponse,
     ThreadGoalSetResponse,
     ThreadGoalStatus,
+    ThreadInjectItemsResponse,
     ThreadListParams as V2ThreadListParams,
     ThreadListResponse,
     ThreadReadResponse,
@@ -797,6 +798,39 @@ class CodexClient:
             {"threadId": thread_id, "name": name},
             response_model=ThreadSetNameResponse,
         )
+
+    def thread_add_context(self, thread_id: str, text: str) -> None:
+        """Append a standalone tool output to an idle thread's model history."""
+        if not isinstance(text, str):
+            raise TypeError("context must be a string")
+        if not text.strip():
+            raise ValueError("context must not be blank")
+
+        # Injecting during an active turn can trigger another model request.
+        # Serialize the idle check and append with turn starts on this client.
+        with self._thread_start_lock(thread_id) as router:
+            if (
+                router.has_goal(thread_id)
+                or router.has_active_turn(thread_id)
+                or not isinstance(
+                    self._thread_read(router, thread_id, include_turns=False).thread.status.root,
+                    IdleThreadStatus,
+                )
+            ):
+                raise InvalidRequestError(
+                    -32600, f"thread must be idle before adding context: {thread_id}"
+                )
+            self._request(
+                router,
+                "thread/inject_items",
+                {
+                    "threadId": thread_id,
+                    "items": [
+                        {"type": "function_call_output", "name": "add_context", "output": text}
+                    ],
+                },
+                response_model=ThreadInjectItemsResponse,
+            )
 
     def thread_compact(self, thread_id: str) -> ThreadCompactStartResponse:
         return self.request(
