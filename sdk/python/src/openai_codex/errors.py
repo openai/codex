@@ -27,6 +27,10 @@ class JsonRpcError(CodexError):
         self.message = message
         self.data = data
 
+    def __reduce__(self) -> tuple[type[JsonRpcError], tuple[int, str, Any], dict[str, Any]]:
+        # Exception.args holds only the formatted message. Pickle needs the original arguments.
+        return type(self), (self.code, self.message, self.data), self.__dict__
+
 
 class TransportClosedError(CodexError):
     """Raised when the Codex transport closes unexpectedly."""
