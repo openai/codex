@@ -538,6 +538,62 @@ passed to `run(...)` or `turn(...)` applies to that turn and subsequent turns.
 A `thread.turn(...)` handle receives events from when the call sends its request.
 Other handles start when they join; use `thread.read(include_turns=True)` for earlier history.
 
+### Track subagent activity
+
+Use `turn.subagent_events()` to follow the subagent updates that reach a parent turn.
+The same method supports `async for` on an `AsyncTurnHandle`.
+
+```python
+from openai_codex import Codex, CodexConfig
+from openai_codex.types import CollabAgentStatus
+
+with Codex(CodexConfig(experimental_api=False)) as codex:
+    thread = codex.thread_start()
+    turn = thread.turn("Ask a subagent to summarize this project and wait for it.")
+    for event in turn.subagent_events(include_child_messages=True):
+        print(event.agent_thread_id, event.activity, event.tool, event.tool_status)
+        if event.agent_status == CollabAgentStatus.completed and event.message is not None:
+            print(event.message)
+        for message in event.child_messages:
+            print(message.turn_id, message.text)
+```
+
+Each `SubagentEvent` identifies the parent item with `item_id`. Lifecycle items
+report `activity` and `agent_path`. Collaboration calls report `tool` and
+`tool_status` for each target. A completed spawn call can have an
+`agent_status` of `pendingInit`. The child's last reported state and any
+result or error text appear in `agent_status` and `message`.
+
+A call without a known target yields one update with `agent_thread_id=None`.
+The SDK skips items without an item ID and lifecycle updates without an
+agent thread ID. Other missing or unrecognized values are `None`. Identical
+updates for the same item and agent are emitted once. A turn may report only
+part of a lifecycle, or no subagent activity at all. The SDK does not subscribe
+to child threads, so child tokens and final messages are not guaranteed.
+
+By default, the iterator only reads parent notifications. With
+`include_child_messages=True`, a reported child completion also triggers a
+`thread/read` for a child observed starting on this turn. This can delay the
+next event. The SDK checks the child and parent thread IDs and returns new
+assistant messages in `event.child_messages` as a tuple of `SubagentMessage`
+objects with `turn_id`, `item_id`, `text`, and `phase`. These are saved
+messages, separate from the tool's `message`, which may contain the same text.
+
+The SDK includes completed child turns rooted at the current parent turn.
+For histories without root IDs, it accepts only a single turn. If the read
+is rejected or the history is unavailable, incomplete, or ambiguous, the
+parent update still arrives. The SDK does not poll for late messages.
+History reads use the original turn's connection. If that connection closes,
+an attempted read raises `TransportClosedError` even if the client has reconnected.
+
+Choose one consumer per handle. `subagent_events()` consumes `stream()`,
+including the parent's completion, and discards unrelated notifications.
+Use `run()` when you need the parent's result or `stream()` for all notifications.
+The filtered iterator ends on parent completion, including failure or
+interruption. Transport errors propagate. If you stop early, use
+`contextlib.closing` or `contextlib.aclosing` to release the subscription.
+Closing the iterator leaves the turn running.
+
 ### TurnHandle
 
 - `steer(input: str | Input) -> TurnSteerResponse`

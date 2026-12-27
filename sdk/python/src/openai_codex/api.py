@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import aclosing, closing, suppress
 from dataclasses import dataclass, field
 from typing import AsyncGenerator, AsyncIterator, Generator, Iterator, cast, overload
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ._approval_mode import (
     ApprovalMode as ApprovalMode,
@@ -45,10 +45,15 @@ from ._run import (
     _collect_turn_result,
 )
 from ._sandbox import Sandbox as Sandbox, _sandbox_mode, _sandbox_policy
+from ._subagents import (
+    SubagentEvent as SubagentEvent,
+    SubagentMessage as SubagentMessage,
+    _SubagentTracker,
+)
 from ._user_input import AsyncUserInputHandler, UserInput, UserInputHandler
 from .async_client import AsyncCodexClient
 from .client import CodexClient, CodexConfig, _turn_completion
-from .errors import TransportClosedError
+from .errors import JsonRpcError, TransportClosedError
 from .generated.v2_all import (
     ApiKeyLoginAccountParams,
     GetAccountParams,
@@ -947,6 +952,24 @@ class TurnHandle:
     def __post_init__(self) -> None:
         self._subscription = self._client._subscribe_turn_notifications(self.id)
 
+    def subagent_events(
+        self, *, include_child_messages: bool = False
+    ) -> Generator[SubagentEvent, None, None]:
+        """Consume parent updates, optionally reading completed messages from new children."""
+        tracker = _SubagentTracker(self.thread_id, self.id)
+        stream = cast(Generator[Notification, None, None], self.stream())
+        with closing(stream) as events:
+            for event in events:
+                for update in tracker.observe(event):
+                    if include_child_messages and (child := tracker.child_to_read(update)):
+                        with suppress(JsonRpcError, ValidationError):
+                            # Buffered events can outlive the connection that supplied the child ID.
+                            response = self._client._thread_read(
+                                self._subscription._router, child, include_turns=True
+                            )
+                            update = tracker.with_messages(update, response.thread)
+                    yield update
+
     def steer(self, input: Input | str) -> TurnSteerResponse:
         """Send additional user input to this active turn."""
         return self._client.turn_steer(
@@ -999,6 +1022,27 @@ class AsyncTurnHandle:
 
     def __post_init__(self) -> None:
         self._subscription = self._codex._client._subscribe_turn_notifications(self.id)
+
+    async def subagent_events(
+        self, *, include_child_messages: bool = False
+    ) -> AsyncGenerator[SubagentEvent, None]:
+        """Consume parent updates, optionally reading completed messages from new children."""
+        tracker = _SubagentTracker(self.thread_id, self.id)
+        stream = cast(AsyncGenerator[Notification, None], self.stream())
+        async with aclosing(stream) as events:
+            async for event in events:
+                for update in tracker.observe(event):
+                    if include_child_messages and (child := tracker.child_to_read(update)):
+                        with suppress(JsonRpcError, ValidationError):
+                            client = self._codex._client
+                            response = await client._call_sync(
+                                client._sync._thread_read,
+                                self._subscription._router,
+                                child,
+                                include_turns=True,
+                            )
+                            update = tracker.with_messages(update, response.thread)
+                    yield update
 
     async def steer(self, input: Input | str) -> TurnSteerResponse:
         """Send additional user input to this active turn."""
