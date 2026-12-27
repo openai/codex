@@ -2,6 +2,7 @@ import { mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, jest } from "@jest/globals";
 
+import type { JsonValue } from "../../../codex-rs/app-server-protocol/schema/typescript/serde_json/JsonValue";
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
 import {
   appServerApiKey,
@@ -51,6 +52,39 @@ it("gives provider helpers only a matching key already in the environment", asyn
       false,
     );
   }
+});
+
+it("keeps the login key private for GCP unless the caller configures a helper", async () => {
+  const settings = { config: { model_provider: "gcp" } } as ConfigReadResponse;
+  const needsKey = () =>
+    providerNeedsEnvironmentKey(configuredProvider(settings), "login", { CODEX_API_KEY: "login" });
+  expect(await needsKey()).toBe(false);
+  settings.config.model_providers = { gcp: { auth: { command: "custom-helper" } } };
+  expect(await needsKey()).toBe(true);
+});
+
+it("keeps a matching key for Bedrock refresh only when AWS can run it", async () => {
+  const auth_refresh = {
+    command: "aws",
+    args: ["configure", "export-credentials", "--profile", "renew"],
+  };
+  const settings = { config: { model_provider: "amazon-bedrock" } } as ConfigReadResponse;
+  const needsKey = (env: NodeJS.ProcessEnv, profile?: string, name = "amazon-bedrock") => {
+    const aws = { auth_refresh, profile };
+    settings.config.model_providers = {
+      "amazon-bedrock": { aws },
+      custom: { name: "Custom", aws },
+    };
+    return providerNeedsEnvironmentKey(configuredProvider(settings, name), "login", env);
+  };
+  const env = { CODEX_API_KEY: "login" };
+  expect(await needsKey(env)).toBe(true);
+  expect(await needsKey(env, undefined, "custom")).toBe(false);
+  expect(await needsKey({})).toBe(false);
+  expect(await needsKey({ CODEX_API_KEY: "other" })).toBe(false);
+  const direct = { ...env, AWS_BEARER_TOKEN_BEDROCK: "token" };
+  expect(await needsKey(direct)).toBe(false);
+  expect(await needsKey(direct, "team")).toBe(true);
 });
 
 function mcpConfig(server: object, project: object = {}) {
@@ -183,7 +217,7 @@ it("requires an effective server lookup before exporting a required plugin key",
     codexHome,
     request,
     directory: dir,
-    read: async () => active,
+    read: async (): Promise<JsonValue> => active,
   };
   const needsKey = (key = "login") =>
     providerNeedsEnvironmentKey(
@@ -213,6 +247,35 @@ it("requires an effective server lookup before exporting a required plugin key",
   settings.config.plugins = { [id]: {}, "aaa@test": {} };
   expect(await needsKey()).toBe(false);
   settings.config.plugins = { [id]: {}, "aaa@test": { enabled: false } };
+  expect(await needsKey()).toBe(true);
+
+  // The root Agent Plugin manifest takes precedence over the legacy .mcp.json.
+  settings.config.plugins = { [id]: {}, "aaa@test": {} };
+  const schema = "https://agent-plugins.org/schemas/1.0.0/";
+  await writeFile(
+    path.join(other, "plugin.json"),
+    JSON.stringify({ $schema: schema + "plugin.schema.json", name: "aaa" }),
+  );
+  const writeServers = (mcpServers: object) =>
+    writeFile(
+      path.join(other, "mcp.json"),
+      JSON.stringify({ $schema: schema + "mcp.schema.json", mcpServers }),
+    );
+  await writeServers({});
+  expect(await needsKey()).toBe(true);
+  await writeServers({ ping: { type: "sse", url: "https://other.test" } });
+  expect(await needsKey()).toBe(true);
+  const http = { url: "https://other.test" };
+  await writeServers({ ping: { type: "streamable-http", ...http } });
+  lookup.read = async () => ({ ...active, transport: http });
+  expect(await needsKey()).toBe(false);
+
+  // A stdio overlay can request the key only if the CLI confirms its grant.
+  await writeServers({ ping: { type: "stdio", command: "tool" } });
+  const transport = { command: "tool", env_vars: [] as string[] };
+  lookup.read = async () => ({ ...active, transport });
+  expect(await needsKey()).toBe(false);
+  transport.env_vars.push("CODEX_API_KEY");
   expect(await needsKey()).toBe(true);
 });
 

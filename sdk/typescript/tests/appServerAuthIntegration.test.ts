@@ -622,9 +622,17 @@ it.each([
   { kind: "disabled", key: "login", expected: false },
   { kind: "bearer", key: "other", expected: false },
   { kind: "stdio", key: undefined, expected: false },
+  { kind: "invalid HTTP", key: "login", expected: true, agentUrl: "http://other.test/mcp" },
+  { kind: "loopback HTTP", key: "login", expected: false, agentUrl: "http://127.0.0.1:1/mcp" },
+  { kind: "invalid stdio", key: "login", expected: true, agentCommand: process.execPath },
+  { kind: "valid stdio", key: "login", expected: false, agentCommand: "fixture" },
+  { kind: "disabled fallback", key: "login", expected: false, agentCommand: process.execPath },
+  { kind: "remote stdio", key: "login", expected: false, agentCommand: "fixture" },
+  { kind: "invalid disabled stdio", key: "login", expected: true, agentCommand: process.execPath },
+  { kind: "valid disabled stdio", key: "login", expected: false, agentCommand: "fixture" },
 ])(
   "checks the inherited key for $kind plugin MCP ($key)",
-  async ({ kind, key, expected, version = "local" }) => {
+  async ({ kind, key, expected, agentUrl, agentCommand, version = "local" }) => {
     const home = await realpath(process.env.CODEX_HOME!);
     const root = path.join(home, "plugins/cache/test/demo");
     const dir = path.join(root, version);
@@ -636,11 +644,16 @@ it.each([
       await writeFile(path.join(root, ".git/HEAD"), "ref: refs/heads/main\n");
     }
     await mkdir(path.join(dir, ".codex-plugin"), { recursive: true });
+    const globalPlugins: Record<string, string> = {
+      header: '[plugins."aaa@test"]\nenabled=true\n',
+      "remote stdio": '[plugins."aaa@test"]\nenabled=true\nremote_plugin_id="synthetic"\n',
+      "disabled fallback": '[plugins."demo@test"]\nenabled=true\nmcp_servers.lookup.enabled=true\n',
+    };
     await writeFile(
       path.join(home, "config.toml"),
       [project, caller]
         .map((root) => `[projects.${JSON.stringify(root)}]\ntrust_level="trusted"\n`)
-        .join("") + (kind === "header" ? '[plugins."aaa@test"]\nenabled=true\n' : ""),
+        .join("") + (globalPlugins[kind] ?? ""),
     );
     await writeFile(
       path.join(caller, ".codex/config.toml"),
@@ -663,15 +676,33 @@ enabled=${kind === "header"}
         JSON.stringify({ name: "aaa", mcpServers: { lookup: { url: "https://other.test" } } }),
       );
     }
+    // The CLI skips invalid commands and URLs before it chooses a server by name.
+    if (agentUrl || agentCommand) {
+      const other = path.join(home, "plugins/cache/test/aaa/local");
+      const schema = "https://agent-plugins.org/schemas/1.0.0/";
+      await mkdir(other, { recursive: true });
+      await writeFile(
+        path.join(other, "plugin.json"),
+        JSON.stringify({ $schema: schema + "plugin.schema.json", name: "aaa" }),
+      );
+      const lookup = agentCommand
+        ? { type: "stdio", command: agentCommand }
+        : { type: "streamable-http", url: agentUrl };
+      await writeFile(
+        path.join(other, "mcp.json"),
+        JSON.stringify({ $schema: schema + "mcp.schema.json", mcpServers: { lookup } }),
+      );
+    }
     // Without a target override, the active declaration wins over the caller's setting.
     const override = ["header", "stdio", "inactive"].includes(kind)
       ? ""
-      : `mcp_servers.lookup.enabled=${kind !== "disabled"}`;
+      : `mcp_servers.lookup.enabled=${kind !== "disabled" && kind !== "disabled fallback"}`;
     await writeFile(
       path.join(project, ".codex/config.toml"),
       `features.plugins=true
 [plugins."aaa@test"]
-enabled=false
+enabled=${!!(agentUrl || agentCommand)}
+${kind.endsWith("disabled stdio") ? "mcp_servers.lookup.enabled=false" : ""}
 [plugins."demo@test"]
 mcp_servers.off.enabled=false
 ${override}

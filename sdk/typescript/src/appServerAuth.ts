@@ -140,7 +140,7 @@ export function providerOverrides(
 export function configuredProvider(
   { config }: ConfigReadResponse,
   provider = config.model_provider,
-) {
+): ReturnType<typeof providerOverrides> {
   if (!provider || provider === "openai") return;
   const settings = providerOverrides(config, provider);
   // config/read returns overrides, while Bedrock also uses AWS without an explicit aws table.
@@ -151,6 +151,10 @@ export function configuredProvider(
     settings?.name === "Amazon Bedrock Runtime"
   ) {
     return { ...settings, aws: settings?.aws ?? {} };
+  }
+  // Only the Bedrock provider runs aws.auth_refresh, even with a custom ID.
+  if (isObject(settings?.aws) && settings.aws.auth_refresh) {
+    return { ...settings, aws: { ...settings.aws, auth_refresh: undefined } };
   }
   return settings;
 }
@@ -303,6 +307,10 @@ async function pluginMcpConfig(directory: string) {
     const data: JsonValue = JSON.parse(await readFile(file, "utf8"));
     return isObject(data) ? data : undefined;
   }
+  // Agent Plugins use the root manifest and mcp.json before any legacy declaration.
+  const rootManifest = await read("plugin.json").catch(() => undefined);
+  if (rootManifest?.$schema === "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json")
+    return read("mcp.json");
   // A manifest declaration replaces the default file. Custom paths are
   // relative to the plugin root, including when the manifest is in a subdirectory.
   for (const dir of [".codex-plugin", ".claude-plugin", ".cursor-plugin"]) {
@@ -332,38 +340,59 @@ async function pluginNeedsEnvironmentKey(
   if (feature === false) return false;
   const defaults = isObject(plugins._default) ? plugins._default.enabled : undefined;
   const checked = new Set<string>();
-  const disabled: CodexConfigObject = {};
+  const ids = Object.keys(plugins)
+    .filter((id) => id.includes("@"))
+    .sort();
+  // A rejected declaration must not fall through to a globally enabled plugin
+  // before we have checked whether the target project allows it.
+  const overrides: CodexConfigObject = Object.fromEntries(
+    ids.map((id) => [id, { enabled: false }]),
+  );
   // Like the CLI, let the first active plugin in ID order claim each name,
   // even when its transport doesn't use the key.
-  for (const id of Object.keys(plugins).sort()) {
+  for (const id of ids) {
     const plugin = plugins[id];
-    if (!isObject(plugin) || plugin.remote_plugin_id) continue;
+    if (!isObject(plugin) || (plugin.enabled ?? defaults) === false) continue;
+    // Leave earlier installations we cannot inspect visible to the CLI.
+    delete overrides[id];
+    if (plugin.remote_plugin_id) continue;
     const match = /^([\w-]+(?:\.[\w-]+)*)@([\w-]+)$/.exec(id);
     if (!match) continue;
-    if ((plugin.enabled ?? defaults) === false) {
-      // A globally enabled plugin must not win a name it lost in the target.
-      disabled[id] = { enabled: false };
-      continue;
-    }
     const directory = path.join(codexHome, "plugins/cache", match[2]!, match[1]!);
     try {
       const data = await pluginMcpConfig(directory);
       if (!data) continue;
       const servers = data.mcpServers ?? data;
       if (!isObject(servers)) continue;
+      const agentPlugin =
+        data.$schema === "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+      const disabledServers: CodexConfigObject = {};
       for (const [name, server] of Object.entries(servers)) {
         if (isObject(mcp_servers) && Object.hasOwn(mcp_servers, name)) continue;
         const override = isObject(plugin.mcp_servers) && plugin.mcp_servers[name];
         const enabled = isObject(override) ? override.enabled : undefined;
         if (checked.has(name) || !isObject(server)) continue;
         if (typeof server.command !== "string" && typeof server.url !== "string") continue;
-        checked.add(name);
-        if (!mcpNeedsEnvironmentKey({ [name]: { ...server, enabled: enabled ?? server.enabled } }))
+        // Let the CLI decide if an earlier Agent Plugin's command or URL is valid
+        // and wins over a later server of the same name.
+        if (agentPlugin) {
+          if (server.type !== "streamable-http" && server.type !== "stdio") continue;
+          if (enabled === false) disabledServers[name] = { enabled: false };
+          overrides[id] = { enabled: true, mcp_servers: disabledServers };
+          if (server.type !== "stdio" || enabled === false) continue;
+        } else {
+          checked.add(name);
+        }
+        // The CLI can overlay .codex-plugin env_vars on a matching Agent Plugin stdio server.
+        if (
+          !agentPlugin &&
+          !mcpNeedsEnvironmentKey({ [name]: { ...server, enabled: enabled ?? server.enabled } })
+        )
           continue;
         // Override a caller-only disable even when the target uses the declaration's default.
         const target = { enabled: true, mcp_servers: { [name]: { enabled: true } } };
         // Each lookup has its own timeout. An earlier failure must not skip a later server.
-        const active = await read(name, { ...disabled, [id]: target }, feature === true).catch(
+        const active = await read(name, { ...overrides, [id]: target }, feature === true).catch(
           () => undefined,
         );
         if (
@@ -421,8 +450,8 @@ function mergeAwsProfiles(
   if (file === "config" && !profiles.has("default")) profiles.set("default", fallback);
 }
 
-async function awsUsesCredentialProcess(
-  profile: JsonValue | undefined,
+async function awsUsesCredentialCommand(
+  { profile, auth_refresh }: Record<string, JsonValue | undefined>,
   env: NodeJS.ProcessEnv,
   cwd: string,
 ) {
@@ -434,6 +463,7 @@ async function awsUsesCredentialProcess(
       (get("AWS_ACCESS_KEY_ID")?.trim() && get("AWS_SECRET_ACCESS_KEY")?.trim()))
   )
     return false;
+  if (isObject(auth_refresh) && auth_refresh.command === "aws") return true;
   const home = get(process.platform === "win32" ? "USERPROFILE" : "HOME");
   const profiles = new Map<string, AwsProfile>();
   for (const [variable, file] of [
@@ -492,8 +522,7 @@ export async function providerNeedsEnvironmentKey(
   if (hasCommand(provider.auth) || usesKeyHeader(provider.env_http_headers)) return true;
   if (isObject(gateway) && hasCommand(gateway.credential_export)) return true;
   return (
-    isObject(aws) &&
-    (hasCommand(aws.credential_export) || awsUsesCredentialProcess(aws.profile, env, cwd))
+    isObject(aws) && (hasCommand(aws.credential_export) || awsUsesCredentialCommand(aws, env, cwd))
   );
 }
 
