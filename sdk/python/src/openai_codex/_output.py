@@ -82,13 +82,16 @@ def output_schema_for_run(
 
     # Use one key per field, even when one field's alias is another's name.
     schema = output_type.model_json_schema(by_alias=False)
-    # Recursive models put the root object in $defs. Expand only the root
-    # and keep nested references intact so recursion stays finite.
-    ref = schema.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/$defs/"):
+    # Recursive models and nested RootModels can point through several definitions.
+    # Follow only the root chain so nested references stay intact.
+    seen: set[str] = set()
+    while isinstance(ref := schema.get("$ref"), str) and ref.startswith("#/$defs/"):
+        if ref in seen:
+            raise ValueError("output_type has a circular reference at the root of its JSON schema")
+        seen.add(ref)
         definition = schema["$defs"][ref.removeprefix("#/$defs/")]
-        schema = {**definition, **schema}
         del schema["$ref"]
+        schema = {**definition, **schema}
     if schema.get("type") != "object" or "anyOf" in schema:
         raise ValueError("output_type must have an object at the root of its JSON schema")
     _strict_schema(schema)

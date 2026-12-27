@@ -135,6 +135,22 @@ def test_non_json_numbers_are_rejected(run, literal):
     turn.assert_called_once()
 
 
+def test_nested_root_models_produce_a_strict_object(run):
+    invoke, turn = run
+    raw = '{"line":3,"suggestion":null}'
+    turn.return_value.run.return_value = TurnResult(
+        "id", TurnStatus.completed, None, 1, 2, 1, raw, [], None
+    )
+
+    result = invoke(output_type=RootModel[RootModel[Issue]])
+
+    assert result.parsed.root.root == Issue(line=3)
+    schema = turn.call_args.kwargs["output_schema"]
+    assert schema["type"] == "object"
+    assert schema["required"] == ["line", "suggestion"]
+    assert schema["additionalProperties"] is False
+
+
 def test_recursive_schema_keeps_nested_references(run):
     class Node(BaseModel):
         children: list["Node"]
@@ -170,8 +186,20 @@ def test_invalid_output_options_fail_before_start(run):
         invoke(output_type=BaseModel)
     with pytest.raises(ValueError, match="object at the root"):
         invoke(output_type=RootModel[list[int]])
+    with pytest.raises(ValueError, match="object at the root"):
+        invoke(output_type=RootModel[RootModel[list[int]]])
     with pytest.raises(ValueError, match="fixed fields"):
         invoke(output_type=RootModel[dict[str, str]])
+
+    class First(RootModel["Second"]):
+        pass
+
+    class Second(RootModel[First]):
+        pass
+
+    First.model_rebuild()
+    with pytest.raises(ValueError, match="circular reference"):
+        invoke(output_type=First)
 
     class EmptyTuple(BaseModel):
         value: tuple[()]
