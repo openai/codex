@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from openai_codex import AsyncCodex, Codex, CodexConfig
+from openai_codex import AsyncCodex, Codex, CodexConfig, TransportClosedError
 from openai_codex.client import CodexClient
 from openai_codex.models import InitializeResponse
 
@@ -47,7 +47,8 @@ def test_codex_init_failure_closes_client(monkeypatch, api_type, interrupted) ->
             client.close()
 
 
-def test_async_codex_cancelled_initialize_closes_child(tmp_path: Path) -> None:
+@pytest.mark.parametrize("interrupt", ["cancel", "close"])
+def test_async_codex_interrupted_initialize_closes_child(tmp_path: Path, interrupt: str) -> None:
     async def scenario() -> None:
         loop = asyncio.get_running_loop()
         loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
@@ -91,10 +92,15 @@ sys.stdin.read()
             assert ready.exists(), "child did not receive initialize"
             child = client._proc
             loop.run_in_executor(None, release.wait)
-            entering.cancel()
+            if interrupt == "cancel":
+                entering.cancel()
+            else:
+                await asyncio.wait_for(codex.close(), timeout=5)
             done, _ = await asyncio.wait({entering}, timeout=5)
-            assert done, "startup cancellation waited for stdout EOF or a free default worker"
-            with pytest.raises(asyncio.CancelledError):
+            assert done, "startup cleanup waited for stdout EOF or a free default worker"
+            with pytest.raises(
+                asyncio.CancelledError if interrupt == "cancel" else TransportClosedError
+            ):
                 await entering
             assert child is not None and child.poll() is not None
         finally:
@@ -106,17 +112,19 @@ sys.stdin.read()
 
 
 @pytest.mark.parametrize("pause", ["start", "initialize"])
-def test_async_codex_waits_for_cancelled_startup_before_retry(pause: str) -> None:
+@pytest.mark.parametrize("interrupt", ["cancel", "close"])
+def test_async_codex_waits_for_interrupted_startup_before_retry(
+    monkeypatch, pause: str, interrupt: str
+) -> None:
     async def scenario() -> None:
         loop = asyncio.get_running_loop()
         codex = AsyncCodex()
-        client = codex._client._sync
         paused = asyncio.Event()
         resume = threading.Event()
         finished = threading.Event()
         running = False
 
-        def fake_start() -> None:
+        def fake_start(self) -> None:
             nonlocal running
             if pause == "start":
                 loop.call_soon_threadsafe(paused.set)
@@ -125,32 +133,45 @@ def test_async_codex_waits_for_cancelled_startup_before_retry(pause: str) -> Non
             assert not running
             running = True
 
-        def fake_initialize() -> InitializeResponse:
+        def fake_initialize(self) -> InitializeResponse:
             if pause == "initialize":
                 loop.call_soon_threadsafe(paused.set)
                 assert resume.wait(timeout=5)
                 finished.set()
             return InitializeResponse.model_validate({"userAgent": "codex-cli/1.2.3"})
 
-        def fake_close() -> None:
+        def fake_close(self) -> None:
             nonlocal running
             running = False
 
-        client.start = fake_start  # type: ignore[method-assign]
-        client.initialize = fake_initialize  # type: ignore[method-assign]
-        client.close = fake_close  # type: ignore[method-assign]
+        # Reentry after an explicit close creates a fresh session.
+        monkeypatch.setattr(CodexClient, "start", fake_start)
+        monkeypatch.setattr(CodexClient, "initialize", fake_initialize)
+        monkeypatch.setattr(CodexClient, "close", fake_close)
 
         entering = asyncio.create_task(codex.__aenter__())
         try:
             await asyncio.wait_for(paused.wait(), timeout=5)
-            entering.cancel()
-            await asyncio.sleep(0)  # Let cleanup begin before the second cancellation.
-            entering.cancel()
-            done, _ = await asyncio.wait({entering}, timeout=0.05)
+            if interrupt == "cancel":
+                entering.cancel()
+                await asyncio.sleep(0)  # Let cleanup begin before the second cancellation.
+                entering.cancel()
+                pending = {entering}
+            else:
+                waiting = asyncio.create_task(codex.__aenter__())
+                closing = asyncio.create_task(codex.close())
+                pending = {entering, waiting, closing}
+            done, _ = await asyncio.wait(pending, timeout=0.05, return_when=asyncio.FIRST_COMPLETED)
             assert not done, "the cancelled worker still owns the connection"
         finally:
             resume.set()
-        with pytest.raises(asyncio.CancelledError):
+        if interrupt == "close":
+            await closing
+            with pytest.raises(TransportClosedError):
+                await waiting
+        with pytest.raises(
+            asyncio.CancelledError if interrupt == "cancel" else TransportClosedError
+        ):
             await entering
         assert finished.is_set()
         assert not running

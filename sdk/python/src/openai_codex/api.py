@@ -65,7 +65,7 @@ from ._subagents import (
     _SubagentTracker,
 )
 from ._user_input import AsyncUserInputHandler, UserInput, UserInputHandler
-from .async_client import AsyncCodexClient
+from .async_client import AsyncCodexClient, _finish_lifecycle_worker
 from .client import CodexClient, CodexConfig, _turn_completion
 from .errors import JsonRpcError, TransportClosedError
 from .generated.v2_all import (
@@ -592,6 +592,7 @@ class AsyncCodex(_AsyncThreadFactory):
         self.thread_tags = ThreadTags()
         self._initialized = False
         self._init_lock = asyncio.Lock()
+        self._closing: asyncio.Event | None = None
 
     async def __aenter__(self) -> "AsyncCodex":
         await self._ensure_initialized()
@@ -609,11 +610,16 @@ class AsyncCodex(_AsyncThreadFactory):
         if stale and self._client._used_custom_transport:
             raise TransportClosedError("This handle belongs to a closed App Server connection")
 
-    async def _initialize(self) -> None:
-        if self._initialized:
+    async def _initialize(self, subscription: _TurnSubscription | None = None) -> None:
+        if self._initialized or (subscription is not None and subscription._router.closed):
             return
         generation = self._generation
+        if self._closing is not None:
+            await self._closing.wait()
         async with self._init_lock:
+            # A subscription closed during startup can still have a buffered result.
+            if subscription is not None and subscription._router.closed:
+                return
             if generation != self._generation:
                 raise TransportClosedError("Client closed while waiting for initialization")
             if self._initialized:
@@ -631,10 +637,42 @@ class AsyncCodex(_AsyncThreadFactory):
         return self._init
 
     async def close(self) -> None:
+        # Keep the live session and its metadata if the executor rejects the work.
+        session = self._client._session
+        closing = self._client._begin_close()
         self._generation += 1
         self._init = None
         self._initialized = False
-        await self._client.close()
+        if self._closing is not None:
+            # A direct turn handle may have opened a subscription during the first close.
+            await self._closing.wait()
+            if closing is not None:
+                await asyncio.shield(closing)
+            return
+        if closing is None:
+            return
+        if session is not None and session.config.transport_factory is not None:
+            # A detached custom connection can finish closing independently.
+            await asyncio.shield(closing)
+            return
+
+        self._closing = asyncio.Event()
+        try:
+            if self._init_lock.locked():
+                closing = asyncio.create_task(self._wait_for_local_cleanup(closing))
+            await asyncio.shield(closing)
+        except asyncio.CancelledError:
+            await _finish_lifecycle_worker(closing)
+            raise
+        finally:
+            self._closing.set()
+            self._closing = None
+
+    async def _wait_for_local_cleanup(self, closing: asyncio.Future[None]) -> None:
+        # The worker is already disconnecting any blocked initialize RPC.
+        # Startup releases the lock after reaping any child that arrived late.
+        async with self._init_lock:
+            await closing
 
     async def login_api_key(self, api_key: str) -> None:
         """Authenticate Codex with an API key."""
@@ -1240,7 +1278,7 @@ class AsyncTurnHandle:
         """Yield only notifications routed to this async turn handle."""
         try:
             if self._generation == self._codex._generation and not self._codex._initialized:
-                await self._codex._ensure_initialized(self._generation)
+                await self._codex._initialize(self._subscription)
             while True:
                 event = await self._subscription.next_async()
                 yield event

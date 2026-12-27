@@ -78,8 +78,8 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_executors)
 
 
-async def _finish_startup_worker(worker: asyncio.Future[ReturnT]) -> None:
-    """Retire a startup worker without replacing the original failure."""
+async def _finish_lifecycle_worker(worker: asyncio.Future[ReturnT]) -> None:
+    """Retire a lifecycle worker without replacing the original failure."""
     done = asyncio.gather(worker, return_exceptions=True)
     while not done.done():
         with contextlib.suppress(asyncio.CancelledError):
@@ -170,7 +170,7 @@ class AsyncCodexClient:
                 return _initialize_metadata.validate_initialize_metadata(await self.initialize())
             except BaseException:
                 if sync is self._session:
-                    await _finish_startup_worker(asyncio.create_task(self.close()))
+                    await _finish_lifecycle_worker(asyncio.create_task(self.close()))
                 raise
 
         loop = asyncio.get_running_loop()
@@ -192,12 +192,12 @@ class AsyncCodexClient:
             except BaseException:
                 # Cancellation only interrupts the wait. Let a late launch finish
                 # before closing, then let the old RPC finish before reuse.
-                await _finish_startup_worker(start)
-                await _finish_startup_worker(
+                await _finish_lifecycle_worker(start)
+                await _finish_lifecycle_worker(
                     loop.run_in_executor(workers, copy_context().run, sync.close)
                 )
                 if initialize is not None:
-                    await _finish_startup_worker(initialize)
+                    await _finish_lifecycle_worker(initialize)
                 raise
         finally:
             workers.shutdown(wait=False)
@@ -211,28 +211,34 @@ class AsyncCodexClient:
         # cancel the worker or close the initiating caller's connection.
         opening = self._opening
         worker = None
-        if opening is None:
-            worker = _START_EXECUTOR.submit(copy_context().run, sync.start)
-            waiter = asyncio.wrap_future(worker)
-            self._opening = waiter
-        else:
-            waiter = asyncio.shield(opening)
+        # Keep a worker for role cleanup even if shutdown cannot start another thread.
+        role_executor = (
+            ThreadPoolExecutor(max_workers=1) if opening is None and sync.config.agents else None
+        )
         try:
+            if opening is None:
+                worker = (role_executor or _START_EXECUTOR).submit(copy_context().run, sync.start)
+                waiter = asyncio.wrap_future(worker)
+                self._opening = waiter
+            else:
+                waiter = asyncio.shield(opening)
             await waiter
         except asyncio.CancelledError:
             if sync is not self._session:
                 raise TransportClosedError("Client closed during startup") from None
-            if worker is not None and sync.config.agents:
+            if worker is not None and role_executor is not None:
                 # Retire immediately, then wait for both owners of the files:
                 # close handles a published process, start handles a late one.
-                closing = self._begin_close()
-                await _finish_startup_worker(asyncio.wrap_future(worker))
+                closing = self._begin_close(role_executor)
+                await _finish_lifecycle_worker(asyncio.wrap_future(worker))
                 if closing is not None:
-                    await _finish_startup_worker(closing)
+                    await _finish_lifecycle_worker(closing)
             elif opening is None:
                 await self.close()
             raise
         finally:
+            if role_executor is not None:
+                role_executor.shutdown(wait=False)
             if opening is None and sync is self._session:
                 self._opening = None
         if sync is not self._session:
@@ -245,16 +251,30 @@ class AsyncCodexClient:
         if closing := self._begin_close():
             await asyncio.shield(closing)
 
-    def _begin_close(self) -> asyncio.Future[None] | None:
-        sync, self._session = self._session, None
+    def _begin_close(
+        self, executor: ThreadPoolExecutor | None = None
+    ) -> asyncio.Future[None] | None:
+        """Reserve a worker before detaching the session, then release it to close."""
+        sync = self._session
         if sync is None:
             return None
-        # The shutdown pool may itself be busy closing other clients.
-        sync._retire_launch()
-        opening, self._opening = self._opening, None
-        if opening is not None:
-            opening.cancel()
-        closing = _CLOSE_EXECUTOR.submit(copy_context().run, sync.close)
+        detached = Future[bool]()
+
+        def close_session() -> None:
+            # A fast worker must not finish before a queued start is retired.
+            if detached.result():
+                sync.close()
+
+        try:
+            closing = (executor or _CLOSE_EXECUTOR).submit(copy_context().run, close_session)
+            self._session = None
+            sync._retire_launch()
+            opening, self._opening = self._opening, None
+            if opening is not None:
+                opening.cancel()
+        finally:
+            # submit() can enqueue work before failing to start a thread.
+            detached.set_result(self._session is not sync)
         return asyncio.wrap_future(closing)
 
     async def initialize(self) -> InitializeResponse:

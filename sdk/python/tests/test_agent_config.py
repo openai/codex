@@ -316,8 +316,15 @@ def test_direct_async_start_keeps_roles_until_close(launch, role_cache) -> None:
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("direct", [False, True])
-def test_cancelled_async_startup_removes_agent_files(launch, role_cache, direct) -> None:
+@pytest.mark.parametrize(("direct", "reject_close"), [(False, False), (True, False), (True, True)])
+def test_cancelled_async_startup_removes_agent_files(
+    launch, role_cache, direct, reject_close, monkeypatch
+) -> None:
+    if reject_close:
+        closed_pool = ThreadPoolExecutor()
+        closed_pool.shutdown()
+        monkeypatch.setattr("openai_codex.async_client._CLOSE_EXECUTOR", closed_pool)
+
     async def scenario():
         loop = asyncio.get_running_loop()
         loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
