@@ -58,6 +58,13 @@ export type {
 } from "./threadOptions";
 export type { CyberAccessProgram, TurnNotification, TurnOptions } from "./turnOptions";
 
+export { PreToolUseHookReviewError, runPreToolUseHook } from "./preToolUse";
+export type {
+  PreToolUseEvent,
+  PreToolUseDecision,
+  PreToolUseHook,
+  PreToolUseHookOptions,
+} from "./preToolUse";
 export type { ToolConfirmationOptions, ToolConfirmationRequest } from "./toolConfirmation";
 
 export { getDisplayText } from "./display";

@@ -9,6 +9,8 @@ import type { InitializeResponse } from "../../../codex-rs/app-server-protocol/s
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
 import type { ServerRequest } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerRequest";
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
+import type { HooksListParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/HooksListParams";
+import type { HooksListResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/HooksListResponse";
 import type { ThreadReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadReadResponse";
 import type { ThreadStartResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadStartResponse";
 import {
@@ -39,6 +41,7 @@ import { abortError, appServerOverrides, type CodexCli, readCliOutput } from "./
 import { envKey } from "./env";
 import { type ThreadEvent, TurnFailedError } from "./events";
 import type { TurnTools } from "./functionTools";
+import { checkPreToolUseHook } from "./preToolUse";
 import type { Input } from "./thread";
 import type { StartThreadOptions, ThreadOptions } from "./threadOptions";
 import { ToolConfirmation } from "./toolConfirmation";
@@ -196,6 +199,19 @@ export async function* runAppServerTurn(
   if (onUserInput !== undefined && typeof onUserInput !== "function") {
     throw new TypeError("onUserInput must be a function");
   }
+  const requiredHook = cli.options.requiredPreToolUseHook;
+  if (toolConfirmation !== undefined && requiredHook) {
+    throw new Error(
+      "Cannot use requiredPreToolUseHook with toolConfirmation. Tool confirmation requires its own hook exclusively.",
+    );
+  }
+  if (isolation && requiredHook) {
+    throw new Error(
+      "Cannot use requiredPreToolUseHook with isolatedDynamicTools. Isolated jobs only load managed hooks.",
+    );
+  }
+  // Inspection must not look up a saved thread or claim an idle server.
+  if (requiredHook && !requiredHook.pin) requestedThread = null;
   const generation = session.generation;
   const options = await appServerOptions(input, thread, turn, cli.options.env, isolation);
   const launch = cli.prepareAppServer(options.cwd, options.config, options.serverCwd);
@@ -227,6 +243,7 @@ export async function* runAppServerTurn(
     options,
     launch,
     connect,
+    requiredHook,
     streamClosed,
   };
   const idle = session.find(
@@ -384,6 +401,7 @@ type TurnContext = {
   turn: TurnOptions;
   tools: TurnTools;
   options: Awaited<ReturnType<typeof appServerOptions>>;
+  requiredHook: CodexCli["options"]["requiredPreToolUseHook"];
 };
 
 type Restart = { resumeId: string | null; directory: string } & (
@@ -417,6 +435,7 @@ async function* runConnection(
     tools,
     options,
     launch,
+    requiredHook,
     streamClosed,
   } = context;
   const { signal, onUserInput } = turn;
@@ -598,6 +617,11 @@ async function* runConnection(
     if (registrationTimeout) return finishCancellation();
     // A launcher's native spawn errors can come from a different JavaScript realm.
     finish(types.isNativeError(error) ? error : new Error("App Server failed"));
+  }
+
+  async function checkHook(params: HooksListParams) {
+    const result = (await request("hooks/list", params)) as HooksListResponse;
+    checkPreToolUseHook(requiredHook!, result);
   }
 
   function rejectRegistration(error?: Error) {
@@ -898,6 +922,11 @@ async function* runConnection(
         };
       }
     }
+    // Inspection must never create or resume a thread, even for a trusted hook.
+    if (requiredHook && !requiredHook.pin) {
+      await checkHook({ cwds: [cwd] });
+      return;
+    }
     if (resumeId !== null) {
       connection.cells.resumedTurns = new Map();
       const params = { ...overrides, ...resumeParams, ...resumeThreadParams(resumeId) };
@@ -925,7 +954,7 @@ async function* runConnection(
         if (!result.activePermissionProfile && writableRoots?.length) {
           writableRoots = resumeOverrides(restored, thread.sandboxMode).writableRoots;
         }
-        startTurn(result);
+        await startTurn(result);
       } else {
         send({ id: "thread/resume", method: "thread/resume", params });
       }
@@ -970,32 +999,6 @@ async function* runConnection(
     }
   }
 
-  // Keep normal startup synchronous. The next line in the same stdout chunk
-  // can already contain a notification belonging to the new thread.
-  function startTurn(result: ThreadResponse) {
-    // Older servers can ignore experimental fields. Never send the prompt without confirmation.
-    if (
-      startParams.isolatedDynamicTools &&
-      (result.isolatedDynamicTools !== true ||
-        result.thread.ephemeral !== true ||
-        !Array.isArray(result.thread.environments) ||
-        result.thread.environments.length !== 0 ||
-        !Array.isArray(result.instructionSources) ||
-        result.instructionSources.length !== 0)
-    ) {
-      throw new Error(
-        "App Server did not confirm isolatedDynamicTools. Check your Codex CLI version.",
-      );
-    }
-    if (brokenRules || (result.model && (catalogHome || catalogFile))) {
-      void checkTurnSettings(result)
-        .then(() => sendTurn(result))
-        .catch(fail);
-    } else {
-      sendTurn(result);
-    }
-  }
-
   async function checkTurnSettings({ cwd, model }: ThreadResponse) {
     if (brokenRules) await checkRuleSource(brokenRules, cwd);
     if (!model || finished) return;
@@ -1037,9 +1040,30 @@ async function* runConnection(
     };
   }
 
-  function sendTurn(result: ThreadResponse) {
+  // Keep normal startup synchronous. The next line in the same stdout chunk
+  // can already contain a notification belonging to the new thread.
+  async function startTurn(result: ThreadResponse) {
+    // Older servers can ignore experimental fields. Never send the prompt without confirmation.
+    if (
+      startParams.isolatedDynamicTools &&
+      (result.isolatedDynamicTools !== true ||
+        result.thread.ephemeral !== true ||
+        !Array.isArray(result.thread.environments) ||
+        result.thread.environments.length !== 0 ||
+        !Array.isArray(result.instructionSources) ||
+        result.instructionSources.length !== 0)
+    ) {
+      throw new Error(
+        "App Server did not confirm isolatedDynamicTools. Check your Codex CLI version.",
+      );
+    }
     threadId = result.thread.id;
     if (!threadId) throw new Error("Missing App Server thread ID");
+    const checkedRules = brokenRules;
+    if (brokenRules || (result.model && (catalogHome || catalogFile))) {
+      await checkTurnSettings(result);
+      if (finished) return;
+    }
     const cached = result === connection.thread;
     if (cached) checkResolvedTools(threadId);
     // thread/start grants the initial catalog. Older servers omit grants on resume.
@@ -1085,11 +1109,31 @@ async function* runConnection(
       child.stdin.write(registration);
       return;
     }
+    // A registration may have refreshed both the tool grants and the loaded hooks.
+    // Check the resulting thread once, before sending the prompt.
+    const restoreOwner = requiredHook && cached ? session.captureIdleOwner(threadId) : restoreIdle;
     if (cached) attach();
-    else if (restoreIdle) {
-      retain = true;
-      restoreIdle = undefined;
+    restoreIdle = undefined;
+    if (requiredHook) {
+      // Never put a writer with a pending hook reply or a rules failure back into service.
+      retain = false;
+      try {
+        await checkHook({ threadId });
+      } catch (error) {
+        if (!finished && !brokenRules && restoreOwner) {
+          released = restoreOwner();
+          retain = released;
+        }
+        return fail(error);
+      }
+      if (finished) return;
     }
+    // A rules warning may arrive while reading the model catalog or checking the hook.
+    if (brokenRules && !checkedRules) {
+      await checkRuleSource(brokenRules, result.cwd);
+      if (finished) return;
+    }
+    retain = reusing;
     rememberThread(result, params.runtimeWorkspaceRoots);
     goals = new AppServerGoals(
       (error) => {
@@ -1222,7 +1266,7 @@ async function* runConnection(
           rememberThread(result);
           if (signal?.aborted || streamClosed?.aborted) return rejectRegistration();
         }
-        startTurn(result);
+        void startTurn(result).catch(fail);
       } else if (message.id === "turn/start" && !turnId) {
         turnId = (message.result as { turn: { id: string } }).turn.id;
         if (!turnId) throw new Error("Missing App Server turn ID");
@@ -1481,7 +1525,7 @@ async function* runConnection(
   }
 
   try {
-    if (connection.thread) startTurn(connection.thread);
+    if (connection.thread) void startTurn(connection.thread).catch(fail);
     else {
       attach();
       // A launcher can abort synchronously before we attach the listener.

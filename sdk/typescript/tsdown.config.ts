@@ -1,7 +1,7 @@
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
-  entry: ["src/index.ts"],
+  entry: ["src/index.ts", "src/preToolUseRunner.ts"],
   format: ["esm"],
   dts: { generator: "tsgo", typecheck: true, sourcemap: false },
   // Reject imports of development dependencies in the JS and declaration bundles.

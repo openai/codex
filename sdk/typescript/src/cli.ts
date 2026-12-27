@@ -58,13 +58,22 @@ export class CodexCli {
   readonly toolCallQueue?: ToolCallQueue;
 
   constructor(options: CodexOptions) {
-    const { baseUrl, apiKey, config, configOverrides, env, toolConcurrency } = options;
+    const {
+      baseUrl,
+      apiKey,
+      config,
+      configOverrides,
+      env,
+      requiredPreToolUseHook,
+      toolConcurrency,
+    } = options;
     this.options = {
       baseUrl,
       apiKey,
       config: structuredClone(config),
       configOverrides: configOverrides?.slice(),
       env: env && { ...env },
+      requiredPreToolUseHook: structuredClone(requiredPreToolUseHook),
     };
     if (toolConcurrency !== undefined) {
       if (toolConcurrency !== "read-write") {

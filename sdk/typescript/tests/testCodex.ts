@@ -24,6 +24,7 @@ type CreateTestClientOptions = {
   baseUrl?: string;
   config?: CodexConfigObject;
   configOverrides?: string[];
+  requiredPreToolUseHook?: CodexOptions["requiredPreToolUseHook"];
   env?: Record<string, string>;
   inheritEnv?: boolean;
   toolConcurrency?: CodexOptions["toolConcurrency"];
@@ -62,6 +63,7 @@ export function createTestClient(options: CreateTestClientOptions = {}): TestCli
       apiKey: options.apiKey,
       config: mergeTestConfig(options.baseUrl, options.config),
       configOverrides: options.configOverrides,
+      requiredPreToolUseHook: options.requiredPreToolUseHook,
       toolConcurrency: options.toolConcurrency,
       env,
     }),

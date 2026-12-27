@@ -47,6 +47,18 @@ export type CodexOptions = {
    */
   configOverrides?: string[];
   /**
+   * Require one synchronous PreToolUse command from session configuration.
+   * Omit the pin to inspect its identity via PreToolUseHookReviewError without
+   * starting a thread. A pin verifies existing trust and does not grant it.
+   * Incompatible with toolConfirmation, which requires its own hook exclusively.
+   * Incompatible with isolatedDynamicTools jobs, which only load managed hooks.
+   */
+  requiredPreToolUseHook?: {
+    command: string;
+    matcher: string;
+    pin?: { key: string; hash: string };
+  };
+  /**
    * Environment variables passed to the Codex CLI process. When provided, the SDK
    * will not inherit variables from `process.env`.
    */

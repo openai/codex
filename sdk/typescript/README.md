@@ -773,6 +773,110 @@ const codex = new Codex({
 Raw overrides are applied after structured `config` overrides and take precedence over them. SDK-managed settings, such as
 `baseUrl`, and thread-specific options are applied afterward and take precedence.
 
+### Blocking or rewriting a tool call
+
+Export a `PreToolUseHook` callback from a trusted module. For example, compile this policy to
+`policy.mjs` or use the same JavaScript without the type annotation.
+
+```typescript
+import type { PreToolUseHook } from "@openai/codex-sdk";
+
+const check: PreToolUseHook = ({ toolName, toolInput }) => {
+  if (
+    toolName === "Bash" &&
+    toolInput &&
+    typeof toolInput === "object" &&
+    !Array.isArray(toolInput)
+  ) {
+    if (toolInput.command === "pwd") return { decision: "continue" };
+    if (toolInput.command === "ls -la") {
+      return { decision: "rewrite", updatedInput: { command: "ls -l" } };
+    }
+  }
+  return { decision: "deny", reason: "Only directory inspection is allowed." };
+};
+
+export default check;
+```
+
+Save this dedicated command as `check.mjs` beside the policy. For each matching call, Codex waits
+for the command's decision. The SDK imports the policy in a separate Node process so its output
+cannot supply a hook response. The policy runs with the hook's privileges. Use a fixed file URL,
+keep the installed SDK's `dist` files together, and reserve stdout for the command.
+
+```javascript
+import { runPreToolUseHook } from "@openai/codex-sdk";
+
+await runPreToolUseHook(new URL("./policy.mjs", import.meta.url));
+```
+
+On POSIX, configure the synchronous command in `config.toml` using trusted absolute paths outside
+agent-writable directories. Review and trust just that command in `/hooks` before running the SDK.
+
+```toml
+[[hooks.PreToolUse]]
+matcher = "^Bash$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "exec /opt/node/bin/node /opt/app/check.mjs"
+timeout = 15
+onFailure = "block"
+```
+
+The callback receives the CLI's hook arguments and can return a decision or a native `Promise`.
+The SDK validates synchronous decisions directly. For async callbacks it validates the resolved
+value, after JavaScript has handled any thenables. Pass `{ timeoutMs, signal }`
+as the second argument to `runPreToolUseHook` to control cancellation. Exceptions, invalid decisions,
+unexpected policy stdout, cancellation and process timeout (10 seconds by default) deny the call.
+The CLI sends denial reasons and stderr on exit code 2 to the model. Keep the CLI timeout longer
+and set `onFailure` to `"block"` so the CLI also blocks startup failures and hung processes.
+
+The runner stays in the CLI's hook process group so the CLI can stop it on timeout. SDK cancellation
+interrupts input reads and stops the runner. On POSIX, use `exec` as shown so the dedicated command
+leads the hook group. Only then can the SDK also send `SIGTERM` to that group. Never run the
+launcher in a pipeline. Windows helpers, detached processes and helpers that ignore `SIGTERM` can
+survive SDK cancellation. Manage external side effects in the application.
+
+Function and MCP calls can supply any JSON value as `toolInput`, including `null`. Malformed
+arguments can arrive as a string. Check the shape before reading fields. To repair arguments,
+return an `updatedInput` object in the tool's hook format. For `exec_command`, Bash exposes `command`
+and a rewrite replaces only `cmd`. Other arguments, including `workdir` and requested sandbox
+permissions, are preserved. Return plain JSON data, including for nested fields. Non-enumerable
+properties, accessors, proxies and sparse arrays cause a denial because serialization can change
+or omit their contents. The SDK denies calls with negative zero or integers outside JavaScript's
+safe range in either the incoming arguments or a rewrite to avoid changing their values in transit.
+
+The event preserves the CLI's model, permission mode, transcript path and subagent identity
+when present. On CLIs supporting `includeWorkspaceRoots`, an opted-in command receives
+`workspaceRoots`. An empty array means no roots were supplied. An absent field means roots
+are unknown. Check for it before relying on roots. CLI 0.179.0 rejects this session override.
+For an intercepted `apply_patch`, the CLI can supply `workspaceCwd` (before the shell changed
+directories) and `parentToolUseId` (the outer shell call). Check for these optional fields before
+relying on them. The patch's own `cwd` and `toolUseId` can differ.
+
+Codex still applies its normal policies and other hooks. Any veto wins, and competing rewrites can
+change the final arguments. CLI 0.179.0 dispatches `exec_command` as Bash but skips `write_stdin`.
+Untrusted, disabled or policy-excluded hooks can be skipped entirely. Keep sandbox and permission
+controls in place.
+
+For session configuration, set `requiredPreToolUseHook` on `Codex` to require a specific command.
+With `{ command, matcher }` and no `pin`, the SDK inspects the declaration using `hooks/list` and
+throws `PreToolUseHookReviewError` with its `key` and `hash` before creating or resuming a thread.
+After review, pass `pin: { key, hash }` alongside the command and matcher. Before sending your prompt,
+the SDK checks the loaded thread for that exact enabled, synchronous, trusted session command.
+The pin checks trust. Supply the approved trust entry separately via `configOverrides`.
+
+Jobs using `isolatedDynamicTools` load only managed hooks. The SDK rejects a job that combines
+`isolatedDynamicTools` with `requiredPreToolUseHook` before launching the CLI, even for inspection.
+The same restriction applies to `toolConfirmation`, which requires its own hook exclusively.
+
+For a POSIX example, build the SDK, set `CODEX_EXECUTABLE` to the absolute path of your Codex CLI
+and run `node samples/pre_tool_use.ts` from `sdk/typescript`. Review the printed declaration, script
+and policy. Run `node samples/pre_tool_use.ts <hash>` with the printed hash. The sample inspects the
+declaration again and trusts its exact key only if the hash matches. The hash covers only the declaration. Protect the
+script and dependencies and review changes to them.
+
 ## Upgrading from `codex exec`
 
 You can keep using `run()` and `runStreamed()`. Check these settings when you switch to App Server.

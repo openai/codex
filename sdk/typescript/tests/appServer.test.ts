@@ -1,4 +1,5 @@
 import { EventEmitter, once } from "node:events";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, it, jest } from "@jest/globals";
@@ -1152,6 +1153,221 @@ it.each([undefined, "1.2.3-alpha.4"])("initializes with SDK build version %s", a
     if (previous) Object.defineProperty(globalThis, key, previous);
     else Reflect.deleteProperty(globalThis, key);
   }
+});
+
+const requiredCommand = { command: "check", matcher: "^Bash$" };
+const pinnedHook = {
+  ...requiredCommand,
+  pin: { key: "key", hash: "sha256:" + "a".repeat(64) },
+};
+
+it.each([requiredCommand, pinnedHook])(
+  "rejects a required session hook before launching an isolated job (%j)",
+  async (hook) => {
+    const { cli, thread, start } = isolatedServer(confirmation);
+    cli.options.requiredPreToolUseHook = hook;
+    const tools = [new Lookup("read")];
+    await expect(thread.run("Private prompt", { tools })).rejects.toThrow(
+      "Cannot use requiredPreToolUseHook with isolatedDynamicTools",
+    );
+    await expect(thread.run("Retry", { tools })).rejects.toThrow("Start a new thread");
+    expect(start).not.toHaveBeenCalled();
+  },
+);
+
+it.each([requiredCommand, pinnedHook])(
+  "rejects a required session hook with tool confirmation before launch (%j)",
+  async (hook) => {
+    const { thread, start } = fakeServer(null, undefined, "thread", undefined, {
+      requiredPreToolUseHook: hook,
+    });
+    const confirm = jest.fn(() => true);
+    const { events } = await thread.runStreamed("Private prompt", {
+      toolConfirmation: { confirm },
+    });
+    await expect(events.next()).rejects.toThrow(
+      "Cannot use requiredPreToolUseHook with toolConfirmation",
+    );
+    expect(start).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+  },
+);
+
+function hookList(trustStatus = "trusted") {
+  const hook = {
+    ...requiredCommand,
+    key: pinnedHook.pin.key,
+    currentHash: pinnedHook.pin.hash,
+    source: "sessionFlags",
+    eventName: "preToolUse",
+    handlerType: "command",
+    async: false,
+    enabled: true,
+    trustStatus,
+  };
+  return { id: "hooks/list", result: { data: [{ hooks: [hook], errors: [] }] } };
+}
+
+it("keeps the required command and nested pin with the client that received them", () => {
+  const requiredPreToolUseHook = structuredClone(pinnedHook);
+  const cli = new CodexCli({ codexPathOverride: "unused", requiredPreToolUseHook });
+  requiredPreToolUseHook.command = "other";
+  requiredPreToolUseHook.pin.hash = "sha256:" + "b".repeat(64);
+  expect(cli.options.requiredPreToolUseHook).toEqual(pinnedHook);
+});
+
+it.each([true, false])(
+  "checks the hook on a Code Mode resume with a rules warning during catalog lookup (%s)",
+  async (warn) => {
+    const { thread, cli, child, config, resume, receive, requests } = fakeServer("thread");
+    cli.options.requiredPreToolUseHook = pinnedHook;
+    const catalog = path.join(process.env.CODEX_HOME!, "catalog.json");
+    await writeFile(
+      catalog,
+      JSON.stringify({ models: [{ slug: "sample", tool_mode: "code_mode" }] }),
+    );
+    config.model_catalog_json = catalog;
+    resume.deferred = true;
+    const { events } = await thread.runStreamed("Resume");
+    const first = events.next();
+    await new Promise(setImmediate);
+    expect(requests.at(-1)?.method).toBe("thread/resume");
+    const nextRequest = once(child.stdin, "data");
+    receive({
+      id: "thread/resume",
+      result: { thread: { id: "thread" }, model: "sample", cwd: process.cwd() },
+    });
+    if (warn) {
+      receive({
+        method: "configWarning",
+        params: {
+          summary: "Error parsing rules; custom rules not applied.",
+          path: path.resolve(".codex/rules/default.rules"),
+        },
+      });
+    }
+    await nextRequest;
+    expect(requests.at(-1)).toMatchObject({ method: "hooks/list", params: { threadId: "thread" } });
+    receive(hookList());
+    if (warn) {
+      await expect(first).rejects.toThrow("Error loading rules");
+      expect(requests.map((r) => r.method)).not.toContain("turn/start");
+    } else {
+      expect((await first).value).toMatchObject({ type: "thread.started" });
+      receive(completed);
+      expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+      expect(child.stdin.writableEnded).toBe(false);
+      await thread.close();
+      await events.return(undefined);
+    }
+    expect(child.stdin.writableEnded).toBe(true);
+  },
+);
+
+it("keeps warnings for the new thread while checking the required hook", async () => {
+  const { cli, thread, requests, receive } = fakeServer();
+  cli.options.requiredPreToolUseHook = pinnedHook;
+  const { events } = await thread.runStreamed("Hello");
+  const first = events.next();
+  await new Promise(setImmediate);
+  expect(requests.at(-1)).toMatchObject({ id: "hooks/list", params: { threadId: "thread" } });
+  expect(thread.id).toBeNull();
+  receive({ method: "warning", params: { threadId: "other", message: "unrelated" } });
+  receive({ method: "warning", params: { threadId: "thread", message: "check settings" } });
+  receive(hookList());
+  expect((await first).value).toMatchObject({ type: "thread.started" });
+  receive(completed);
+  expect((await events.next()).value).toMatchObject({
+    type: "item.completed",
+    item: { severity: "warning", message: "check settings" },
+  });
+  expect((await events.next()).value).toMatchObject({ type: "turn.completed" });
+  expect((await events.next()).done).toBe(true);
+});
+
+it("checks the loaded hook again before sending a prompt to a retained server", async () => {
+  const server = fakeServer();
+  const { cli, thread, requests, receive, start } = server;
+  cli.options.requiredPreToolUseHook = pinnedHook;
+  const first = thread.run("Start");
+  await new Promise(setImmediate);
+  receive(hookList());
+  await new Promise(setImmediate);
+  receive(command("item/started"));
+  receive(completed);
+  await first;
+
+  const resumed = new Thread(cli, { skipGitRepoCheck: true }, thread.id);
+  const blocked = resumed.run("Do not send");
+  await new Promise(setImmediate);
+  expect(requests.at(-1)).toMatchObject({ method: "hooks/list", params: { threadId: "thread" } });
+  receive(hookList("untrusted"));
+  await expect(blocked).rejects.toThrow("not trusted");
+  expect(requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+
+  await resumed.close();
+  expect(server.child.stdin.writableEnded).toBe(false);
+  const retry = thread.run("Read the output");
+  await new Promise(setImmediate);
+  receive(hookList());
+  await new Promise(setImmediate);
+  expect(requests.filter((r) => r.method === "turn/start")).toHaveLength(2);
+  receive(completed);
+  await retry;
+  expect(start).toHaveBeenCalledTimes(1);
+  await thread.close();
+});
+
+it("discards a retained server if rules fail during the hook check", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  server.cli.options.requiredPreToolUseHook = pinnedHook;
+  const run = server.thread.run("Do not send");
+  await new Promise(setImmediate);
+  server.receive({
+    method: "configWarning",
+    params: {
+      summary: "Error parsing rules; custom rules not applied.",
+      path: path.resolve(".codex/rules/default.rules"),
+    },
+  });
+  server.receive(hookList());
+  await expect(run).rejects.toThrow("Error loading rules");
+  expect(server.child.stdin.writableEnded).toBe(true);
+  expect(server.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+});
+
+it("does not reuse a server with an outstanding hook check after abort", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  server.cli.options.requiredPreToolUseHook = pinnedHook;
+  const controller = new AbortController();
+  const run = server.thread.run("Cancel", { signal: controller.signal });
+  await new Promise(setImmediate);
+  expect(server.requests.at(-1)?.method).toBe("hooks/list");
+  controller.abort();
+  await expect(run).rejects.toMatchObject({ name: "AbortError" });
+  expect(server.child.stdin.writableEnded).toBe(true);
+  expect(server.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+});
+
+it("inspects without claiming a retained server or resuming its thread", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  const inspection = fakeServer();
+  server.start.mockImplementationOnce(inspection.start.getMockImplementation()!);
+  server.cli.options.requiredPreToolUseHook = requiredCommand;
+  const review = server.thread.run("Do not send");
+  await new Promise(setImmediate);
+  expect(inspection.requests.at(-1)).toMatchObject({
+    method: "hooks/list",
+    params: { cwds: [process.cwd()] },
+  });
+  inspection.receive(hookList());
+  await expect(review).rejects.toMatchObject({ name: "PreToolUseHookReviewError" });
+  expect(inspection.requests.some((r) => r.method?.startsWith("thread/"))).toBe(false);
+  expect(server.child.stdin.writableEnded).toBe(false);
+  await server.thread.close();
 });
 
 it("rejects confirmation on an isolated job before launch and consumes its one attempt", async () => {
@@ -3087,6 +3303,39 @@ class Lookup {
     return this.description;
   }
 }
+
+it("checks the hook after refreshing tool grants and restores the owner on denial", async () => {
+  const server = fakeServer("thread");
+  const { thread, cli, requests, receive, resume, child } = server;
+  resume.dynamicToolRegistrations = [];
+  await leaveCommandRunning(server);
+
+  cli.options.requiredPreToolUseHook = pinnedHook;
+  resume.dynamicToolRegistrations = [{ name: "lookup" }];
+  const other = new Thread(cli, { skipGitRepoCheck: true }, thread.id);
+  const before = requests.length;
+  const denied = other.run("Do not send", { tools: [new Lookup("denied")] });
+  await new Promise(setImmediate);
+  expect(requests.slice(before).map((r) => r.method)).toEqual(["thread/resume", "hooks/list"]);
+  receive(hookList("untrusted"));
+  await expect(denied).rejects.toThrow("not trusted");
+  await other.close();
+  expect(child.stdin.writableEnded).toBe(false);
+  expect(requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+
+  // The original handle can use the refreshed grants, but must check the hook again.
+  const after = requests.length;
+  const retry = thread.run("Read the output", { tools: [new Lookup("current")] });
+  await new Promise(setImmediate);
+  expect(requests.slice(after).map((r) => r.method)).toEqual(["hooks/list"]);
+  receive(hookList());
+  await new Promise(setImmediate);
+  expect(requests.at(-1)?.method).toBe("turn/start");
+  receive(completed);
+  await retry;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  await thread.close();
+});
 
 it.each([
   { reason: "ungranted", grants: [] },
