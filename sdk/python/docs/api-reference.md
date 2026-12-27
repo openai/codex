@@ -308,7 +308,10 @@ omitted fields and rejects extra keys.
 An interrupted turn, missing final response or invalid output raises
 `OutputParseError`. Its `result` contains the original turn. For invalid JSON
 or model values, `validation_error` contains the underlying error and may include
-response text. Turn failures and async cancellation propagate unchanged.
+response text. If a worker process sends a pickled `OutputParseError`, the
+receiver gets the same turn. The receiver's `validation_error` is `None` or a
+`ValueError` with the original error message.
+Turn failures and async cancellation propagate unchanged.
 The SDK never starts another turn to repair output.
 
 Omit `output_type` to keep receiving a plain `TurnResult`. You can still pass

@@ -1,10 +1,14 @@
 import asyncio
+import multiprocessing
+import pickle
+from concurrent.futures import ProcessPoolExecutor
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from app_server_harness import AppServerHarness
-from pydantic import AliasPath, BaseModel, Field, RootModel
+from pydantic import AliasPath, BaseModel, Field, RootModel, ValidationError, field_validator
+from pydantic_core import PydanticCustomError
 
 from openai_codex import (
     AsyncCodex,
@@ -16,6 +20,7 @@ from openai_codex import (
     TurnResult,
     is_retryable_error,
 )
+from openai_codex._output import parse_turn_result
 from openai_codex.types import TurnStatus
 
 
@@ -233,6 +238,46 @@ def test_bad_reply_preserves_result_without_retry(run, text):
     turn.return_value.run.assert_called_once()
 
 
+def test_output_parse_error_leaves_process_pool_usable():
+    invalid = TurnResult("id", TurnStatus.completed, None, 1, 2, 1, '{"issues":5}', [], None)
+    valid = TurnResult("id2", TurnStatus.completed, None, 1, 2, 1, '{"issues":[]}', [], None)
+    with ProcessPoolExecutor(
+        max_workers=1, mp_context=multiprocessing.get_context("spawn")
+    ) as pool:
+        with pytest.raises(OutputParseError) as caught:
+            pool.submit(parse_turn_result, invalid, Review).result()
+        assert caught.value.result == invalid
+        assert isinstance(caught.value.validation_error, ValueError)
+        assert pool.submit(parse_turn_result, valid, Review).result().parsed == Review(findings=[])
+
+
+def test_output_parse_error_survives_pickling_with_custom_validation_error(run):
+    class Score(BaseModel):
+        score: int
+
+        @field_validator("score")
+        @classmethod
+        def check_score(cls, score: int) -> int:
+            if score < 0:
+                raise PydanticCustomError("negative_score", "Score must be nonnegative")
+            return score
+
+    invoke, turn = run
+    original = TurnResult("id", TurnStatus.completed, None, 1, 2, 1, '{"score":-1}', [], None)
+    turn.return_value.run.return_value = original
+    with pytest.raises(OutputParseError) as caught:
+        invoke(output_type=Score)
+
+    error = caught.value
+    restored = pickle.loads(pickle.dumps(error))
+    assert isinstance(error.validation_error, ValidationError)
+    assert isinstance(restored, OutputParseError)
+    assert str(restored) == str(error)
+    assert restored.result == original
+    assert isinstance(restored.validation_error, ValueError)
+    assert str(restored.validation_error) == str(error.validation_error)
+
+
 @pytest.mark.parametrize(
     ("status", "text", "message"),
     [
@@ -248,6 +293,9 @@ def test_no_output_or_interrupted_turn_skips_parsing(run, status, text, message)
         invoke(output_type=Review)
     assert caught.value.result is original
     assert caught.value.validation_error is None
+    restored = pickle.loads(pickle.dumps(caught.value))
+    assert restored.result == original
+    assert restored.validation_error is None
     turn.assert_called_once()
 
 

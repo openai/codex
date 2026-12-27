@@ -34,6 +34,15 @@ class OutputParseError(CodexError):
         self.result = result
         self.validation_error = validation_error
 
+    def __reduce__(
+        self,
+    ) -> tuple[type["OutputParseError"], tuple[str, TurnResult, ValueError | None]]:
+        # Process pools reconstruct exceptions from their constructor arguments.
+        # Pydantic cannot always unpickle custom validation errors.
+        error = self.validation_error
+        diagnostic = ValueError(str(error)) if error is not None else None
+        return type(self), (str(self), self.result, diagnostic)
+
 
 def _strict_schema(schema: dict[str, Any]) -> None:
     """Normalize Pydantic's validation schema for the strict Responses format."""
