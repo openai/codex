@@ -159,6 +159,8 @@ Properties/methods:
 - `thread_fork(thread_id: str, *, approval_mode=None, base_instructions=None, config=None, cwd=None, developer_instructions=None, ephemeral=None, include_turns: bool | None = None, model=None, model_provider=None, sandbox: Sandbox | None = None, service_tier=None) -> Thread`
 - `thread_archive(thread_id: str) -> ThreadArchiveResponse`
 - `thread_unarchive(thread_id: str) -> Thread`
+- `thread_delete(thread_id: str, *, confirm: Literal[True]) -> ThreadDeleteResponse`
+- [`thread_tags -> ThreadTags`](#tag-and-delete-saved-threads)
 - `models(*, include_hidden: bool = False) -> ModelListResponse`
 
 Context manager:
@@ -275,6 +277,8 @@ Properties/methods:
 - `thread_fork(thread_id: str, *, approval_mode=None, base_instructions=None, config=None, cwd=None, developer_instructions=None, ephemeral=None, include_turns: bool | None = None, model=None, model_provider=None, sandbox: Sandbox | None = None, service_tier=None) -> Awaitable[AsyncThread]`
 - `thread_archive(thread_id: str) -> Awaitable[ThreadArchiveResponse]`
 - `thread_unarchive(thread_id: str) -> Awaitable[AsyncThread]`
+- `thread_delete(thread_id: str, *, confirm: Literal[True]) -> Awaitable[ThreadDeleteResponse]`
+- [`thread_tags -> ThreadTags`](#tag-and-delete-saved-threads)
 - `models(*, include_hidden: bool = False) -> Awaitable[ModelListResponse]`
 
 The [deprecated personality selection](#deprecated-personality-selection)
@@ -511,6 +515,64 @@ with Codex() as codex:
 The SDK doesn't scan the workspace. Edits made by shell commands or other
 tools may be missing. To follow each snapshot as it arrives, use `stream()`
 and read `event.payload.diff` on `turn/diff/updated` notifications.
+
+## Tag and delete saved threads
+
+Each `Codex` or `AsyncCodex` instance has its own in-memory `thread_tags`.
+These methods are synchronous even on `AsyncCodex`. They send nothing to
+the server or model, leave thread names alone and write nothing to disk.
+Use a separate client for each user and store. To keep tags across restarts,
+save them in your application under the user, store and thread ID, then
+restore them with `set`.
+
+- `thread_tags.set(thread_id, *tags)` replaces the tags. Use nonblank strings.
+  Duplicates collapse. Pass only the ID to clear its tags.
+- `thread_tags.get(thread_id)` returns a `frozenset` of local tags, even if
+  another client has deleted the thread.
+- `thread_tags.find(tag, page)` returns matching entries from a
+  `thread_list()` page in server order. Matching is exact and case-sensitive.
+  Use fresh pages from the same client. Follow `page.next_cursor` even if
+  there are no matches on a page. Missing IDs might be on another page,
+  filtered out or archived, so searching never removes tags.
+
+This example uses a temporary store and runs one model turn with
+`OPENAI_API_KEY`. It deletes the new conversation by its ID.
+
+```python
+import os
+from tempfile import TemporaryDirectory
+
+from openai_codex import Codex, CodexConfig
+
+with TemporaryDirectory() as home:
+    config = CodexConfig(
+        env={"CODEX_HOME": home, "CODEX_SQLITE_HOME": home},
+        config_overrides=('cli_auth_credentials_store="file"',),
+        experimental_api=False,
+    )
+    with Codex(config) as codex:
+        codex.login_api_key(os.environ["OPENAI_API_KEY"])
+        thread = codex.thread_start(ephemeral=False)
+        thread.run("Reply with OK.")
+        codex.thread_tags.set(thread.id, "demo", "temporary")
+        page = codex.thread_list()
+        print([t.id for t in codex.thread_tags.find("demo", page)])
+        codex.thread_delete(thread.id, confirm=True)
+```
+
+Use `thread_archive` to hide a conversation you might restore with
+`thread_unarchive`. Rewinding a conversation removes recent turns while
+keeping the thread. **Deletion is permanent.** `thread_delete` asks the
+server to remove saved history, including spawned descendants, for all
+clients sharing the store. It can close loaded threads. It does not undo
+file changes. Check ownership and stop active work before passing the
+exact ID from the server. Tags provide no authorization.
+
+After the server acknowledges deletion, the client clears local tags for
+the requested ID. Errors propagate without an automatic retry. If the
+response is lost or an async call is cancelled, deletion may still have
+happened. Refresh the listing before retrying. Clear stale tags for known
+deleted IDs, including descendants, with `thread_tags.set(thread_id)`.
 
 ## Sandbox
 

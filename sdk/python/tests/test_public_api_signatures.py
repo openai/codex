@@ -44,6 +44,7 @@ EXPECTED_ROOT_EXPORTS = [
     "DeviceCodeLoginHandle",
     "AsyncChatgptLoginHandle",
     "AsyncDeviceCodeLoginHandle",
+    "ThreadTags",
     "Thread",
     "AsyncThread",
     "TurnHandle",
@@ -106,6 +107,7 @@ EXPECTED_TYPES_EXPORTS = [
     "SubAgentActivityKind",
     "ThreadArchiveResponse",
     "ThreadCompactStartResponse",
+    "ThreadDeleteResponse",
     "ThreadItem",
     "ThreadListCwdFilter",
     "ThreadListResponse",
@@ -576,8 +578,10 @@ def test_lifecycle_methods_are_codex_scoped() -> None:
     for fn in (
         Codex.thread_archive,
         Codex.thread_unarchive,
+        Codex.thread_delete,
         AsyncCodex.thread_archive,
         AsyncCodex.thread_unarchive,
+        AsyncCodex.thread_delete,
     ):
         _assert_no_any_annotations(fn)
 

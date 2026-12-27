@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import aclosing, closing, suppress
 from dataclasses import dataclass, field
-from typing import AsyncGenerator, AsyncIterator, Generator, Iterator, cast, overload
+from typing import AsyncGenerator, AsyncIterator, Generator, Iterator, Literal, cast, overload
 
 from pydantic import BaseModel, ValidationError
 
@@ -27,6 +27,7 @@ from ._inputs import (
     _to_wire_input,
     _to_wire_turn_input,
 )
+from ._local_thread_tags import ThreadTags as ThreadTags
 from ._login import (
     AsyncChatgptLoginHandle,
     AsyncDeviceCodeLoginHandle,
@@ -66,6 +67,7 @@ from .generated.v2_all import (
     SortDirection,
     ThreadArchiveResponse,
     ThreadCompactStartResponse,
+    ThreadDeleteResponse,
     ThreadForkParams,
     ThreadListCwdFilter,
     ThreadListParams,
@@ -103,6 +105,7 @@ class Codex:
         if on_user_input is not None:
             router = self._client._router
             router.user_input = UserInput(router, on_user_input, user_input_timeout_s)
+        self.thread_tags = ThreadTags()
         try:
             self._client.start()
             self._init = validate_initialize_metadata(self._client.initialize())
@@ -322,6 +325,13 @@ class Codex:
         unarchived = self._client.thread_unarchive(thread_id)
         return Thread(self._client, unarchived.thread.id)
 
+    def thread_delete(self, thread_id: str, *, confirm: Literal[True]) -> ThreadDeleteResponse:
+        """Permanently delete a saved thread and its spawned descendants for all clients sharing the store."""
+        _validate_thread_delete(thread_id, confirm)
+        deleted = self._client.thread_delete(thread_id)
+        self.thread_tags.set(thread_id)
+        return deleted
+
     # END GENERATED: Codex.flat_methods
 
     def models(self, *, include_hidden: bool = False) -> ModelListResponse:
@@ -354,6 +364,7 @@ class AsyncCodex:
             config=config, on_user_input=on_user_input, user_input_timeout_s=user_input_timeout_s
         )
         self._init: InitializeResponse | None = None
+        self.thread_tags = ThreadTags()
         self._initialized = False
         self._init_lock = asyncio.Lock()
 
@@ -609,6 +620,16 @@ class AsyncCodex:
         unarchived = await self._client.thread_unarchive(thread_id)
         return AsyncThread(self, unarchived.thread.id)
 
+    async def thread_delete(
+        self, thread_id: str, *, confirm: Literal[True]
+    ) -> ThreadDeleteResponse:
+        """Permanently delete a saved thread and its spawned descendants for all clients sharing the store."""
+        _validate_thread_delete(thread_id, confirm)
+        await self._ensure_initialized()
+        deleted = await self._client.thread_delete(thread_id)
+        self.thread_tags.set(thread_id)
+        return deleted
+
     # END GENERATED: AsyncCodex.flat_methods
 
     async def models(self, *, include_hidden: bool = False) -> ModelListResponse:
@@ -619,6 +640,13 @@ class AsyncCodex:
         """
         await self._ensure_initialized()
         return await self._client.model_list(include_hidden=include_hidden)
+
+
+def _validate_thread_delete(thread_id: str, confirm: bool) -> None:
+    if confirm is not True:
+        raise ValueError("Permanent thread deletion requires confirm=True")
+    if not isinstance(thread_id, str) or not thread_id.strip():
+        raise ValueError("Expected a non-empty thread ID")
 
 
 @dataclass(slots=True)

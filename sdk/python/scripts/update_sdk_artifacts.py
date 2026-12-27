@@ -1271,6 +1271,13 @@ def _render_codex_block(
         '        """Restore an archived conversation thread."""',
         "        unarchived = self._client.thread_unarchive(thread_id)",
         "        return Thread(self._client, unarchived.thread.id)",
+        "",
+        "    def thread_delete(self, thread_id: str, *, confirm: Literal[True]) -> ThreadDeleteResponse:",
+        '        """Permanently delete a saved thread and its spawned descendants for all clients sharing the store."""',
+        "        _validate_thread_delete(thread_id, confirm)",
+        "        deleted = self._client.thread_delete(thread_id)",
+        "        self.thread_tags.set(thread_id)",
+        "        return deleted",
     ]
     return "\n".join(lines)
 
@@ -1360,6 +1367,14 @@ def _render_async_codex_block(
         "        await self._ensure_initialized()",
         "        unarchived = await self._client.thread_unarchive(thread_id)",
         "        return AsyncThread(self, unarchived.thread.id)",
+        "",
+        "    async def thread_delete(self, thread_id: str, *, confirm: Literal[True]) -> ThreadDeleteResponse:",
+        '        """Permanently delete a saved thread and its spawned descendants for all clients sharing the store."""',
+        "        _validate_thread_delete(thread_id, confirm)",
+        "        await self._ensure_initialized()",
+        "        deleted = await self._client.thread_delete(thread_id)",
+        "        self.thread_tags.set(thread_id)",
+        "        return deleted",
     ]
     return "\n".join(lines)
 

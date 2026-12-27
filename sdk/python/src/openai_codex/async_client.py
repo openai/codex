@@ -29,6 +29,7 @@ from .generated.v2_all import (
     ModelListResponse,
     ThreadArchiveResponse,
     ThreadCompactStartResponse,
+    ThreadDeleteResponse,
     ThreadForkParams as V2ThreadForkParams,
     ThreadForkResponse,
     ThreadGoalClearResponse,
@@ -347,6 +348,10 @@ class AsyncCodexClient:
     async def thread_unarchive(self, thread_id: str) -> ThreadUnarchiveResponse:
         """Unarchive a thread using the wrapped sync client."""
         return await self._call_sync(self._sync.thread_unarchive, thread_id)
+
+    async def thread_delete(self, thread_id: str) -> ThreadDeleteResponse:
+        """Delete a thread using the wrapped sync client."""
+        return await self._call_sync(self._sync.thread_delete, thread_id)
 
     async def thread_set_name(self, thread_id: str, name: str) -> ThreadSetNameResponse:
         """Rename a thread using the wrapped sync client."""

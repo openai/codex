@@ -44,6 +44,7 @@ from .generated.v2_all import (
     ModelListResponse,
     ThreadArchiveResponse,
     ThreadCompactStartResponse,
+    ThreadDeleteResponse,
     ThreadForkParams as V2ThreadForkParams,
     ThreadForkResponse,
     ThreadGoalClearResponse,
@@ -779,6 +780,13 @@ class CodexClient:
             "thread/unarchive",
             {"threadId": thread_id},
             response_model=ThreadUnarchiveResponse,
+        )
+
+    def thread_delete(self, thread_id: str) -> ThreadDeleteResponse:
+        return self.request(
+            "thread/delete",
+            {"threadId": thread_id},
+            response_model=ThreadDeleteResponse,
         )
 
     def thread_set_name(self, thread_id: str, name: str) -> ThreadSetNameResponse:

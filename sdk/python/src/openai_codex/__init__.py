@@ -39,6 +39,7 @@ from .api import (
     SubagentMessage,
     TextInput,
     Thread,
+    ThreadTags,
     TurnHandle,
     TurnResult,
 )
@@ -73,6 +74,7 @@ __all__ = [
     "DeviceCodeLoginHandle",
     "AsyncChatgptLoginHandle",
     "AsyncDeviceCodeLoginHandle",
+    "ThreadTags",
     "Thread",
     "AsyncThread",
     "TurnHandle",
