@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from . import _initialize_metadata
 from ._goal import _GoalOperationState
+from ._mcp_status import McpServerStatusPage
 from ._message_router import LoginCompletion, _TurnRegistration, _TurnSubscription
 from ._user_input import AsyncUserInputHandler, UserInput
 from .client import CodexClient, CodexConfig, _turn_completion, _turn_delta
@@ -24,6 +25,7 @@ from .generated.v2_all import (
     CancelLoginAccountResponse,
     GetAccountParams as V2GetAccountParams,
     GetAccountResponse,
+    ListMcpServerStatusParams,
     LoginAccountParams as V2LoginAccountParams,
     LoginAccountResponse,
     LogoutAccountResponse,
@@ -552,6 +554,12 @@ class AsyncCodexClient:
             expected_turn_id,
             input_items,
         )
+
+    async def mcp_server_status_list(
+        self, params: ListMcpServerStatusParams
+    ) -> McpServerStatusPage:
+        """Request a page of MCP server inventory off the event loop."""
+        return await self._call_sync(self._sync.mcp_server_status_list, params)
 
     async def model_list(self, include_hidden: bool = False) -> ModelListResponse:
         """List models using the wrapped sync client."""

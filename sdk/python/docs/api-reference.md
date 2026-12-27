@@ -163,6 +163,7 @@ Properties/methods:
 - `thread_delete(thread_id: str, *, confirm: Literal[True]) -> ThreadDeleteResponse`
 - [`thread_tags -> ThreadTags`](#tag-and-delete-saved-threads)
 - `models(*, include_hidden: bool = False) -> ModelListResponse`
+- `mcp_server_status(*, thread_id=None, cursor=None, limit=None) -> McpServerStatusPage`
 
 Context manager:
 
@@ -282,6 +283,7 @@ Properties/methods:
 - `thread_delete(thread_id: str, *, confirm: Literal[True]) -> Awaitable[ThreadDeleteResponse]`
 - [`thread_tags -> ThreadTags`](#tag-and-delete-saved-threads)
 - `models(*, include_hidden: bool = False) -> Awaitable[ModelListResponse]`
+- `mcp_server_status(*, thread_id=None, cursor=None, limit=None) -> Awaitable[McpServerStatusPage]`
 
 The [deprecated personality selection](#deprecated-personality-selection)
 notes also apply to the async methods and model results.
@@ -460,6 +462,64 @@ waiters on the same handle share the result. After reconnecting, an old
 handle can still return a completed result but cannot cancel a login on
 the new connection. API-key login completes synchronously and does not
 return a handle.
+
+## MCP server status
+
+Use `mcp_server_status()` to inspect configured servers before running a turn.
+Discovery can start MCP servers and fetch their tool catalogs. It does not call
+tools or request a model response.
+
+```python
+from openai_codex import Codex
+
+with Codex() as codex:
+    cursor = None
+    while True:
+        page = codex.mcp_server_status(cursor=cursor, limit=10)
+        for server in page.data:
+            print(server.name, server.auth_status.value, server.tools)
+            if server.tool_discovery_failed:
+                print("Tool discovery failed")
+        cursor = page.next_cursor
+        if cursor is None:
+            break
+```
+
+Pass a running thread's ID to inspect its configuration and connection states.
+Keep the same `thread_id` when passing `next_cursor` to the next call. Each entry
+represents one registration, so the same name can appear in different environments.
+
+```python
+import asyncio
+from openai_codex import AsyncCodex
+
+async def main():
+    async with AsyncCodex() as codex:
+        thread = await codex.thread_start(ephemeral=True)
+        page = await codex.mcp_server_status(thread_id=thread.id)
+        for server in page.data:
+            print(server.name, server.environment_id, server.runtime_status)
+
+asyncio.run(main())
+```
+
+`McpServerStatusPage`, `McpServerStatus`, `McpAuthStatus` and
+`McpServerConnectionStatus` are available from `openai_codex.types`.
+
+- `runtime_status` is `None` for global queries or when the runtime has no current
+  connection state. A cached catalog can be available before a connection starts.
+- `tools` is a sorted tuple of names. If it's empty, check `tool_discovery_failed`.
+  `True` means discovery failed. `False` means the runtime reported no discovery
+  error, which also happens for disabled servers. A failed request raises a
+  `CodexError` instead of returning an empty page.
+- `capabilities` lists the standard MCP capabilities advertised by the server
+  when available. Codex 0.179.0 reports capabilities and discovery errors.
+  Older runtimes including 0.153.4 omit both fields, so the SDK returns
+  `None` for `capabilities` and `tool_discovery_failed` there.
+
+The SDK omits URLs, tool schemas, free-form metadata and raw failure messages
+because they can include credentials. Treat server and tool names, environment
+IDs and opaque cursors as untrusted data.
 
 ## Thread / AsyncThread
 

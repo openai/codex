@@ -94,6 +94,10 @@ EXPECTED_TYPES_EXPORTS = [
     "InitializeResponse",
     "ItemCompletedNotification",
     "JsonObject",
+    "McpAuthStatus",
+    "McpServerConnectionStatus",
+    "McpServerStatus",
+    "McpServerStatusPage",
     "MessagePhase",
     "ModelListResponse",
     "Notification",
@@ -523,6 +527,17 @@ def test_generated_public_signatures_are_snake_case_and_typed() -> None:
             f"non snake_case kwargs in {fn}: {actual}"
         )
         _assert_no_any_annotations(fn)
+
+
+@pytest.mark.parametrize("method", [Codex.mcp_server_status, AsyncCodex.mcp_server_status])
+def test_mcp_server_status_signature(method) -> None:
+    assert _keyword_only_names(method) == ["thread_id", "cursor", "limit"]
+    assert inspect.get_annotations(method, eval_str=True) == {
+        "thread_id": str | None,
+        "cursor": str | None,
+        "limit": int | None,
+        "return": public_types.McpServerStatusPage,
+    }
 
 
 def test_new_thread_methods_default_to_auto_review() -> None:

@@ -16,18 +16,19 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import IO, Callable, Generator, Iterator, Sequence, TypeVar
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from ._agents import AgentDefinition, agent_cache_dir, thread_agent_overrides, write_agent_configs
 from ._goal import _GoalOperationState
 from ._initialize_metadata import _split_user_agent
+from ._mcp_status import McpServerStatusPage
 from ._message_router import MessageRouter, _TurnRegistration, _TurnSubscription
 from ._runtime_requirements import CheckoutCapabilities, require_runtime_version
 from ._tools import _ThreadTools, _tool_reply, _ToolDispatcher, _ToolRegistration
 from ._transport import AppServerTransport, TransportConnection
 from ._user_input import FEATURE as USER_INPUT_FEATURE, UserInput, enable_user_input
 from ._version import __version__ as SDK_VERSION
-from .errors import CodexError, InvalidRequestError, TransportClosedError
+from .errors import CodexError, InvalidRequestError, JsonRpcError, TransportClosedError
 from .generated.notification_registry import NOTIFICATION_MODELS
 from .generated.v2_all import (
     AccountLoginCompletedNotification,
@@ -39,6 +40,8 @@ from .generated.v2_all import (
     GetAccountParams as V2GetAccountParams,
     GetAccountResponse,
     IdleThreadStatus,
+    ListMcpServerStatusParams,
+    ListMcpServerStatusResponse,
     LoginAccountParams as V2LoginAccountParams,
     LoginAccountResponse,
     LogoutAccountResponse,
@@ -126,6 +129,7 @@ def _params_dict(
         V2ThreadStartParams
         | V2ThreadResumeParams
         | V2ThreadListParams
+        | ListMcpServerStatusParams
         | V2ThreadForkParams
         | V2TurnStartParams
         | V2GetAccountParams
@@ -1242,6 +1246,25 @@ class CodexClient:
             },
             response_model=TurnSteerResponse,
         )
+
+    def mcp_server_status_list(self, params: ListMcpServerStatusParams) -> McpServerStatusPage:
+        # RPC diagnostics, stderr and validation errors may echo sensitive wire data.
+        try:
+            page = self.request(
+                "mcpServerStatus/list",
+                _params_dict(params),
+                response_model=ListMcpServerStatusResponse,
+            )
+        except JsonRpcError as exc:
+            error: CodexError = type(exc)(exc.code, "MCP server status request failed")
+        except (TransportClosedError, OSError):
+            error = TransportClosedError("Transport closed during MCP status request")
+        except (CodexError, UnicodeDecodeError, ValidationError):
+            error = CodexError("Invalid MCP server status response")
+        else:
+            return McpServerStatusPage._from_wire(page)
+        # Raise outside the handler so __context__ cannot expose the original exception.
+        raise error
 
     def model_list(self, include_hidden: bool = False) -> ModelListResponse:
         return self.request(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ._mcp_status import McpServerStatus, McpServerStatusPage
 from .generated.v2_all import (
     Account,
     AccountLoginCompletedNotification,
@@ -15,6 +16,8 @@ from .generated.v2_all import (
     CollabAgentToolCallStatus,
     GetAccountResponse,
     ItemCompletedNotification,
+    McpAuthStatus,
+    McpServerConnectionStatus,
     MessagePhase,
     ModelListResponse,
     Personality,
@@ -66,6 +69,10 @@ __all__ = [
     "InitializeResponse",
     "ItemCompletedNotification",
     "JsonObject",
+    "McpAuthStatus",
+    "McpServerConnectionStatus",
+    "McpServerStatus",
+    "McpServerStatusPage",
     "MessagePhase",
     "ModelListResponse",
     "Notification",

@@ -50,6 +50,7 @@ from ._login import (
     start_chatgpt_login,
     start_device_code_login,
 )
+from ._mcp_status import McpServerStatusPage
 from ._message_router import _TurnSubscription
 from ._output import OutputT, ParsedTurnResult, output_schema_for_run, parse_turn_result
 from ._run import (
@@ -71,7 +72,9 @@ from .generated.v2_all import (
     ApiKeyLoginAccountParams,
     GetAccountParams,
     GetAccountResponse,
+    ListMcpServerStatusParams,
     LoginAccountParams,
+    McpServerStatusDetail,
     ModelListResponse,
     Personality,
     ReasoningEffort,
@@ -389,6 +392,27 @@ class Codex(_ThreadFactory):
         return deleted
 
     # END GENERATED: Codex.flat_methods
+
+    def mcp_server_status(
+        self,
+        *,
+        thread_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> McpServerStatusPage:
+        """Discover a page of MCP servers globally or for a running thread.
+
+        Pass the previous page's next_cursor and the same thread_id to continue.
+        Discovery can start servers. No tool is invoked.
+        """
+        return self._client.mcp_server_status_list(
+            ListMcpServerStatusParams(
+                thread_id=thread_id,
+                cursor=cursor,
+                limit=limit,
+                detail=McpServerStatusDetail.tools_and_auth_only,
+            )
+        )
 
     def models(self, *, include_hidden: bool = False) -> ModelListResponse:
         """List available models reported by Codex.
@@ -713,6 +737,28 @@ class AsyncCodex(_AsyncThreadFactory):
         return deleted
 
     # END GENERATED: AsyncCodex.flat_methods
+
+    async def mcp_server_status(
+        self,
+        *,
+        thread_id: str | None = None,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> McpServerStatusPage:
+        """Discover a page of MCP servers globally or for a running thread.
+
+        Pass the previous page's next_cursor and the same thread_id to continue.
+        Discovery can start servers. No tool is invoked.
+        """
+        await self._ensure_initialized()
+        return await self._client.mcp_server_status_list(
+            ListMcpServerStatusParams(
+                thread_id=thread_id,
+                cursor=cursor,
+                limit=limit,
+                detail=McpServerStatusDetail.tools_and_auth_only,
+            )
+        )
 
     async def models(self, *, include_hidden: bool = False) -> ModelListResponse:
         """List available models reported by Codex.
