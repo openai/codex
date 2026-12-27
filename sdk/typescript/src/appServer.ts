@@ -230,7 +230,7 @@ async function* runConnection(
   }: { apiKey?: string; checkEnvironment?: NodeJS.ProcessEnv; restart?: Restart },
 ): AsyncGenerator<ThreadEvent, Restart | AppServerConnection | undefined> {
   const { signal } = turn;
-  const { cwd, startParams, resumeParams, turnParams } = options;
+  const { cwd, startParams, resumeParams, turnParams, onNotification } = options;
   let retry: Restart | AppServerConnection | undefined;
   const { child, lines, closed } = connection;
   const reusing = !!connection.thread;
@@ -271,6 +271,8 @@ async function* runConnection(
   let resumedCodeMode = false;
   // An idle writer stays with its previous handle until the new prompt passes validation.
   let released = reusing;
+  let restoreIdle: (() => boolean) | undefined;
+  let registrationTimeout: NodeJS.Timeout | undefined;
   let finalEvent: ThreadEvent | ServerTurnNotification | undefined;
   let interruption: Promise<void> | undefined;
   // Startup requests are sequential. The server can interleave its own requests at any time.
@@ -302,7 +304,14 @@ async function* runConnection(
   }
 
   function cancel() {
-    finish(signal?.aborted ? abortError(signal) : undefined, true);
+    const error = signal?.aborted ? abortError(signal) : undefined;
+    if (!finished && restoreIdle && error) {
+      // A pending resume can still replace the grants. Drain its reply before
+      // handing the writer back, with the same grace period as an interrupt.
+      registrationTimeout = setTimeout(() => finish(error, true), 2000).unref();
+      return;
+    }
+    finish(error, true);
   }
 
   function rejectTool(id: ToolCall["id"]) {
@@ -335,6 +344,7 @@ async function* runConnection(
 
   function finish(error?: Error, interrupt = false) {
     if (finished) return;
+    clearTimeout(registrationTimeout);
     signal?.removeEventListener("abort", cancel);
     if (interrupt && started && !goals?.waiting && child.stdin.writable) {
       // An interrupt can be sent after this consumer has stopped reading.
@@ -373,7 +383,17 @@ async function* runConnection(
   }
 
   function fail(error: unknown) {
+    if (registrationTimeout && signal) return finish(abortError(signal), true);
     finish(error instanceof Error ? error : new Error("App Server failed"));
+  }
+
+  function rejectRegistration(error: Error) {
+    if (restoreIdle) {
+      released = restoreIdle();
+      retain = released;
+      restoreIdle = undefined;
+    }
+    fail(error);
   }
 
   function readConfig(cwd: string, includeLayers = true) {
@@ -382,6 +402,24 @@ async function* runConnection(
       includeLayers,
       excludeOrigins: true,
     }) as Promise<ConfigReadResponse>;
+  }
+
+  // A title or alternate UUID spelling can resolve to a known thread.
+  // Check the saved definitions before claiming any tools on that thread.
+  function checkResolvedTools(id: string) {
+    if (!tools.registered && tools.definitions.length) {
+      const known = cli.toolDefinitions.get(id);
+      if (known) tools.checkDefinitions(known);
+    }
+  }
+
+  function resumeThreadParams(threadId: string) {
+    return {
+      threadId,
+      excludeTurns: true,
+      // Even an empty list lets us tell whether a retained server requires later claims.
+      dynamicToolRegistrations: tools.definitions.map(({ name }) => ({ name })),
+    };
   }
 
   async function start() {
@@ -399,6 +437,7 @@ async function* runConnection(
       ? restart.resumeId
       : await resolveThreadId(requestedThread, cwd, request);
     threadId = resumeId;
+    if (resumeId) checkResolvedTools(resumeId);
     // The last stream can still be paused at turn.completed while its server exits.
     if (resumeId) await cli.closingWriters.get(resumeId);
     // A title must be resolved on the server before we can find its idle writer.
@@ -418,7 +457,7 @@ async function* runConnection(
     const checkTrust = !resumeId && !!startParams.cwd && thread.sandboxMode !== "read-only";
     const includeLayers = resumeId !== null || linkedDirectory || checkTrust;
     let overrides: typeof resumeParams = {};
-    const followUpModel = session.hasStarted && !thread.modelReasoningEffort && resumeParams.model;
+    const followUpModel = session.hasStarted && !options.modelReasoningEffort && resumeParams.model;
     let savedModel: string | null | undefined;
     // Check the restored project's credential store before login. A second
     // resume just to discover that path would also start MCP servers twice.
@@ -517,7 +556,7 @@ async function* runConnection(
     }
     if (resumeId !== null) {
       connection.cells.resumedTurns = new Map();
-      const params = { ...overrides, ...resumeParams, excludeTurns: true, threadId: resumeId };
+      const params = { ...overrides, ...resumeParams, ...resumeThreadParams(resumeId) };
       // Repeating the thread's model on a follow-up resets its saved effort to the current default.
       if (followUpModel && followUpModel === savedModel && !params.config?.model_reasoning_effort)
         delete params.model;
@@ -592,14 +631,40 @@ async function* runConnection(
     }
   }
 
+  function rememberThread(
+    result: ThreadResponse,
+    runtimeWorkspaceRoots = result.runtimeWorkspaceRoots,
+  ) {
+    connection.thread = {
+      thread: { id: result.thread.id },
+      dynamicToolRegistrations: result.dynamicToolRegistrations,
+      cwd: result.cwd,
+      activePermissionProfile: result.activePermissionProfile,
+      sandbox: result.sandbox,
+      runtimeWorkspaceRoots,
+      collaborationMode: result.collaborationMode,
+    };
+  }
+
   function sendTurn(result: ThreadResponse) {
     threadId = result.thread.id;
     if (!threadId) throw new Error("Missing App Server thread ID");
-    // A title or alternate UUID spelling can resolve to a known thread.
-    if (!tools.registered && tools.definitions.length) {
-      const known = cli.toolDefinitions.get(threadId);
-      if (known) tools.checkDefinitions(known);
-    }
+    const cached = result === connection.thread;
+    if (cached) checkResolvedTools(threadId);
+    // thread/start grants the initial catalog. Older servers omit grants on resume.
+    const grants = result.dynamicToolRegistrations;
+    const missing =
+      grants &&
+      tools.definitions.find(
+        ({ name }) =>
+          !grants.some(
+            (grant) => grant.name === name && grant.namespace == null && !grant.unavailableOnThread,
+          ),
+      );
+    if (missing && !cached)
+      return rejectRegistration(
+        new Error(`App Server did not grant tool "${missing.name}" on this thread.`),
+      );
     // Named profiles ignore legacy writable_roots, including on a fresh resume.
     const replacementRoots =
       writableRoots && !result.activePermissionProfile ? [result.cwd, ...writableRoots] : undefined;
@@ -611,22 +676,35 @@ async function* runConnection(
     });
     if (!line || finished) return;
     if (signal?.aborted) return fail(abortError(signal));
-    if (reusing) attach();
-    connection.thread = {
-      thread: { id: threadId },
-      cwd: result.cwd,
-      activePermissionProfile: result.activePermissionProfile,
-      sandbox: result.sandbox,
-      runtimeWorkspaceRoots: params.runtimeWorkspaceRoots ?? result.runtimeWorkspaceRoots,
-      collaborationMode: result.collaborationMode,
-    };
+    if (missing) {
+      // Validate both requests before borrowing the writer that holds commands and cells.
+      const registration = encode({
+        id: "thread/resume",
+        method: "thread/resume",
+        params: resumeThreadParams(threadId),
+      });
+      if (!registration || finished) return;
+      if (signal?.aborted) return fail(abortError(signal));
+      restoreIdle = session.captureIdleOwner(threadId);
+      attach();
+      // Until the reply arrives we cannot safely reuse the previous grants.
+      retain = false;
+      child.stdin.write(registration);
+      return;
+    }
+    if (cached) attach();
+    else if (restoreIdle) {
+      retain = true;
+      restoreIdle = undefined;
+    }
+    rememberThread(result, params.runtimeWorkspaceRoots);
     goals = new AppServerGoals(
       (error) => {
         if (error) enqueue(adapter.warning(error.message));
         finish(error);
       },
-      !turn.outputSchema && result.collaborationMode?.mode !== "plan",
-      turn.onNotification ? enqueue : undefined,
+      !params.outputSchema && result.collaborationMode?.mode !== "plan",
+      onNotification ? enqueue : undefined,
     );
     started = true;
     retain ||= resumedCodeMode || (!!connection.cells.resumedTurns && tools.definitions.length > 0);
@@ -669,6 +747,7 @@ async function* runConnection(
   function handle(message: Message) {
     if ("error" in message) {
       const error = new Error(`${message.id}: ${message.error.message}`);
+      if (message.id === "thread/resume" && restoreIdle) return rejectRegistration(error);
       if (message.id === "turn/start" && !turnId) {
         // A new thread has no saved rollout until the server accepts a prompt.
         if (requestedThread === null) retain = true;
@@ -686,7 +765,16 @@ async function* runConnection(
         message.id === (threadId !== null ? "thread/resume" : "thread/start")
       ) {
         if (message.id === "thread/start") tools.registered = tools.definitions;
-        startTurn(message.result as ThreadResponse);
+        const result = message.result as ThreadResponse;
+        if (restoreIdle) {
+          // This server already reported grants. A refresh must identify the same
+          // thread and replace its settings even if this prompt will not run.
+          if (result.thread.id !== threadId || !Array.isArray(result.dynamicToolRegistrations))
+            throw new Error("Invalid App Server tool registration reply");
+          rememberThread(result);
+          if (signal?.aborted) return rejectRegistration(abortError(signal));
+        }
+        startTurn(result);
       } else if (message.id === "turn/start" && !turnId) {
         turnId = (message.result as { turn: { id: string } }).turn.id;
         if (!turnId) throw new Error("Missing App Server turn ID");
@@ -862,10 +950,10 @@ async function* runConnection(
     }
     if (message.method === "turn/completed") {
       if (commands.size) retain = true;
-      if (message.params.turn.status === "completed" && !goals.waiting && turn.onNotification)
+      if (message.params.turn.status === "completed" && !goals.waiting && onNotification)
         finalEvent = message;
     }
-    if (turn.onNotification && isTurnNotification(message)) {
+    if (onNotification && isTurnNotification(message)) {
       const { params } = message;
       const id = "turn" in params ? params.turn.id : params.turnId;
       if (params.threadId === threadId && id === turnId) enqueue(message);
@@ -903,7 +991,7 @@ async function* runConnection(
     released = false;
     signal?.addEventListener("abort", cancel, { once: true });
     connection.attach((message) => {
-      if (!finished && !signal?.aborted) handle(message);
+      if (!finished && (!signal?.aborted || restoreIdle)) handle(message);
     }, fail);
   }
 
@@ -919,7 +1007,7 @@ async function* runConnection(
       if (event === finalEvent) release();
       // Share the stream's backpressure and isolate callback mutations from SDK items.
       if ("method" in event) {
-        const pending = turn.onNotification?.(cloneTurnNotification(event));
+        const pending = onNotification?.call(turn, cloneTurnNotification(event));
         if (pending) await waitForNotification(pending, signal);
       } else yield event;
     }

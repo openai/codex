@@ -22,6 +22,7 @@ function fakeServer(resumeId: string | null = null, startup?: object, newId = "t
   const thread = new Thread(cli, { skipGitRepoCheck: true }, resumeId);
   const receive = (message: unknown) => child.stdout.write(JSON.stringify(message) + "\n");
   const config: Record<string, unknown> = { cli_auth_credentials_store: "ephemeral" };
+  const resume: Record<string, unknown> = {};
   const requests: Array<{ id: string; method?: string; params?: unknown }> = [];
   const history: {
     id: string;
@@ -77,14 +78,16 @@ function fakeServer(resumeId: string | null = null, startup?: object, newId = "t
       if (startup) receive(startup);
     }
     if (id === "thread/start" || id === "thread/resume") {
-      receive({ id, result: { thread: { id: request.params.threadId ?? newId } } });
+      if (id === "thread/resume" && resume.deferred) return;
+      const thread = { id: request.params.threadId ?? newId };
+      receive({ id, result: id === "thread/resume" ? { thread, ...resume } : { thread } });
     }
   });
   child.stdin.on("finish", () => setImmediate(() => child.emit("close", 0)));
   function delayTurnReply() {
     deferTurnReply = true;
   }
-  return { child, thread, requests, receive, start, delayTurnReply, history, cli, config };
+  return { child, thread, requests, receive, start, delayTurnReply, history, cli, config, resume };
 }
 
 const turn = { id: "t1", status: "completed", items: [] };
@@ -2196,6 +2199,242 @@ class Lookup {
     return this.description;
   }
 }
+
+it.each([
+  { reason: "ungranted", grants: [] },
+  { reason: "in another namespace", grants: [{ namespace: "other", name: "lookup" }] },
+  { reason: "unavailable on this thread", grants: [{ name: "lookup", unavailableOnThread: true }] },
+])("withholds the prompt when the requested tool is $reason", async ({ grants }) => {
+  const { thread, requests, resume } = fakeServer("thread");
+  resume.dynamicToolRegistrations = grants;
+  const { events } = await thread.runStreamed("Lookup", { tools: [new Lookup("saved")] });
+  await expect(events.next()).rejects.toThrow('App Server did not grant tool "lookup"');
+  expect(requests.map((r) => r.method)).not.toContain("turn/start");
+});
+
+it.each([uuid, uuid.toUpperCase(), uuid.replaceAll("-", ""), "saved title"])(
+  "leaves a command with the original handle when tool registration fails via %s",
+  async (alias) => {
+    const { thread, start, cli, receive, resume, child } = fakeServer(uuid);
+    resume.dynamicToolRegistrations = [];
+    const first = thread.run("Start");
+    await new Promise(setImmediate);
+    receive(command("item/started", uuid));
+    receive({ method: "turn/completed", params: { threadId: uuid, turn } });
+    await first;
+
+    if (alias === "saved title") {
+      const lookup = fakeServer();
+      lookup.history.push({ id: uuid, name: alias, firstMessage: "Start" });
+      start.mockImplementationOnce(lookup.start.getMockImplementation()!);
+    }
+    const resumed = new Thread(cli, { skipGitRepoCheck: true }, alias);
+    await expect(resumed.run("Lookup", { tools: [new Lookup("denied")] })).rejects.toThrow(
+      'App Server did not grant tool "lookup"',
+    );
+    await resumed.close();
+    expect(child.stdin.writableEnded).toBe(false);
+    await thread.close();
+    expect(child.stdin.writableEnded).toBe(true);
+  },
+);
+
+it.each([
+  { outcome: "granted", grants: [{ name: "lookup" }], resumes: 2 },
+  { outcome: "refused", grants: [], resumes: 3 },
+])("keeps unread output when a cancelled registration is $outcome", async ({ grants, resumes }) => {
+  const server = fakeServer("thread");
+  const { thread, requests, receive, resume, child, cli } = server;
+  resume.dynamicToolRegistrations = [];
+  await leaveCommandRunning(server);
+  const other = new Thread(cli, { skipGitRepoCheck: true }, thread.id);
+  const controller = new AbortController();
+  resume.deferred = true;
+  const tools = [new Lookup("cancelled")];
+  const cancelled = other.run("Cancel this prompt", { tools, signal: controller.signal });
+  await once(child.stdin, "data");
+  expect(requests.at(-1)?.method).toBe("thread/resume");
+  controller.abort();
+  receive(command("item/completed"));
+  receive({
+    id: "thread/resume",
+    result: { thread: { id: thread.id }, dynamicToolRegistrations: grants },
+  });
+  await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+  await other.close();
+  expect(child.stdin.writableEnded).toBe(false);
+  expect(requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+
+  // A successful reply changed the grants even though the caller cancelled.
+  delete resume.deferred;
+  resume.dynamicToolRegistrations = [{ name: "lookup" }];
+  const poll = thread.run("Read the final output", { tools: [new Lookup("current")] });
+  await new Promise(setImmediate);
+  receive(completed);
+  await poll;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  expect(requests.filter((r) => r.method === "thread/resume")).toHaveLength(resumes);
+  await thread.close();
+});
+
+it("discards the writer if a cancelled registration never replies", async () => {
+  const server = fakeServer("thread");
+  server.resume.dynamicToolRegistrations = [];
+  await leaveCommandRunning(server);
+  server.resume.deferred = true;
+  const controller = new AbortController();
+  const tools = [new Lookup("cancelled")];
+  const cancelled = server.thread.run("Cancel this prompt", { tools, signal: controller.signal });
+  await once(server.child.stdin, "data");
+  jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+  try {
+    controller.abort();
+    expect(server.child.stdin.writableEnded).toBe(false);
+    jest.advanceTimersByTime(2000);
+    await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    expect(server.child.stdin.writableEnded).toBe(true);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it("uses the submitted options with the roots returned by a tool registration", async () => {
+  const server = fakeServer("thread");
+  const { cli, resume, receive, child, requests } = server;
+  let changed = false;
+  const options = {
+    skipGitRepoCheck: true,
+    additionalDirectories: ["extra"],
+    get modelReasoningEffort(): "low" | "high" {
+      return changed ? "high" : "low";
+    },
+  };
+  server.thread = new Thread(cli, options, "thread");
+  resume.dynamicToolRegistrations = [];
+  await leaveCommandRunning(server);
+  resume.dynamicToolRegistrations = [{ name: "lookup" }];
+  resume.runtimeWorkspaceRoots = [path.resolve("restored")];
+
+  const controller = new AbortController();
+  const tools = [new Lookup("current")];
+  const cancelled = server.thread.run("Cancel", {
+    signal: controller.signal,
+    tools,
+    get onNotification() {
+      controller.abort();
+      return undefined;
+    },
+  });
+  await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+  expect(requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+
+  // Change the caller's options after submission but before the server grants lookup.
+  child.stdin.prependOnceListener("data", () => {
+    changed = true;
+  });
+  const notified: string[] = [];
+  const next = server.thread.run("Lookup", {
+    tools,
+    get outputSchema() {
+      if (changed) throw new Error("Reading the submitted schema again");
+      return { type: "object" };
+    },
+    get onNotification() {
+      const owner = changed ? "replacement" : "original";
+      return () => void notified.push(owner);
+    },
+  });
+  await new Promise(setImmediate);
+  receive(started);
+  receive(completed);
+  await next;
+  expect(notified).toEqual(["original", "original"]);
+  expect(requests.filter((r) => r.method === "turn/start").at(-1)?.params).toMatchObject({
+    effort: "low",
+    runtimeWorkspaceRoots: [path.resolve("restored"), path.resolve("extra")],
+  });
+  await server.thread.close();
+});
+
+it.each(["granted", "refused", "cancelled"])(
+  "checks the refreshed sandbox after a tool registration is %s",
+  async (outcome) => {
+    const server = fakeServer("thread");
+    const { cli, resume, child } = server;
+    const options = { skipGitRepoCheck: true, networkAccessEnabled: false };
+    server.thread = new Thread(cli, options, "thread");
+    resume.dynamicToolRegistrations = [];
+    resume.sandbox = { type: "readOnly", networkAccess: false };
+    await leaveCommandRunning(server);
+
+    const controller = new AbortController();
+    if (outcome === "cancelled") child.stdin.prependOnceListener("data", () => controller.abort());
+    resume.dynamicToolRegistrations = outcome === "refused" ? [] : [{ name: "lookup" }];
+    resume.sandbox = { type: "dangerFullAccess" };
+    const tools = [new Lookup("current")];
+    let request = await server.thread.runStreamed("Lookup", { tools, signal: controller.signal });
+    // A refused or cancelled prompt leaves the writer for the next turn.
+    if (outcome !== "granted") {
+      const reason = outcome === "cancelled" ? "operation was aborted" : "did not grant tool";
+      await expect(request.events.next()).rejects.toThrow(reason);
+      request = await server.thread.runStreamed("Read output");
+    }
+    await expect(request.events.next()).rejects.toThrow("Cannot disable network access");
+    expect(server.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+    await server.thread.close();
+  },
+);
+
+it("registers a newly enabled tool on the server holding a resumed command", async () => {
+  const server = fakeServer("thread");
+  const { thread, requests, receive, resume } = server;
+  resume.dynamicToolRegistrations = [];
+  await leaveCommandRunning(server);
+
+  const invalid = new Lookup("invalid");
+  invalid.name = "bad\ud800name";
+  await expect(thread.run("Invalid tool", { tools: [invalid] })).rejects.toThrow("Invalid Unicode");
+  expect(server.child.stdin.writableEnded).toBe(false);
+
+  resume.deferred = true;
+  const rejected = thread.run("Lookup", { tools: [new Lookup("failed")] });
+  await once(server.child.stdin, "data");
+  receive({ id: "thread/resume", error: { message: "registration rejected" } });
+  await expect(rejected).rejects.toThrow("thread/resume: registration rejected");
+  expect(server.child.stdin.writableEnded).toBe(false);
+  delete resume.deferred;
+
+  // A partial grant must not start the turn or discard the live command.
+  resume.dynamicToolRegistrations = [{ name: "other" }];
+  const other = new Lookup("other");
+  other.name = "other";
+  const denied = await thread.runStreamed("Use both", { tools: [other, new Lookup("denied")] });
+  await expect(denied.events.next()).rejects.toThrow('App Server did not grant tool "lookup"');
+  expect(requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+
+  resume.dynamicToolRegistrations = [{ namespace: null, name: "lookup" }];
+  const next = thread.run("Lookup", { tools: [new Lookup("current")] });
+  await new Promise(setImmediate);
+  receive({
+    id: 1,
+    method: "item/tool/call",
+    params: { threadId: "thread", turnId: "t1", callId: "call", tool: "lookup", arguments: {} },
+  });
+  await new Promise(setImmediate);
+  receive(completed);
+  await next;
+  expect(server.start).toHaveBeenCalledTimes(1);
+  expect(requests.filter((r) => r.method === "thread/resume").map((r) => r.params)).toMatchObject([
+    { dynamicToolRegistrations: [] },
+    { dynamicToolRegistrations: [{ name: "lookup" }] },
+    { dynamicToolRegistrations: [{ name: "other" }, { name: "lookup" }] },
+    { dynamicToolRegistrations: [{ name: "lookup" }] },
+  ]);
+  expect(requests.filter((r) => !r.method)).toEqual([
+    { id: 1, result: { success: true, contentItems: [{ type: "inputText", text: "current" }] } },
+  ]);
+  await thread.close();
+});
 
 it("calls execute with the registered tool as its receiver", async () => {
   const { thread, requests, receive } = fakeServer();

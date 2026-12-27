@@ -107,6 +107,10 @@ change them. On each later turn, including after `resumeThread()`, pass the defi
 you want to enable again. App Server restores the original definitions by name. It can still show an
 omitted tool to the model, but a call to that tool fails without running a previous callback.
 
+When resuming a thread, the SDK asks App Server to route the functions you supply to the current
+connection. If the server reports that it cannot grant a requested function, the SDK rejects
+the turn before sending your prompt. Older servers may omit the list of granted functions.
+
 The `Codex` client remembers each thread ID and its original tool definitions, even when
 the thread started without tools. It never saves callbacks. A new client cannot read saved
 schemas. Keep the original definitions with the saved thread ID.

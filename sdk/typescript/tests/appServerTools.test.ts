@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 
 import { expect, it } from "@jest/globals";
 
+import { appServerSpy, observeThreadSettings } from "./appServerSpy";
 import {
   assistantMessage,
   responseCompleted,
@@ -274,7 +275,13 @@ it("uses only the current turn's callback when resuming a thread", async () => {
   const proxy = await startResponsesTestProxy({
     responseBodies: [direct, done, direct, done, direct, done],
   });
-  const { client, cleanup } = createTestClient({ baseUrl: proxy.url });
+  const { client, cleanup } = createTestClient({
+    baseUrl: proxy.url,
+    // Exercise the resume path that reads project settings at the restored cwd.
+    config: { sandbox_workspace_write: { writable_roots: [process.env.CODEX_HOME!] } },
+  });
+  const spy = appServerSpy();
+  const { replies, restore } = observeThreadSettings();
   const calls: string[] = [];
   const bindLookup = (value: string) => ({
     ...lookup,
@@ -294,9 +301,13 @@ it("uses only the current turn's callback when resuming a thread", async () => {
   try {
     const signal = AbortSignal.timeout(20000);
     const thread = client.startThread({ model: "fixture" });
-    const first = await thread.run("First lookup", { tools: [bindLookup("original")], signal });
+    const first = await thread.run("First lookup", {
+      tools: [bindLookup("original"), { ...bindLookup("unused"), name: "unused" }],
+      signal,
+    });
     expect(first.finalResponse).toBe("Done");
     expectLatestOutput("original");
+    await thread.close();
 
     const changed = { ...bindLookup("wrong schema"), inputSchema: { type: "object" } };
     for (const id of [thread.id!, "First lookup"]) {
@@ -305,7 +316,9 @@ it("uses only the current turn's callback when resuming a thread", async () => {
       ).rejects.toThrow("Start a new thread");
     }
     expect(proxy.requests).toHaveLength(2);
+    expect(spy.params("thread/resume")).toHaveLength(0);
 
+    const before = spy.children.length;
     const resumed = client.resumeThread(thread.id!);
     const { events } = await resumed.runStreamed("Next lookup", {
       tools: [bindLookup("updated")],
@@ -320,13 +333,23 @@ it("uses only the current turn's callback when resuming a thread", async () => {
     });
     expect(received.at(-1)?.type).toBe("turn.completed");
     expectLatestOutput("updated");
+    expect(spy.params("thread/resume").map((r) => r.dynamicToolRegistrations)).toEqual([
+      [{ name: "lookup" }],
+    ]);
+    // Older servers broadcast calls without reporting grants.
+    expect(replies).toHaveLength(2);
+    const grants = replies[1]!.dynamicToolRegistrations;
+    if (grants !== undefined) expect(grants).toMatchObject([{ name: "lookup" }]);
 
     await resumed.run("Lookup without a callback", { signal });
     expect(resumed.id).toBe(thread.id);
     expectLatestOutput("Tool failed");
     expect(calls).toEqual(["original", "updated"]);
+    expect(spy.children).toHaveLength(before + 1);
     await resumed.close();
   } finally {
+    restore();
+    spy.restore();
     cleanup();
     await proxy.close();
   }

@@ -13,6 +13,11 @@ export type Message =
 
 export type ThreadResponse = {
   thread: { id: string };
+  dynamicToolRegistrations?: {
+    name: string;
+    namespace?: string | null;
+    unavailableOnThread?: boolean;
+  }[];
   cwd: string;
   activePermissionProfile?: { id: string } | null;
   sandbox: SandboxPolicy;
@@ -277,12 +282,27 @@ export class AppServerSession {
     return threadId === null ? undefined : this.cli.idleServers.get(threadId)?.connection;
   }
 
-  keep(connection: AppServerConnection) {
+  // A tool registration temporarily borrows the writer. On refusal, restore the
+  // original handle only if it hasn't closed or moved on while awaiting the reply.
+  captureIdleOwner(threadId: string) {
+    const { owner, connection } = this.cli.idleServers.get(threadId)!;
+    const handle = owner.deref();
+    const generation = handle?.generation;
+    return () => {
+      if (!connection.open || this.find(threadId)) return false;
+      if (handle && (handle.generation !== generation || handle.threadId !== threadId))
+        return false;
+      this.keep(connection, owner);
+      return true;
+    };
+  }
+
+  keep(connection: AppServerConnection, owner: WeakRef<AppServerSession> = new WeakRef(this)) {
     const idle = this.cli.idleServers;
-    const { threadId } = this;
+    const threadId = connection.thread?.thread.id;
     if (!threadId) return;
     void idle.get(threadId)?.connection.close();
-    idle.set(threadId, { owner: new WeakRef(this), connection });
+    idle.set(threadId, { owner, connection });
     abandoned.register(this.cli, connection, connection);
     connection.detach(() => {
       abandoned.unregister(connection);

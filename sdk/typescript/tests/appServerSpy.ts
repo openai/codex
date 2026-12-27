@@ -1,4 +1,8 @@
 import * as child_process from "node:child_process";
+import { createInterface } from "node:readline";
+
+import type { ThreadResponse } from "../src/appServerConnection";
+import { CodexCli } from "../src/cli";
 
 jest.mock("node:child_process", () => {
   const actual = jest.requireActual<typeof import("node:child_process")>("node:child_process");
@@ -61,4 +65,24 @@ export function appServerSpy() {
       spawnMock.mockImplementation(previousImplementation);
     },
   };
+}
+
+// Observe the settings and grants the server actually returned.
+export function observeThreadSettings() {
+  const replies: ThreadResponse[] = [];
+  const start = CodexCli.prototype.startAppServer;
+  const spy = jest.spyOn(CodexCli.prototype, "startAppServer").mockImplementation(function (
+    this: CodexCli,
+    ...args
+  ) {
+    const child = start.call(this, ...args);
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      const reply = JSON.parse(line);
+      if (reply.id === "thread/start" || reply.id === "thread/resume") {
+        replies.push(reply.result);
+      }
+    });
+    return child;
+  });
+  return { replies, restore: spy.mockRestore };
 }

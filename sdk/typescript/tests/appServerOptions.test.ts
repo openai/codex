@@ -1,11 +1,10 @@
 import { mkdir, readFile, realpath, symlink, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { createInterface } from "node:readline";
 
-import { expect, it, jest } from "@jest/globals";
+import { expect, it } from "@jest/globals";
 
-import { appServerSpy } from "./appServerSpy";
+import { appServerSpy, observeThreadSettings } from "./appServerSpy";
 import { appServerOptions } from "../src/appServerOptions";
 import { CodexCli } from "../src/cli";
 import { Codex } from "../src/codex";
@@ -403,26 +402,6 @@ it("keeps project trust unchanged and honors explicit overrides on resume", asyn
     await proxy.close();
   }
 }, 15000);
-
-// Observe the policies the server actually selected, including restored permissions.
-function observeThreadSettings() {
-  const replies: unknown[] = [];
-  const start = CodexCli.prototype.startAppServer;
-  const spy = jest.spyOn(CodexCli.prototype, "startAppServer").mockImplementation(function (
-    this: CodexCli,
-    ...args
-  ) {
-    const child = start.call(this, ...args);
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      const reply = JSON.parse(line);
-      if (reply.id === "thread/start" || reply.id === "thread/resume") {
-        replies.push(reply.result);
-      }
-    });
-    return child;
-  });
-  return { replies, restore: spy.mockRestore };
-}
 
 it.each([
   { source: "config", sandboxMode: undefined },

@@ -32,7 +32,7 @@ export async function appServerOptions(
   turn: TurnOptions,
   env?: NodeJS.ProcessEnv,
 ) {
-  const { outputSchema, cyberAccessProgram } = turn;
+  const { outputSchema, cyberAccessProgram, onNotification } = turn;
   if (
     outputSchema !== undefined &&
     (typeof outputSchema !== "object" || outputSchema === null || Array.isArray(outputSchema))
@@ -76,7 +76,7 @@ export async function appServerOptions(
   }
 
   const config: CodexConfigObject = {};
-  const { networkAccessEnabled } = thread;
+  const { networkAccessEnabled, modelReasoningEffort } = thread;
   if (networkAccessEnabled !== undefined) {
     config.sandbox_workspace_write = { network_access: networkAccessEnabled };
   }
@@ -161,7 +161,7 @@ export async function appServerOptions(
       input: items,
       // Save the logical cwd for future resumes.
       cwd: logicalCwd !== cwd ? logicalCwd : undefined,
-      effort: thread.modelReasoningEffort,
+      effort: modelReasoningEffort,
       outputSchema: schema,
       cyberAccessProgram: cyberAccessProgram && cyberPrograms[cyberAccessProgram],
       runtimeWorkspaceRoots:
@@ -176,6 +176,8 @@ export async function appServerOptions(
     config,
     startParams,
     resumeParams,
+    modelReasoningEffort,
+    onNotification,
     turnParams,
     preserveTrust,
     directories,
