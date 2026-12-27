@@ -100,6 +100,50 @@ trusted_hash="sha256:0ce1576fe35be5168d6e93ea09dc7c82fd2c69f9a126d387bb127811359
 
 const linux = process.platform === "linux" ? describe : describe.skip;
 linux("Tool confirmation", () => {
+  it("keeps question answers separate from tool confirmation on the same stream", async () => {
+    const { thread } = await fixture();
+    const ask = call("ask", "request_user_input", {
+      questions: [
+        {
+          id: "color",
+          header: "Palette",
+          question: "Which color?",
+          options: [
+            { label: "Red", description: "Warm" },
+            { label: "Blue", description: "Cool" },
+          ],
+        },
+      ],
+    });
+    const proxy = await startResponsesTestProxy({ responseBodies: [ask, call("inspect"), done] });
+    const onUserInput = jest.fn(() => ({ color: "Blue" }));
+    const confirm = jest.fn(({ toolUseId }: ToolConfirmationRequest) => toolUseId === "ask");
+    const options: TurnOptions = { onUserInput, toolConfirmation: { confirm } };
+    try {
+      const { events } = await thread(proxy.url).runStreamed("Choose and inspect", options);
+      options.onUserInput = () => ({ color: "Red" });
+      options.toolConfirmation = { confirm: () => true };
+      for await (const event of events) {
+        if (event.type === "turn.completed") break;
+      }
+      expect(onUserInput).toHaveBeenCalledTimes(1);
+      expect(proxy.requests[1]!.json.input).toContainEqual(
+        expect.objectContaining({
+          call_id: "ask",
+          output: JSON.stringify({ answers: { color: { answers: ["Blue"] } } }),
+        }),
+      );
+      expect(confirm).toHaveBeenCalledWith(
+        expect.objectContaining({ toolUseId: "inspect" }),
+        expect.anything(),
+      );
+      expect(proxy.requests[2]?.body).toContain("Tool use was not confirmed");
+      expect(proxy.requests[2]?.body).not.toContain("input_image");
+    } finally {
+      await proxy.close();
+    }
+  }, 30000);
+
   it("isolates the replacement process after an environment login", async () => {
     const { home, cwd } = await fixture();
     const proxy = await startResponsesTestProxy({ responseBodies: [call("check"), done] });

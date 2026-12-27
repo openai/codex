@@ -32,6 +32,7 @@ export { SubagentTracker, type SubagentUpdate } from "./subagentTracker";
 
 export { Thread } from "./thread";
 export type { RunResult, RunStreamedResult, Input, UserInput } from "./thread";
+export type { UserInputHandler, UserInputRequest } from "./userInput";
 
 export type { FunctionTool } from "./functionTools";
 export { Codex } from "./codex";

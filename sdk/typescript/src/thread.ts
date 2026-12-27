@@ -48,6 +48,7 @@ function snapshotOptions(
   options: TurnOptions,
   signal: AbortSignal | undefined,
   toolConfirmation: TurnOptions["toolConfirmation"],
+  onUserInput: TurnOptions["onUserInput"],
 ): TurnOptions {
   const { onNotification, cyberAccessProgram, outputSchema, tools } = options;
   return {
@@ -55,6 +56,7 @@ function snapshotOptions(
     cyberAccessProgram,
     outputSchema,
     tools,
+    onUserInput,
     toolConfirmation:
       toolConfirmation === undefined
         ? undefined
@@ -116,25 +118,31 @@ export class Thread {
     await this._session.close();
   }
 
+  private userInputHandler(options: TurnOptions) {
+    // Isolated jobs allow only app functions, even when callers reuse turn options.
+    return this._isolation ? undefined : options.onUserInput;
+  }
+
   /** Provides the input to the agent and streams events as they are produced during the turn. */
   async runStreamed(input: Input, turnOptions: TurnOptions = {}): Promise<StreamedTurn> {
     let options: TurnOptions | undefined;
     try {
       const { toolConfirmation } = turnOptions;
-      if (toolConfirmation === undefined)
+      const onUserInput = this.userInputHandler(turnOptions);
+      if (toolConfirmation === undefined && onUserInput === undefined)
         return { events: this.runStreamedInternal(input, turnOptions, {}) };
 
       // Pin the signal even if a later getter throws. Never retry a failed getter.
       options = {};
       options.signal = turnOptions.signal;
-      options = snapshotOptions(turnOptions, options.signal, toolConfirmation);
+      options = snapshotOptions(turnOptions, options.signal, toolConfirmation, onUserInput);
     } catch (error) {
       // Only the first read claims the queue and any isolated job attempt.
       return { events: this.runStreamedInternal(input, options ?? turnOptions, { error }) };
     }
 
     // Async generators queue return/throw behind a pending next(). Revoke a
-    // live confirmation immediately, even when the next event depends on it.
+    // live prompt immediately, even when the next event depends on it.
     const closed = new AbortController();
     const events = this.runStreamedInternal(input, turnOptions, {
       options,
@@ -181,11 +189,16 @@ export class Thread {
       input = context.concat(typeof input === "string" ? { type: "text", text: input } : input);
     }
 
-    // Streams already checked for confirmation. Keep ordinary streams lazy
+    // Streams already captured both callbacks. Keep ordinary streams lazy
     // and take the queue before reading any setup options for run().
     const options =
       stream?.options ??
-      snapshotOptions(turnOptions, signal, stream ? undefined : turnOptions.toolConfirmation);
+      snapshotOptions(
+        turnOptions,
+        signal,
+        stream ? undefined : turnOptions.toolConfirmation,
+        stream ? undefined : this.userInputHandler(turnOptions),
+      );
     const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
     let suppliedTools = options.tools;
     if (this._isolation) {

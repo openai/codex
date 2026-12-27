@@ -49,6 +49,7 @@ import {
   type ServerTurnNotification,
   type TurnOptions,
 } from "./turnOptions";
+import { answerUserInput, type UserInputHandler } from "./userInput";
 
 // Replaced by the npm release build. Source checkouts have no published version.
 declare const __CODEX_SDK_VERSION__: string;
@@ -71,6 +72,17 @@ const projectPathSettings = new Set([
 function projectLayers({ layers }: ConfigReadResponse) {
   return (layers ?? []).flatMap(({ name, config, disabledReason }) =>
     name.type === "project" && !disabledReason ? [{ folder: name.dotCodexFolder, config }] : [],
+  );
+}
+
+function defaultModeUserInput({ config }: ConfigReadResponse) {
+  const { features } = config;
+  if (!features || typeof features !== "object" || !("default_mode_request_user_input" in features))
+    return undefined;
+  const setting = features.default_mode_request_user_input;
+  return (
+    setting === true ||
+    (!!setting && typeof setting === "object" && "enabled" in setting && setting.enabled === true)
   );
 }
 
@@ -170,7 +182,7 @@ export async function* runAppServerTurn(
   isolation?: StartThreadOptions["isolatedDynamicTools"],
   streamClosed?: AbortSignal,
 ): AsyncGenerator<ThreadEvent> {
-  const { signal, toolConfirmation } = turn;
+  const { signal, toolConfirmation, onUserInput } = turn;
   if (signal?.aborted) throw abortError(signal);
   if (toolConfirmation !== undefined && requestedThread !== null)
     throw new Error("Tool confirmation requires a new ephemeral thread");
@@ -181,6 +193,9 @@ export async function* runAppServerTurn(
     throw new Error("Tool confirmation cannot be combined with host functions");
   if (isolation && !tools.definitions.length) {
     throw new Error("isolatedDynamicTools requires at least one app tool");
+  }
+  if (onUserInput !== undefined && typeof onUserInput !== "function") {
+    throw new TypeError("onUserInput must be a function");
   }
   const generation = session.generation;
   const options = await appServerOptions(input, thread, turn, cli.options.env, isolation);
@@ -225,6 +240,7 @@ export async function* runAppServerTurn(
     }
     // A replacement server cannot resume until the old writer releases its lock.
     await idle.close();
+    if (streamClosed?.aborted) return;
     if (signal?.aborted) throw abortError(signal);
   }
 
@@ -404,7 +420,7 @@ async function* runConnection(
     launch,
     streamClosed,
   } = context;
-  const { signal } = turn;
+  const { signal, onUserInput } = turn;
   const { cwd, startParams, resumeParams, turnParams, onNotification } = options;
   let retry: Restart | AppServerConnection | undefined;
   const { child, lines, closed, confirmation } = connection;
@@ -434,7 +450,9 @@ async function* runConnection(
   const callbacks = new Map<string, { turnId: string; controller: AbortController }>();
   type ToolCall = Extract<ServerRequest, { method: "item/tool/call" }>;
   const beforeWait: ToolCall[] = [];
-  const beforeTurnReply: (ServerNotification | ToolCall)[] = [];
+  type InputRequest = Extract<ServerRequest, { method: "item/tool/requestUserInput" }>;
+  const pendingRequests = new Map<ServerRequest["id"], AbortController>();
+  const beforeTurnReply: (ServerNotification | ToolCall | InputRequest)[] = [];
   let threadId: string | null = null;
   let writableRoots: string[] | undefined;
   let turnId: string | undefined;
@@ -483,15 +501,18 @@ async function* runConnection(
     });
   }
 
+  function finishCancellation() {
+    finish(signal?.aborted ? abortError(signal) : undefined, true);
+  }
+
   function cancel() {
-    const error = signal?.aborted ? abortError(signal) : undefined;
-    if (!finished && restoreIdle && error) {
+    if (!finished && restoreIdle && (signal?.aborted || streamClosed?.aborted)) {
       // A pending resume can still replace the grants. Drain its reply before
       // handing the writer back, with the same grace period as an interrupt.
-      registrationTimeout = setTimeout(() => finish(error, true), 2000).unref();
+      registrationTimeout ??= setTimeout(finishCancellation, 2000).unref();
       return;
     }
-    finish(error, true);
+    finishCancellation();
   }
 
   function rejectTool(id: ToolCall["id"]) {
@@ -502,6 +523,8 @@ async function* runConnection(
     for (const { id } of beforeWait.splice(0)) rejectTool(id);
     for (const callback of callbacks.values()) callback.controller.abort();
     callbacks.clear();
+    for (const callback of pendingRequests.values()) callback.abort();
+    pendingRequests.clear();
   }
 
   function release() {
@@ -573,17 +596,18 @@ async function* runConnection(
   }
 
   function fail(error: unknown) {
-    if (registrationTimeout && signal) return finish(abortError(signal), true);
+    if (registrationTimeout) return finishCancellation();
     finish(error instanceof Error ? error : new Error("App Server failed"));
   }
 
-  function rejectRegistration(error: Error) {
+  function rejectRegistration(error?: Error) {
     if (restoreIdle) {
       released = restoreIdle();
       retain = released;
       restoreIdle = undefined;
     }
-    fail(error);
+    if (error) fail(error);
+    else finishCancellation();
   }
 
   function readConfig(cwd: string, includeLayers = true) {
@@ -670,7 +694,7 @@ async function* runConnection(
     // resume just to discover that path would also start MCP servers twice.
     const deferredKey =
       restart && "deferLogin" in restart && restart.deferLogin ? apiKey : undefined;
-    if (apiKey || checkEnvironment || includeLayers) {
+    if (apiKey || checkEnvironment || includeLayers || onUserInput) {
       let directory = restart?.directory ?? resumeParams.cwd ?? cwd;
       let savedProvider: string | undefined;
       if (resumeId) {
@@ -860,6 +884,12 @@ async function* runConnection(
         }
       }
       if (apiKey && !deferredKey) await authenticateAppServer(apiKey, request, current);
+      // Default mode can only be configured at startup or on a fresh resume.
+      // Keep explicit project settings and the other thread overrides intact.
+      if (onUserInput && defaultModeUserInput(settings) === undefined) {
+        const params = resumeId ? overrides : startParams;
+        (params.config ??= {})["features.default_mode_request_user_input"] = true;
+      }
       if (confirmation) {
         startParams.ephemeral = true;
         startParams.config = {
@@ -874,13 +904,20 @@ async function* runConnection(
       // Repeating the thread's model on a follow-up resets its saved effort to the current default.
       if (followUpModel && followUpModel === savedModel && !params.config?.model_reasoning_effort)
         delete params.model;
-      if (!resumeParams.cwd && (writableRoots?.length || deferredKey)) {
+      const enabledQuestions = params.config?.["features.default_mode_request_user_input"] === true;
+      const restoreRoots = Boolean(writableRoots?.length || deferredKey);
+      if (!resumeParams.cwd && (restoreRoots || enabledQuestions)) {
         // thread/read canonicalizes symlinks. Only thread/resume returns the logical cwd.
         // Let the server resolve the launch flags there before replacing saved roots.
-        delete params.config?.["sandbox_workspace_write.writable_roots"];
+        if (restoreRoots) delete params.config?.["sandbox_workspace_write.writable_roots"];
         const result = (await request("thread/resume", params)) as ThreadResponse;
         if (!result.cwd) throw new Error("App Server did not return the saved working directory.");
         const restored = await readConfig(result.cwd);
+        if (enabledQuestions && defaultModeUserInput(restored) === false) {
+          throw new Error(
+            "The saved project disables questions in Default mode. Pass its path as workingDirectory to resume with its settings.",
+          );
+        }
         if (deferredKey) {
           checkCredentialStore(restored, "project");
           await authenticateAppServer(deferredKey, request, restored);
@@ -1030,6 +1067,7 @@ async function* runConnection(
     });
     if (!line || finished) return;
     if (signal?.aborted) return fail(abortError(signal));
+    if (streamClosed?.aborted) return cancel();
     if (missing) {
       // Validate both requests before borrowing the writer that holds commands and cells.
       const registration = encode({
@@ -1039,6 +1077,7 @@ async function* runConnection(
       });
       if (!registration || finished) return;
       if (signal?.aborted) return fail(abortError(signal));
+      if (streamClosed?.aborted) return cancel();
       restoreIdle = session.captureIdleOwner(threadId);
       attach();
       // Until the reply arrives we cannot safely reuse the previous grants.
@@ -1101,6 +1140,31 @@ async function* runConnection(
       .catch(fail);
   }
 
+  function dispatchUserInput({ id, params }: InputRequest, handler: UserInputHandler) {
+    if ((typeof id !== "string" && !Number.isSafeInteger(id)) || pendingRequests.has(id)) return;
+    if (
+      !started ||
+      !turnId ||
+      goals?.waiting ||
+      params?.threadId !== threadId ||
+      params.turnId !== turnId
+    ) {
+      send({ id, result: { answers: {} } });
+      return;
+    }
+    const callback = new AbortController();
+    pendingRequests.set(id, callback);
+    // A resolution notification can follow the request in the same batch.
+    void Promise.resolve()
+      .then(() => answerUserInput(params, handler, callback.signal))
+      .then((result) => {
+        if (pendingRequests.get(id) !== callback) return;
+        pendingRequests.delete(id);
+        send({ id, result });
+      })
+      .catch(fail);
+  }
+
   function handle(message: Message) {
     if ("error" in message) {
       const error =
@@ -1156,7 +1220,7 @@ async function* runConnection(
           if (result.thread.id !== threadId || !Array.isArray(result.dynamicToolRegistrations))
             throw new Error("Invalid App Server tool registration reply");
           rememberThread(result);
-          if (signal?.aborted) return rejectRegistration(abortError(signal));
+          if (signal?.aborted || streamClosed?.aborted) return rejectRegistration();
         }
         startTurn(result);
       } else if (message.id === "turn/start" && !turnId) {
@@ -1175,6 +1239,10 @@ async function* runConnection(
         if (started && !turnId && message.params.threadId === threadId)
           beforeTurnReply.push(message);
         else dispatchTool(message);
+      } else if (message.method === "item/tool/requestUserInput" && onUserInput) {
+        if (started && !turnId && message.params?.threadId === threadId)
+          beforeTurnReply.push(message);
+        else dispatchUserInput(message, onUserInput);
       } else if (message.method === "mcpServer/elicitation/request") {
         // Preserve exec's distinction between unavailable approval and a user's cancellation.
         const { mode, _meta } = message.params;
@@ -1193,7 +1261,7 @@ async function* runConnection(
           },
         });
       } else {
-        // This non-interactive SDK cannot grant approvals or answer user input.
+        // Preserve the non-interactive default for unhandled requests.
         send({ id: message.id, error: { code: -32601, message: "Unsupported request" } });
       }
       return;
@@ -1279,6 +1347,11 @@ async function* runConnection(
       }
     }
     if (!goals?.accept(message, turnId)) return;
+    if (message.method === "serverRequest/resolved" && message.params.threadId === threadId) {
+      const { requestId } = message.params;
+      pendingRequests.get(requestId)?.abort();
+      pendingRequests.delete(requestId);
+    }
     if (message.method === "hook/started") confirmation?.started(message.params);
     if (message.method === "hook/completed") confirmation?.completed(message.params.run.id);
     if (message.method === "turn/started") {
@@ -1414,6 +1487,7 @@ async function* runConnection(
       void start().catch(fail);
     }
     for await (const event of events) {
+      if (streamClosed?.aborted) return;
       // Release before exposing the final completion. A reader may stop here or
       // immediately run the next prompt without advancing this iterator again.
       if (event === finalEvent) release();
@@ -1425,7 +1499,8 @@ async function* runConnection(
       } else yield event;
     }
     if (terminalError) throw terminalError;
-    if (!released) release();
+    // Closing a pending read ends the stream before the server confirms the interrupt.
+    if (!released && !interruption) release();
   } catch (error) {
     if (!initialized && !signal?.aborted && error instanceof Error) {
       // stderr can finish after stdout. Wait for both before classifying the failure.

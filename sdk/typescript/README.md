@@ -215,6 +215,44 @@ pnpm build
 CODEX_EXECUTABLE="$(command -v codex)" node samples/isolated_dynamic_tools.ts
 ```
 
+### Answering agent questions (experimental)
+
+Pass `onUserInput` to `run()` or `runStreamed()` to answer questions during that run. Pass it
+again on each later run, including after `resumeThread()`. The agent decides whether to ask.
+The callback handles neither approvals nor MCP forms. Jobs that use `isolatedDynamicTools`
+ignore `onUserInput` because they can call only the functions you supply.
+
+When App Server starts or resumes a thread, the SDK enables questions in Default mode if you
+pass the callback and your configuration omits `features.default_mode_request_user_input`.
+If the SDK keeps the server open between turns, that setting stays in effect. You can change
+or omit the callback on each run. If you first add a callback to a running thread, you may
+need to call `await thread.close()` before the next run to enable questions. Closing the server
+stops any running commands.
+
+If the saved working directory is a symlink, pass the link as `workingDirectory` to
+`resumeThread()`. Otherwise, the SDK may discover a project setting that disables questions
+only after App Server resumes the thread. In that case the SDK stops before sending your prompt.
+
+The SDK calls `onUserInput(request, signal)` with the thread, turn and item IDs and an array of
+`questions`. Show each question and its options to the intended user. Return an object with one
+nonblank string per question ID, or a promise for that object. For example, if the question ID
+is `color` and the user selects `Blue`, return `{ color: "Blue" }`. Use the exact option label.
+Accept free text when the question has no options or `isOther` is true.
+
+Return `null` to skip the request. If the callback throws or any answer is invalid, the SDK sends
+no answers for that request and the turn can continue. Use the callback's `AbortSignal` to close
+your prompt when the request resolves or the turn ends. The SDK ignores late replies.
+Answers can reach the model and thread history, including for questions with `isSecret` set.
+Avoid collecting passwords or credentials.
+
+To try the [terminal example](samples/user_input.ts) from this checkout, sign in with the Codex
+CLI and run these commands from `sdk/typescript` with Node.js 24.
+
+```bash
+pnpm build
+CODEX_EXECUTABLE=codex node samples/user_input.ts
+```
+
 ### Streaming responses
 
 `run()` buffers events until the turn finishes. To react to intermediate progress—tool calls, streaming responses, and file change notifications—use `runStreamed()` instead, which returns an async generator of structured events.
