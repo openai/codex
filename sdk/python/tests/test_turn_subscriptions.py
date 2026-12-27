@@ -1,19 +1,22 @@
 import asyncio
 import gc
 import multiprocessing
+import sys
 import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from itertools import chain
 
 import pytest
 
-from openai_codex import AsyncCodex
+from openai_codex import AsyncCodex, Codex, CodexConfig
 from openai_codex._message_router import MessageRouter
 from openai_codex._run import _collect_turn_result
 from openai_codex.api import AsyncThread, AsyncTurnHandle, Thread, TurnHandle
 from openai_codex.async_client import AsyncCodexClient
 from openai_codex.client import CodexClient
 from openai_codex.errors import TransportClosedError
+from openai_codex.models import InitializeResponse
 
 
 def turn_events(
@@ -762,3 +765,90 @@ def test_low_level_start_keeps_implicit_registration_and_explicit_unregister(mon
         next(stream)
     assert client.next_turn_notification("turn-1") == delta
     client.unregister_turn_notifications("turn-1")
+
+
+@pytest.mark.parametrize("async_api", [False, True])
+def test_high_level_runs_release_global_notifications(monkeypatch, async_api):
+    statuses = []
+
+    def request_raw(client, method, params, *, router):
+        assert method == "turn/start"
+        event = client._coerce_notification(
+            "thread/status/changed", {"threadId": "thread-1", "status": {"type": "idle"}}
+        )
+        statuses.append(weakref.ref(event.payload))
+        router.route_notification(event)
+        for event in turn_events(client):
+            router.route_notification(event)
+        return {"turn": {"id": "turn-1", "status": "completed", "items": []}}
+
+    monkeypatch.setattr(CodexClient, "start", lambda self: None)
+    monkeypatch.setattr(
+        CodexClient, "initialize", lambda self: InitializeResponse(userAgent="test/1")
+    )
+    monkeypatch.setattr(CodexClient, "_request_raw", request_raw)
+
+    async def scenario():
+        async with AsyncCodex() as codex:
+            thread = AsyncThread(codex, "thread-1")
+            for _ in range(3):
+                assert (await thread.run("hello")).final_response == "done"
+            gc.collect()
+            assert [ref() for ref in statuses] == [None] * 3
+
+    if async_api:
+        asyncio.run(scenario())
+    else:
+        with Codex() as codex:
+            thread = Thread(codex._client, "thread-1")
+            for _ in range(3):
+                assert thread.run("hello").final_response == "done"
+            gc.collect()
+            assert [ref() for ref in statuses] == [None] * 3
+
+
+@pytest.mark.parametrize("async_api", [False, True])
+def test_low_level_clients_buffer_global_notifications_before_first_read(async_api):
+    client = AsyncCodexClient() if async_api else CodexClient()
+    sync = client._sync if async_api else client
+    events = [
+        sync._coerce_notification(
+            "thread/status/changed", {"threadId": "thread-1", "status": {"type": "idle"}}
+        ),
+        sync._coerce_notification("unknown", {}),
+    ]
+    for event in events:
+        sync._router.route_notification(event)
+    sync._router.fail_all(TransportClosedError("closed"))
+
+    async def read():
+        return await client.next_notification() if async_api else client.next_notification()
+
+    async def scenario():
+        assert [await read(), await read()] == events
+        with pytest.raises(TransportClosedError, match="closed"):
+            await read()
+
+    asyncio.run(scenario())
+
+
+def test_high_level_client_still_drops_global_notifications_after_restart():
+    config = CodexConfig(
+        launch_args_override=(sys.executable, "-c", "import sys; sys.stdin.read()")
+    )
+    codex = AsyncCodex(config=config)
+    client = codex._client._sync
+    # The first launch adopts the router created for this early subscriber.
+    pending = AsyncTurnHandle(codex, "thread-1", "turn-1")
+    for _ in range(2):
+        with client:
+            event = client._coerce_notification(
+                "thread/status/changed", {"threadId": "thread-1", "status": {"type": "idle"}}
+            )
+            status = weakref.ref(event.payload)
+            client._router.route_notification(event)
+            del event
+            gc.collect()
+            assert status() is None
+    with pytest.raises(TransportClosedError):
+        asyncio.run(asyncio.wait_for(pending._subscription.next_async(), timeout=2))

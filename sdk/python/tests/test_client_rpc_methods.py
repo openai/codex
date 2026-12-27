@@ -973,11 +973,13 @@ assert json.loads(sys.stdin.readline())["method"] == "initialized"
     config = CodexConfig(launch_args_override=(sys.executable, "-c", server))
 
     async def scenario():
-        async with AsyncCodex(config) as client:
+        client = AsyncCodex(config)
+        pending = AsyncTurnHandle(client, "thread", "turn")
+        async with client:
             sync = client._client._sync
             # The peer exited without the application asking for a restart.
             with pytest.raises(TransportClosedError):
-                await client._client.next_notification()
+                await pending.run()
             with pytest.raises(TransportClosedError):
                 AsyncTurnHandle(client, "thread", "turn")
             with pytest.raises(TransportClosedError):

@@ -1,8 +1,10 @@
 import asyncio
+import gc
 import json
 import sys
 import threading
 import traceback
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
@@ -53,6 +55,35 @@ class MemoryTransport:
 
     def next_message(self) -> dict:
         return self.outgoing.get(timeout=5)
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_high_level_custom_transport_releases_global_notifications(asynchronous) -> None:
+    wires = [MemoryTransport() for _ in range(2 if asynchronous else 1)]
+    config = sdk.CodexConfig(transport_factory=Mock(side_effect=wires))
+
+    def check_release(client: CodexClient) -> None:
+        event = client._coerce_notification(
+            "thread/status/changed", {"threadId": "thread", "status": {"type": "idle"}}
+        )
+        status = weakref.ref(event.payload)
+        client._router.route_notification(event)
+        del event
+        gc.collect()
+        assert status() is None
+
+    async def reopen() -> None:
+        codex = sdk.AsyncCodex(config)
+        for _ in wires:
+            async with codex:
+                check_release(codex._client._sync)
+
+    if asynchronous:
+        asyncio.run(reopen())
+    else:
+        with sdk.Codex(config) as codex:
+            check_release(codex._client)
+    assert all(wire.close_count == 1 for wire in wires)
 
 
 def test_custom_transport_routes_interleaved_requests_and_early_turn_events() -> None:
@@ -139,18 +170,19 @@ def test_transport_rejects_local_launch_settings_before_connecting(options) -> N
 )
 def test_disconnect_fails_waiters_and_rejects_new_work(frame) -> None:
     wire = MemoryTransport()
-    with ThreadPoolExecutor(max_workers=4) as pool, sdk.Codex(wire.config()) as codex:
-        original = pool.submit(codex.thread_archive, "thread")
+    with ThreadPoolExecutor(max_workers=4) as pool, CodexClient(wire.config()) as client:
+        client.initialize()
+        original = pool.submit(client.thread_archive, "thread")
         assert wire.next_message()["method"] == "thread/archive"
-        events = [pool.submit(codex._client.next_notification) for _ in range(2)]
-        turn = codex._client._subscribe_turn_notifications("turn")
+        events = [pool.submit(client.next_notification) for _ in range(2)]
+        turn = client._subscribe_turn_notifications("turn")
         wire.incoming.put(frame)
         for wait in [original, *events, pool.submit(turn.next)]:
             with pytest.raises(sdk.CodexError) as error:
                 wait.result(timeout=5)
             assert "secret" not in "".join(traceback.format_exception(error.value))
         with pytest.raises(sdk.TransportClosedError):
-            codex.models()
+            client.model_list()
         assert events[0].exception() is not events[1].exception()
         assert wire.outgoing.empty()
         turn.close()

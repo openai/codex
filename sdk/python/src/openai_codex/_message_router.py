@@ -155,8 +155,8 @@ class MessageRouter:
     its own queue and each turn consumer its own event cursor.
     """
 
-    def __init__(self) -> None:
-        """Create empty response, turn, and global notification queues."""
+    def __init__(self, *, buffer_global_notifications: bool = True) -> None:
+        """Only low-level clients expose a reader for global notifications."""
         # GC can release abandoned subscriptions during another routing operation.
         self._lock = threading.RLock()
         self._closing = False
@@ -176,7 +176,9 @@ class MessageRouter:
         self._pending_turn_requests: dict[str, BaseException | None] = {}
         self._goal_operations: dict[str, _GoalOperationState] = {}
         self._cost_trackers: tuple[CostTracker, ...] = ()
-        self._global_notifications: queue.Queue[NotificationQueueItem] = queue.Queue()
+        self._global_notifications: queue.Queue[NotificationQueueItem] | None = (
+            queue.Queue() if buffer_global_notifications else None
+        )
 
     @property
     def closed(self) -> bool:
@@ -238,6 +240,8 @@ class MessageRouter:
     def next_global_notification(self) -> Notification:
         """Block until the next notification that is not scoped to a turn."""
 
+        if self._global_notifications is None:
+            raise RuntimeError("Global notifications are disabled for this client")
         return self._next_notification(self._global_notifications)
 
     def _wake_global_readers(self) -> None:
@@ -521,7 +525,7 @@ class MessageRouter:
             waiter(item)
 
     def route_notification(self, notification: Notification) -> None:
-        """Deliver a notification to a turn queue or the global queue."""
+        """Route scoped notifications before falling back to the optional global queue."""
 
         with self._turn_condition:
             if self._closed_reason is not None:
@@ -560,6 +564,8 @@ class MessageRouter:
                         self.unregister_goal(goal_state)
                     return
             if turn_id is None:
+                if self._global_notifications is None:
+                    return
                 self._global_notifications.put(notification)
                 self._wake_global_readers()
                 return
@@ -613,6 +619,8 @@ class MessageRouter:
             waiter(exc)
         for goal_operation in goal_operations:
             goal_operation.fail(exc)
+        if self._global_notifications is None:
+            return True
         self._global_notifications.put(exc)
         with self._lock:
             self._wake_global_readers()

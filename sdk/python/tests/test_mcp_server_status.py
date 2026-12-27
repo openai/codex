@@ -151,16 +151,16 @@ def _read_status(config, use_async):
 def test_status_write_failure_survives_client_cleanup(monkeypatch, use_async):
     # Keep stdout open so the writer exercises a broken pipe before the router sees EOF.
     script = """
-import os, time
+import json, os, sys, time
+request = json.loads(sys.stdin.readline())
 os.close(0)
-print('{"method":"fixture/ready","params":{}}', flush=True)
+print(json.dumps({"id": request["id"], "result": {"userAgent": "codex/0.179.0"}}), flush=True)
 time.sleep(10)
 """
     config = CodexConfig(launch_args_override=(sys.executable, "-c", script))
 
     def initialize(client):
-        assert client.next_notification().method == "fixture/ready"
-        return InitializeResponse(userAgent="codex/0.179.0")
+        return client.request("initialize", {}, response_model=InitializeResponse)
 
     monkeypatch.setattr(CodexClient, "initialize", initialize)
     with pytest.raises(TransportClosedError) as caught:

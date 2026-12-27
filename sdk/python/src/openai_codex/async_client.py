@@ -95,9 +95,11 @@ class AsyncCodexClient:
         *,
         on_user_input: AsyncUserInputHandler | None = None,
         user_input_timeout_s: float = 120.0,
+        _buffer_global_notifications: bool = True,
     ) -> None:
         """Create the wrapped sync client that owns the connection."""
         self._config = config
+        self._buffer_global_notifications = _buffer_global_notifications
         self._on_user_input = on_user_input
         self._user_input_timeout_s = user_input_timeout_s
         self._used_custom_transport = False
@@ -105,7 +107,9 @@ class AsyncCodexClient:
         self._opening: asyncio.Future[None] | None = None
 
     def _new_session(self) -> CodexClient:
-        session = CodexClient(config=self._config)
+        session = CodexClient(
+            config=self._config, _buffer_global_notifications=self._buffer_global_notifications
+        )
         if self._on_user_input is not None:
             router = session._router
             router.user_input = UserInput(

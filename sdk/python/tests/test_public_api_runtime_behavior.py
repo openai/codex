@@ -46,7 +46,7 @@ def test_codex_init_error_survives_close_failure(monkeypatch: pytest.MonkeyPatch
     closed: list[bool] = []
 
     class FakeClient:
-        def __init__(self, config=None) -> None:  # noqa: ANN001,ARG002
+        def __init__(self, config=None, *, _buffer_global_notifications=True) -> None:  # noqa: ANN001,ARG002
             self._closed = False
 
         def start(self) -> None:

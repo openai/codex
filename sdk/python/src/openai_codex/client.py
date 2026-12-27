@@ -286,6 +286,8 @@ class CodexClient:
         self,
         config: CodexConfig | None = None,
         approval_handler: ApprovalHandler | None = None,
+        *,
+        _buffer_global_notifications: bool = True,
     ) -> None:
         self.config = config or CodexConfig()
         self._approval_handler = approval_handler
@@ -299,7 +301,8 @@ class CodexClient:
         self._lock = threading.Lock()
         self._thread_start_locks_guard = threading.Lock()
         self._thread_start_locks: dict[str, _ThreadStartLock] = {}
-        self._router = MessageRouter()
+        self._buffer_global_notifications = _buffer_global_notifications
+        self._router = self._new_router()
         self._handle_router: MessageRouter | None = None
         self._request_context = threading.local()
         self._tools = _ToolDispatcher()
@@ -311,6 +314,9 @@ class CodexClient:
         self._reader_thread: threading.Thread | None = None
         self._runtime_version: str | None = None
         self._checkout_capabilities: CheckoutCapabilities | None = None
+
+    def _new_router(self) -> MessageRouter:
+        return MessageRouter(buffer_global_notifications=self._buffer_global_notifications)
 
     def __enter__(self) -> "CodexClient":
         self.start()
@@ -361,7 +367,7 @@ class CodexClient:
                         "transport_factory cannot be combined with local launch options"
                     )
                 try:
-                    connection = TransportConnection(config.transport_factory())
+                    connection = TransportConnection(config.transport_factory(), self._new_router())
                 except Exception:
                     raise TransportClosedError("Could not open App Server transport") from None
             else:
@@ -391,7 +397,7 @@ class CodexClient:
                 router = (
                     connection.router
                     if connection is not None
-                    else self._handle_router or MessageRouter()
+                    else self._handle_router or self._new_router()
                 )
                 # Keep the callback settings, never a previous connection's pending answers.
                 previous = self._router.user_input
@@ -767,7 +773,7 @@ class CodexClient:
                 # Subscribe before the first local reader can discard an early completion.
                 if self._router is self._initial_router and self.config.transport_factory is None:
                     if self._handle_router is None:
-                        self._handle_router = MessageRouter()
+                        self._handle_router = self._new_router()
                     return self._handle_router.subscribe_turn(turn_id)
         return self._router.subscribe_turn(turn_id)
 

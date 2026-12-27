@@ -273,7 +273,7 @@ class Codex(_ThreadFactory):
         on_user_input: UserInputHandler | None = None,
         user_input_timeout_s: float = 120.0,
     ) -> None:
-        self._client = CodexClient(config=config)
+        self._client = CodexClient(config=config, _buffer_global_notifications=False)
         if on_user_input is not None:
             router = self._client._router
             router.user_input = UserInput(router, on_user_input, user_input_timeout_s)
@@ -583,7 +583,10 @@ class AsyncCodex(_AsyncThreadFactory):
         user_input_timeout_s: float = 120.0,
     ) -> None:
         self._client = AsyncCodexClient(
-            config=config, on_user_input=on_user_input, user_input_timeout_s=user_input_timeout_s
+            config=config,
+            on_user_input=on_user_input,
+            user_input_timeout_s=user_input_timeout_s,
+            _buffer_global_notifications=False,
         )
         self._init: InitializeResponse | None = None
         self.thread_tags = ThreadTags()

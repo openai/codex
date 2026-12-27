@@ -32,8 +32,8 @@ class AppServerTransport(Protocol):
 class TransportConnection:
     """Keep replies, pending requests and shutdown bound to one connection."""
 
-    def __init__(self, transport: AppServerTransport) -> None:
-        self.router = MessageRouter()
+    def __init__(self, transport: AppServerTransport, router: MessageRouter) -> None:
+        self.router = router
         self._transport = transport
         self._released = threading.Event()
 
