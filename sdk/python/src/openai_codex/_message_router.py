@@ -12,10 +12,11 @@ from typing import Generator, final
 
 from ._goal import _GoalOperationState
 from ._user_input import UserInput
+from .costs import CostTracker
 from .errors import CodexError, TransportClosedError, map_jsonrpc_error
 from .generated.notification_registry import notification_turn_id
 from .generated.v2_all import AccountLoginCompletedNotification, ServerRequestResolvedNotification
-from .models import JsonValue, Notification, UnknownNotification
+from .models import JsonObject, JsonValue, Notification, UnknownNotification
 
 ResponseQueueItem = JsonValue | BaseException
 NotificationQueueItem = Notification | BaseException
@@ -171,6 +172,7 @@ class MessageRouter:
         self._turn_notifications: dict[str, _TurnSubscription] = {}
         self._pending_turn_requests: dict[str, BaseException | None] = {}
         self._goal_operations: dict[str, _GoalOperationState] = {}
+        self._cost_trackers: tuple[CostTracker, ...] = ()
         self._global_notifications: queue.Queue[NotificationQueueItem] = queue.Queue()
 
     @property
@@ -447,6 +449,26 @@ class MessageRouter:
         with self._lock:
             return self._goal_operations.get(state.thread_id) is state
 
+    @contextmanager
+    def track_costs(self) -> Generator[CostTracker, None, None]:
+        """Keep observations scoped to this connection, even if the client restarts."""
+        # An estimate can trigger GC of an abandoned subscription, which
+        # re-enters this router. Share its RLock to avoid a lock inversion.
+        tracker = CostTracker(_lock=self._lock)
+        with self._lock:
+            self._cost_trackers += (tracker,)
+        try:
+            yield tracker
+        finally:
+            with self._lock:
+                self._cost_trackers = tuple(t for t in self._cost_trackers if t is not tracker)
+
+    def observe_response(self, response: object, params: JsonObject | None) -> None:
+        """Record model information after a successful RPC has been validated."""
+        with self._lock:
+            for tracker in self._cost_trackers:
+                tracker._response(response, params)
+
     def route_response(self, msg: dict[str, JsonValue]) -> None:
         """Deliver a JSON-RPC response or error to its request waiter."""
 
@@ -500,6 +522,10 @@ class MessageRouter:
                     if isinstance(login_queue, LoginCompletion) and login_queue.done():
                         del self._login_notifications[login_id]
                 return
+
+            # Unsubscribed child turns are pruned during normal routing.
+            for tracker in self._cost_trackers:
+                tracker._observe(notification.payload)
 
             turn_id = self._notification_turn_id(notification)
             thread_id = self._notification_thread_id(notification)

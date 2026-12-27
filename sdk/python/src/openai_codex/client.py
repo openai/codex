@@ -602,7 +602,9 @@ class CodexClient:
         result = self._request_raw(method, params, router=router)
         if not isinstance(result, dict):
             raise CodexError(f"{method} response must be a JSON object")
-        return response_model.model_validate(result)
+        response = response_model.model_validate(result)
+        router.observe_response(response, params)
+        return response
 
     def _request_raw(
         self,

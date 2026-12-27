@@ -786,6 +786,56 @@ and `functionCallOutput` history items. Code that imports generated
 `"command"` handler has a `command` field. This reflects the app-server's
 separate command, MCP tool, prompt, and agent hook variants.
 
+## Estimate token costs by model
+
+Use `openai_codex.costs.track_costs` before starting, resuming or forking a
+thread. It observes public notifications on that client, including child turns
+that don't appear in the parent stream. It sends no extra requests. Supply your
+own USD rates per million tokens. These example rates are illustrative.
+
+```python
+from decimal import Decimal
+
+from openai_codex import Codex, CodexConfig
+from openai_codex.costs import ModelRates, track_costs
+
+rates = {
+    "gpt-5.4": ModelRates(
+        input=Decimal("2"), cached_input=Decimal("0.25"), output=Decimal("8")
+    ),
+}
+with Codex(CodexConfig(experimental_api=False)) as codex:
+    with track_costs(codex) as costs:
+        thread = codex.thread_start(model="gpt-5.4")
+        result = thread.run("Summarize the project.")
+    estimate = costs.estimate(thread.id, result.id, rates=rates)
+    print(estimate.coverage, estimate.by_model_usd)
+    print(estimate.incomplete_thread_ids, estimate.missing_model_thread_ids, estimate.missing_rates)
+```
+
+Use the same `with track_costs(codex)` inside `async with AsyncCodex(...)` and
+await the thread operations. Streaming also works. Either handle for a joined
+turn gives the same estimate. Count each thread and turn ID pair once.
+Each scope follows one connection. Start a new scope if you restart the client.
+
+- `by_model_usd` includes priced observations from the selected turn and linked
+  children. `TurnResult.usage` keeps its existing thread-wide meaning.
+- `coverage` is `"observed"` when all observed work could be priced, `"partial"`
+  for a priced subset or `"unknown"` if nothing could be priced. Check
+  `incomplete_thread_ids` for missing usage, unfinished work or uncertain
+  attribution. `missing_model_thread_ids` and `missing_rates` identify other gaps.
+- A restored usage snapshot establishes a baseline. The tracker skips ambiguous
+  increments and excludes earlier turns. When a runtime omits root turn IDs, it
+  can link only a newly spawned child's first turn started during its parent.
+  Queuing a message, listing agents, waiting or closing an agent alone does
+  not imply new child work. Keep the scope open through child completion to
+  include late reports.
+- Estimates use configured or requested models and reported reroutes. The SDK
+  counts cached reads separately, prices cache writes as regular input and
+  counts reasoning once within output. Flat rates omit tier adjustments and
+  non-token fees. Even an observed estimate can miss unreported work or model
+  changes. Use the billing service for actual charges.
+
 ## Retry + errors
 
 ```python
