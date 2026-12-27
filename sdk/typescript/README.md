@@ -259,6 +259,44 @@ the requested turn and its automatic goal continuations. It skips notifications 
 turn ID, including hooks that run outside a turn. Raw model responses and account events stay
 out of the callback. The regular SDK events still arrive through `runStreamed()`.
 
+### Tracking subagent activity
+
+Use one `SubagentTracker` per run to see which agents a parent contacted and what they reported.
+A completed `spawn_agent` call can leave the child in `pending_init`. Check `agentStatus` for
+the child's state and `toolStatus` for the call's outcome.
+
+```typescript
+import { Codex, SubagentTracker } from "@openai/codex-sdk";
+
+const thread = new Codex().startThread();
+const tracker = new SubagentTracker();
+const { events } = await thread.runStreamed("Ask a subagent to review the diff and wait for it.");
+
+for await (const event of events) {
+  for (const update of tracker.update(event)) {
+    console.log(update.subagentThreadId, update.activity, update.agentStatus);
+    if (update.message !== null) {
+      console.log(update.message);
+    }
+  }
+}
+```
+
+For a buffered `run()` result, pass each entry of `turn.items` to `tracker.update(item)`.
+The tracker skips unchanged observations for the same agent and parent item. A new item can
+report the same message again. An errored agent can supply an error message.
+
+The tracker uses only parent events. When a `sub_agent_activity` item reports
+`kind: "completed"`, the tracker returns `activity: "completed"` and uses the item's
+`agent_thread_id` when available. These items have no message or separate agent state,
+so `message` and `agentStatus` are both `null`.
+
+A spawn can fail before creating a child, and a wait can finish without naming an agent.
+Both produce an update with `subagentThreadId: null` and the reported `toolStatus`.
+The tracker never guesses a child ID, opens a child session or reads saved history.
+
+See the [streaming sample](samples/subagent_activity.ts) for handling missing results.
+
 ### Confirming tool calls in the host app (experimental)
 
 Use `toolConfirmation` to ask the user about a proposal before a trusted `PreToolUse` hook

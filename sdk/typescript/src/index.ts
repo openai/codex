@@ -28,6 +28,8 @@ export type {
   ErrorItem,
 } from "./items";
 
+export { SubagentTracker, type SubagentUpdate } from "./subagentTracker";
+
 export { Thread } from "./thread";
 export type { RunResult, RunStreamedResult, Input, UserInput } from "./thread";
 

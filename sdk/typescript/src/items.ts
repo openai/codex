@@ -240,6 +240,8 @@ export type ThreadItem =
   | {
       id: string;
       type: "sub_agent_activity";
+      /** The agent identified by the parent notification, when available. */
+      agent_thread_id?: string;
       /** Spawns use collab_tool_call. A child can complete without a new tool call. */
       kind: "interacted" | "interrupted" | "completed";
     }

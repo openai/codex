@@ -463,7 +463,13 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
     case "hookPrompt":
       return { id: makeId(), type: "hook_prompt" };
     case "subAgentActivity":
-      if (raw.kind !== "started")
-        return { id: makeId(), type: "sub_agent_activity", kind: raw.kind };
+      if (raw.kind !== "started") {
+        return {
+          id: makeId(),
+          type: "sub_agent_activity",
+          kind: raw.kind,
+          ...(raw.agentThreadId && { agent_thread_id: raw.agentThreadId }),
+        };
+      }
   }
 }
