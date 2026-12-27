@@ -7,7 +7,7 @@ import { expect, it, jest } from "@jest/globals";
 import { CodexCli } from "../src/cli";
 import type { CodexOptions } from "../src/codexOptions";
 import type { FunctionTool } from "../src/functionTools";
-import { TurnFailedError } from "../src/index";
+import { type StructuredRunOptions, TurnFailedError } from "../src/index";
 import { Thread } from "../src/thread";
 import type { UserInputHandler, UserInputRequest } from "../src/userInput";
 import { codexExecPath } from "./testCodex";
@@ -567,6 +567,23 @@ it("claims an isolated job before checking the signal for queued text", async ()
     }),
   ).rejects.toThrow("Signal unavailable");
   await expect(thread.run("Retry", { tools })).rejects.toThrow("Start a new thread");
+  expect(requests).toHaveLength(0);
+});
+
+it("claims an isolated job before reading structured output callbacks", async () => {
+  const { thread, requests } = isolatedServer(confirmation);
+  thread.queueContext("Private context");
+  await expect(
+    thread.run("Lookup", {
+      tools: [new Lookup("read")],
+      outputSchema: { type: "object" },
+      parseOutput: (value) => value,
+      get repairOutput(): never {
+        throw new Error("Repair unavailable");
+      },
+    }),
+  ).rejects.toThrow("Repair unavailable");
+  await expect(thread.run("Retry")).rejects.toThrow("Start a new thread");
   expect(requests).toHaveLength(0);
 });
 
@@ -1412,6 +1429,26 @@ it("rejects host functions that could look like built-ins in a confirmation prom
     }),
   ).rejects.toThrow("host functions");
   expect(start).not.toHaveBeenCalled();
+});
+
+it("keeps tool confirmation enabled when a structured output getter changes the options", async () => {
+  const { thread, start } = fakeServer();
+  const parse = jest.fn((value: unknown) => value);
+  const repair = jest.fn(() => "{}");
+  const options: StructuredRunOptions<unknown> = {
+    tools: [new Lookup("read")],
+    toolConfirmation: { confirm: () => true },
+    outputSchema: { type: "object" },
+    get parseOutput() {
+      this.toolConfirmation = undefined;
+      return parse;
+    },
+    repairOutput: repair,
+  };
+  await expect(thread.run("Lookup", options)).rejects.toThrow("host functions");
+  expect(start).not.toHaveBeenCalled();
+  expect(parse).not.toHaveBeenCalled();
+  expect(repair).not.toHaveBeenCalled();
 });
 
 it.each(["paired", "unsupported", "delayed", "changed"] as const)(

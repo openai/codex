@@ -619,7 +619,9 @@ const turn = await thread.run("Summarize repository status", { outputSchema: sch
 console.log(turn.finalResponse);
 ```
 
-You can also create a JSON schema from a [Zod schema](https://github.com/colinhacks/zod) using the [`zod-to-json-schema`](https://www.npmjs.com/package/zod-to-json-schema) package and setting the `target` to `"openAi"`.
+To get a typed result, pass `parseOutput` alongside `outputSchema` to `run()`. The SDK decodes the final response as JSON and passes the value to your function as `unknown`. Validate it and return the value you want to use. Throw or reject if validation fails. The SDK infers the result type from your function.
+
+For example, you can use a [Zod schema](https://github.com/colinhacks/zod) for validation and [`zod-to-json-schema`](https://www.npmjs.com/package/zod-to-json-schema) to generate the schema sent to Codex.
 
 ```typescript
 const schema = z.object({
@@ -629,9 +631,21 @@ const schema = z.object({
 
 const turn = await thread.run("Summarize repository status", {
   outputSchema: zodToJsonSchema(schema, { target: "openAi" }),
+  parseOutput: schema.parse,
 });
-console.log(turn.finalResponse);
+
+if (turn.output.ok) {
+  console.log(turn.output.value.status, turn.output.value.summary);
+} else {
+  console.error(turn.output.error);
+}
 ```
+
+`turn.finalResponse` always contains the original text. If decoding or validation fails, `turn.output.error` holds the error. A failed turn still rejects `run()`.
+
+You can supply `repairOutput(finalResponse, error)` to return replacement JSON text, synchronously or asynchronously. The SDK calls it at most once, then decodes and validates the replacement the same way. On success, `turn.output.repaired` indicates whether repair was needed. If repair or revalidation fails, `turn.output.repairError` holds that second error. The SDK never reruns the turn or its tools. Keep the callback free of side effects.
+
+See the [runnable example](samples/structured_output_zod.ts). With only `outputSchema`, `run()` returns the usual turn without `output`. Streaming events are unchanged.
 
 ### Attaching images
 

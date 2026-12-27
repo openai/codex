@@ -6,7 +6,7 @@ import { abortError, type CodexCli } from "./cli";
 import { TurnTools } from "./functionTools";
 import { AgentMessageItem, ThreadItem } from "./items";
 import { StartThreadOptions, ThreadOptions } from "./threadOptions";
-import { TurnOptions } from "./turnOptions";
+import { StructuredRunOptions, TurnOptions } from "./turnOptions";
 
 const emptyCatalog: TurnTools["definitions"] = [];
 
@@ -20,6 +20,15 @@ export type Turn = {
 
 /** Alias for `Turn` to describe the result of `run()`. */
 export type RunResult = Turn;
+
+/** A completed turn with its original finalResponse and the outcome of local validation. */
+export type StructuredRunResult<T> = RunResult & {
+  output:
+    | { ok: true; value: T; repaired: boolean }
+    | { ok: false; error: unknown; repairError?: unknown };
+};
+
+type OutputCallbacks<T> = Partial<Pick<StructuredRunOptions<T>, "parseOutput" | "repairOutput">>;
 
 /** The result of the `runStreamed` method. */
 export type StreamedTurn = {
@@ -162,10 +171,11 @@ export class Thread {
     return { events };
   }
 
-  private async *runStreamedInternal(
+  private async *runStreamedInternal<T>(
     input: Input,
-    turnOptions: TurnOptions = {},
+    turnOptions: TurnOptions | StructuredRunOptions<T>,
     stream?: { options?: TurnOptions; closed?: AbortSignal; error?: unknown },
+    callbacks?: OutputCallbacks<T>,
   ): AsyncGenerator<ThreadEvent> {
     // Another run can start a different thread while this one waits for a reply.
     const resumeId = this.id;
@@ -202,6 +212,14 @@ export class Thread {
       );
     const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
     const tools = new TurnTools(options.tools, known, this._cli.toolCallQueue, !!this._isolation);
+    // Claim the job, context and tools before any output callback getter can re-enter run().
+    if (callbacks && options.outputSchema !== undefined && "parseOutput" in turnOptions) {
+      const { parseOutput } = turnOptions;
+      if (typeof parseOutput === "function") {
+        callbacks.parseOutput = parseOutput;
+        callbacks.repairOutput = turnOptions.repairOutput;
+      }
+    }
     const events = runAppServerTurn(
       this._cli,
       this._session,
@@ -229,9 +247,19 @@ export class Thread {
     }
   }
 
+  /** Run the turn, then decode and validate the final response with `parseOutput`. */
+  async run<T>(
+    input: Input,
+    turnOptions: StructuredRunOptions<T>,
+  ): Promise<StructuredRunResult<Awaited<T>>>;
   /** Provides the input to the agent and returns the completed turn. */
-  async run(input: Input, turnOptions: TurnOptions = {}): Promise<Turn> {
-    const generator = this.runStreamedInternal(input, turnOptions);
+  async run(input: Input, turnOptions?: TurnOptions): Promise<Turn>;
+  async run<T>(
+    input: Input,
+    turnOptions: TurnOptions | StructuredRunOptions<T> = {},
+  ): Promise<Turn | StructuredRunResult<Awaited<T>>> {
+    const callbacks: OutputCallbacks<T> = {};
+    const generator = this.runStreamedInternal(input, turnOptions, undefined, callbacks);
     const items: ThreadItem[] = [];
     let finalAnswer: string | undefined;
     let fallback: string | undefined;
@@ -266,6 +294,34 @@ export class Thread {
         }
       }
     }
-    return { items, finalResponse: finalAnswer ?? fallback ?? blank?.text ?? "", usage };
+    const finalResponse = finalAnswer ?? fallback ?? blank?.text ?? "";
+    const turn = { items, finalResponse, usage };
+    const { parseOutput, repairOutput } = callbacks;
+    if (parseOutput) {
+      const output = await parseStructuredOutput(finalResponse, parseOutput, repairOutput);
+      return { ...turn, output };
+    }
+    return turn;
+  }
+}
+
+async function parseStructuredOutput<T>(
+  finalResponse: string,
+  parseOutput: StructuredRunOptions<T>["parseOutput"],
+  repairOutput: StructuredRunOptions<T>["repairOutput"],
+): Promise<StructuredRunResult<Awaited<T>>["output"]> {
+  const parse = (text: string) => parseOutput(JSON.parse(text));
+  try {
+    return { ok: true, value: await parse(finalResponse), repaired: false };
+  } catch (error) {
+    if (!repairOutput) {
+      return { ok: false, error };
+    }
+    try {
+      const replacement = await repairOutput(finalResponse, error);
+      return { ok: true, value: await parse(replacement), repaired: true };
+    } catch (repairError) {
+      return { ok: false, error, repairError };
+    }
   }
 }

@@ -31,7 +31,7 @@ export type {
 export { SubagentTracker, type SubagentUpdate } from "./subagentTracker";
 
 export { Thread } from "./thread";
-export type { RunResult, RunStreamedResult, Input, UserInput } from "./thread";
+export type { RunResult, RunStreamedResult, StructuredRunResult, Input, UserInput } from "./thread";
 export type { UserInputHandler, UserInputRequest } from "./userInput";
 
 export { estimateCost } from "./cost";
@@ -57,7 +57,12 @@ export type {
   ModelReasoningEffort,
   WebSearchMode,
 } from "./threadOptions";
-export type { CyberAccessProgram, TurnNotification, TurnOptions } from "./turnOptions";
+export type {
+  CyberAccessProgram,
+  StructuredRunOptions,
+  TurnNotification,
+  TurnOptions,
+} from "./turnOptions";
 
 export { ManagedMcpServer } from "./managedMcpServer";
 

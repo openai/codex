@@ -15,5 +15,12 @@ const schema = z.object({
 
 const turn = await thread.run("Summarize repository status", {
   outputSchema: zodToJsonSchema(schema, { target: "openAi" }),
+  parseOutput: schema.parse,
 });
-console.log(turn.finalResponse);
+
+if (turn.output.ok) {
+  console.log(turn.output.value.status, turn.output.value.summary);
+} else {
+  console.error(turn.output.error);
+  process.exitCode = 1;
+}

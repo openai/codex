@@ -1323,9 +1323,12 @@ describe("Codex", () => {
     try {
       const thread = client.startThread();
       const outputSchema = structuredClone(schema);
-      const pending = thread.run("structured", { outputSchema });
+      const options = { outputSchema, parseOutput: undefined };
+      const pending = thread.run("structured", options);
       outputSchema.properties.answer.type = "number";
-      await pending;
+      const result = await pending;
+      expect(result.finalResponse).toBe("Structured response");
+      expect(result).not.toHaveProperty("output");
 
       expect(requests.length).toBeGreaterThanOrEqual(1);
       const payload = requests[0];
@@ -1346,6 +1349,114 @@ describe("Codex", () => {
       await close();
     }
   });
+
+  it.each([
+    {
+      name: "validates the answer before a trailing blank",
+      raw: '  {"answer":"yes"}\n',
+      replacement: undefined,
+      expected: { ok: true, value: "YES", repaired: false },
+    },
+    {
+      name: "reports invalid JSON when no repair is supplied",
+      raw: "{",
+      replacement: undefined,
+      expected: { ok: false, error: expect.any(SyntaxError) },
+    },
+    {
+      name: "repairs the exact answer before a trailing blank after validation fails",
+      raw: '  {"answer":false}\n',
+      replacement: '{"answer":"no"}',
+      expected: { ok: true, value: "NO", repaired: true },
+    },
+    {
+      name: "reports both errors when the replacement fails validation",
+      raw: "{",
+      replacement: "{}",
+      expected: {
+        ok: false,
+        error: expect.any(SyntaxError),
+        repairError: new Error("Missing answer"),
+      },
+    },
+    {
+      name: "reports both errors when repair rejects",
+      raw: "{}",
+      replacement: new Error("Cannot repair"),
+      expected: {
+        ok: false,
+        error: new Error("Missing answer"),
+        repairError: new Error("Cannot repair"),
+      },
+    },
+  ])("structured output $name", async ({ raw, replacement, expected }) => {
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: [
+        sse(
+          responseStarted(),
+          assistantMessage(raw, "answer"),
+          assistantMessage(" \t\n", "blank"),
+          responseCompleted(),
+        ),
+      ],
+    });
+    const { client, cleanup } = createMockClient(url);
+    const { args, params, restore } = appServerSpy();
+    const schema = {
+      type: "object",
+      properties: { answer: { type: "string" } },
+      required: ["answer"],
+      additionalProperties: false,
+    };
+    const repairs: { text: string; error: unknown }[] = [];
+
+    try {
+      const result = await client.startThread().run("structured", {
+        outputSchema: schema,
+        async parseOutput(value) {
+          if (
+            !value ||
+            typeof value !== "object" ||
+            !("answer" in value) ||
+            typeof value.answer !== "string"
+          ) {
+            throw new Error("Missing answer");
+          }
+          return value.answer.toUpperCase();
+        },
+        repairOutput:
+          replacement === undefined
+            ? undefined
+            : async (text, error) => {
+                repairs.push({ text, error });
+                if (replacement instanceof Error) {
+                  throw replacement;
+                }
+                return replacement;
+              },
+      });
+
+      expect(result.output).toEqual(expected);
+      expect(result.finalResponse).toBe(raw);
+      expect(result.items.filter((item) => item.type === "agent_message")).toEqual([
+        { id: expect.any(String), type: "agent_message", text: raw },
+        { id: expect.any(String), type: "agent_message", text: " \t\n" },
+      ]);
+      expect(result.usage?.input_tokens).toBe(42);
+      expect(repairs).toEqual(
+        replacement === undefined ? [] : [{ text: raw, error: expect.any(Error) }],
+      );
+      expect(args).toHaveLength(1);
+      expect(params("turn/start")).toHaveLength(1);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.json.text?.format?.schema).toEqual(schema);
+    } finally {
+      restore();
+      cleanup();
+      await close();
+    }
+  });
+
   it.each([
     { kind: "string", input: "😀 and " + "😀".slice(0, 1), expected: "😀 and \uFFFD" },
     { kind: "double BOM", input: "\uFEFF\uFEFF", expected: "\uFEFF" },

@@ -304,6 +304,55 @@ it("runs only the app tool with explicit instructions in a fresh temporary threa
   }
 }, 40000);
 
+it("repairs locally without replaying or expanding an isolated tool call", async () => {
+  const proxy = await startResponsesTestProxy({ responseBodies: [direct, done] });
+  const { client, cleanup } = createTestClient({
+    baseUrl: proxy.url,
+    toolConcurrency: "read-write",
+  });
+  const spy = appServerSpy();
+  try {
+    const thread = client.startThread({ model: "fixture", isolatedDynamicTools: instructions });
+    const calls: string[] = [];
+    const tools = [
+      {
+        ...lookup,
+        execute() {
+          calls.push("lookup");
+          return "42";
+        },
+      },
+    ];
+    const result = await thread.run("Look up first", {
+      tools,
+      outputSchema: { type: "number" },
+      parseOutput(value) {
+        if (typeof value !== "number") throw new Error("Expected a number");
+        return value;
+      },
+      get repairOutput() {
+        tools.push({ ...lookup, name: "extra", execute: () => "extra" });
+        return (text: string) => {
+          calls.push(text);
+          return "42";
+        };
+      },
+    });
+    expect(result.finalResponse).toBe("Done");
+    expect(result.output).toEqual({ ok: true, value: 42, repaired: true });
+    expect(calls).toEqual(["lookup", "Done"]);
+    expect(spy.params("turn/start")).toHaveLength(1);
+    expect(proxy.requests).toHaveLength(2);
+    for (const { json } of proxy.requests) {
+      expect(json).toMatchObject({ tools: [{ type: "function", name: "lookup" }] });
+    }
+  } finally {
+    spy.restore();
+    cleanup();
+    await proxy.close();
+  }
+});
+
 it("rejects missing instructions, resume and conflicting inputs before launching the CLI", async () => {
   const { client, cleanup } = createTestClient();
   const spy = appServerSpy();

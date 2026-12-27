@@ -104,3 +104,12 @@ export type TurnOptions = {
   /** AbortSignal to cancel the turn. */
   signal?: AbortSignal;
 };
+
+/** Options for validating the final JSON response of a buffered turn. */
+export type StructuredRunOptions<T> = TurnOptions & {
+  outputSchema: object;
+  /** Validate the decoded JSON and return the typed value. Throw or reject on invalid input. */
+  parseOutput: (value: unknown) => T | Promise<T>;
+  /** Optionally return replacement JSON once. The SDK validates it without rerunning the turn. */
+  repairOutput?: (finalResponse: string, error: unknown) => string | Promise<string>;
+};
