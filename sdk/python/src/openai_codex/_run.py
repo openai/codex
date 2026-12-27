@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import AsyncIterator, Iterator
 
 from .errors import TurnFailedError
@@ -13,6 +13,7 @@ from .generated.v2_all import (
     ThreadTokenUsageUpdatedNotification,
     Turn,
     TurnCompletedNotification,
+    TurnDiffUpdatedNotification,
     TurnError,
     TurnStatus,
 )
@@ -30,8 +31,9 @@ class TurnResult:
     completed_at: int | None
     duration_ms: int | None
     final_response: str | None
-    items: list[ThreadItem]
+    items: list[ThreadItem] = field(repr=False)
     usage: ThreadTokenUsage | None
+    diff: str | None = field(default=None, kw_only=True, repr=False)
 
 
 def _final_assistant_response(items: list[ThreadItem], turn: Turn) -> str | None:
@@ -83,6 +85,7 @@ def _collect_turn_result(stream: Iterator[Notification], *, turn_id: str) -> Tur
     completed: TurnCompletedNotification | None = None
     items: list[ThreadItem] = []
     usage: ThreadTokenUsage | None = None
+    diff: str | None = None
 
     for event in stream:
         payload = event.payload
@@ -92,6 +95,9 @@ def _collect_turn_result(stream: Iterator[Notification], *, turn_id: str) -> Tur
         if isinstance(payload, ThreadTokenUsageUpdatedNotification) and payload.turn_id == turn_id:
             usage = payload.token_usage
             continue
+        if isinstance(payload, TurnDiffUpdatedNotification) and payload.turn_id == turn_id:
+            diff = payload.diff
+            continue
         if isinstance(payload, TurnCompletedNotification) and payload.turn.id == turn_id:
             completed = payload
 
@@ -110,6 +116,7 @@ def _collect_turn_result(stream: Iterator[Notification], *, turn_id: str) -> Tur
         final_response=_final_assistant_response(items, turn),
         items=items,
         usage=usage,
+        diff=diff,
     )
 
 
@@ -119,6 +126,7 @@ async def _collect_async_turn_result(
     completed: TurnCompletedNotification | None = None
     items: list[ThreadItem] = []
     usage: ThreadTokenUsage | None = None
+    diff: str | None = None
 
     async for event in stream:
         payload = event.payload
@@ -127,6 +135,9 @@ async def _collect_async_turn_result(
             continue
         if isinstance(payload, ThreadTokenUsageUpdatedNotification) and payload.turn_id == turn_id:
             usage = payload.token_usage
+            continue
+        if isinstance(payload, TurnDiffUpdatedNotification) and payload.turn_id == turn_id:
+            diff = payload.diff
             continue
         if isinstance(payload, TurnCompletedNotification) and payload.turn.id == turn_id:
             completed = payload
@@ -146,4 +157,5 @@ async def _collect_async_turn_result(
         final_response=_final_assistant_response(items, turn),
         items=items,
         usage=usage,
+        diff=diff,
     )

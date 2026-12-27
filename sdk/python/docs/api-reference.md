@@ -211,6 +211,7 @@ small result object with:
 - `duration_ms: int | None`
 - `final_response: str | None`
 - `items: list[ThreadItem]`
+- `diff: str | None`
 - `usage: ThreadTokenUsage | None`
 
 `final_response` is `None` when the turn finishes without a final-answer or
@@ -284,6 +285,27 @@ them. Published SDK releases install a matching runtime automatically; when
 using `CodexConfig.codex_bin`, choose a compatible executable. Unversioned local
 builds are checked lazily against their experimental schema before these options
 are sent. A custom `launch_args_override` must report a supported version.
+
+### File changes reported during a turn
+
+Both sync and async `run()` return the last aggregate unified diff reported for
+the turn. Each `turn/diff/updated` notification replaces the previous snapshot.
+`result.diff` is `None` if `run()` collected no update and `""` if the last
+update was empty.
+
+```python
+from openai_codex import Codex, Sandbox
+
+with Codex() as codex:
+    thread = codex.thread_start(sandbox=Sandbox.workspace_write)
+    result = thread.run("Use apply_patch to fix typos in README.md.")
+    if result.diff is not None:
+        print(result.diff, end="")
+```
+
+The SDK doesn't scan the workspace. Edits made by shell commands or other
+tools may be missing. To follow each snapshot as it arrives, use `stream()`
+and read `event.payload.diff` on `turn/diff/updated` notifications.
 
 ## Sandbox
 

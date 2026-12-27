@@ -17,7 +17,7 @@ from app_server_helpers import (
     assistant_message_with_phase,
 )
 
-from openai_codex import AsyncCodex, Codex, TurnFailedError, is_retryable_error
+from openai_codex import AsyncCodex, Codex, Sandbox, TurnFailedError, is_retryable_error
 from openai_codex.generated.v2_all import ErrorNotification, MessagePhase, TurnCompletedNotification
 
 
@@ -407,3 +407,46 @@ def test_final_answer_phase_survives_real_app_server_mapping(tmp_path) -> None:
             {"text": "Final answer", "phase": MessagePhase.final_answer.value},
         ],
     }
+
+
+def test_turn_diff_reflects_the_last_reported_patch(tmp_path) -> None:
+    """Exercise real turn/diff/updated notifications with a deterministic local model."""
+    with AppServerHarness(tmp_path) as harness:
+        patches = [
+            "*** Begin Patch\n*** Add File: note.txt\n+first\n*** End Patch",
+            "*** Begin Patch\n*** Update File: note.txt\n@@\n-first\n+second\n*** End Patch",
+        ]
+        for index, patch in enumerate(patches):
+            response_id = f"patch-{index}"
+            call = {
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "custom_tool_call",
+                    "name": "apply_patch",
+                    "call_id": f"call-{index}",
+                    "input": patch,
+                },
+            }
+            harness.responses.enqueue_sse(
+                sse([ev_response_created(response_id), call, ev_completed(response_id)])
+            )
+        harness.responses.enqueue_assistant_message("done", response_id="answer")
+        harness.responses.enqueue_assistant_message("no edits", response_id="next")
+
+        config = harness.app_server_config()
+        config.experimental_api = False
+        with Codex(config=config) as codex:
+            # Use a model with the native apply_patch tool. The local mock supplies
+            # only the fixed patches above in the disposable workspace.
+            thread = codex.thread_start(model="gpt-5.5", sandbox=Sandbox.full_access)
+            result = thread.run("Create and revise the note.")
+            unchanged = thread.run("Read the note.")
+
+    assert result.final_response == "done"
+    assert result.diff is not None
+    assert result.diff.count("diff --git ") == 1
+    assert "note.txt" in result.diff
+    assert result.diff.endswith("\n+second\n")
+    assert any(item.root.type == "fileChange" for item in result.items)
+    assert "+second" not in repr(result)
+    assert unchanged.diff is None

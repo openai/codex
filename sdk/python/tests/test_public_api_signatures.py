@@ -161,6 +161,7 @@ def test_root_exports_turn_result() -> None:
             "final_response",
             "items",
             "usage",
+            "diff",
         ],
     }
 
