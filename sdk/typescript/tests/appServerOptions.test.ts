@@ -255,7 +255,13 @@ it("resolves parent components before following working directory symlinks", asy
   }
 });
 
-it("starts a linked project's stdio MCP server only once from the physical checkout", async () => {
+it.each(["config", "plugin", "plugin with roots", "plugin with shared config"])(
+  "starts a linked project's %s stdio MCP server only once from the physical checkout",
+  checkLinkedMcp,
+  15000,
+);
+
+async function checkLinkedMcp(source: string) {
   const home = await realpath(process.env.CODEX_HOME!);
   const link = path.join(home, "link");
   const project = path.join(home, "work", "project");
@@ -268,31 +274,85 @@ it("starts a linked project's stdio MCP server only once from the physical check
     const load = require("node:module").createRequire(${JSON.stringify(path.resolve("package.json"))});
     const { McpServer } = load("@modelcontextprotocol/sdk/server/mcp.js");
     const { StdioServerTransport } = load("@modelcontextprotocol/sdk/server/stdio.js");
-    require("node:fs").appendFileSync(${JSON.stringify(starts)}, "started");
+    require("node:fs").appendFileSync(${JSON.stringify(starts)}, process.cwd());
     new McpServer({ name: "test", version: "1" }).connect(new StdioServerTransport());
   `;
+  const roots = source === "plugin with roots";
   const proxy = await startResponsesTestProxy({
     responseBodies: [
       sse(responseStarted("first"), assistantMessage("ok"), responseCompleted("first")),
+      sse(responseStarted("next"), assistantMessage("ok"), responseCompleted("next")),
     ],
   });
+  const plugin = source !== "config";
+  const test = {
+    command: plugin ? process.execPath : command,
+    args: ["-e", script],
+    required: true,
+  };
+  if (plugin) {
+    const dir = path.join(home, "plugins/cache/local/demo/local/.codex-plugin");
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      path.join(dir, "plugin.json"),
+      JSON.stringify({ name: "demo", mcpServers: { test } }),
+    );
+  }
   const { client, cleanup } = createTestClient({
     baseUrl: proxy.url,
-    config: {
-      mcp_servers: { test: { command, args: ["-e", script], required: true } },
-    },
+    apiKey: roots ? "login-only" : undefined,
+    // Keep the background marketplace clone from racing cleanup of this local plugin.
+    env: plugin ? { GIT_ALLOW_PROTOCOL: "file" } : undefined,
+    config: plugin ? { plugins: { "demo@local": { enabled: true } } } : { mcp_servers: { test } },
+    configOverrides: [
+      `features.plugins=${plugin}`,
+      ...(roots ? ["sandbox_workspace_write.writable_roots=[]"] : []),
+    ],
   });
+  const caller = process.cwd();
   const spy = appServerSpy();
   try {
-    await client.startThread({ workingDirectory: link, skipGitRepoCheck: true }).run("check");
+    if (source === "plugin with shared config") {
+      // Restore this shared layer before pinning the plugin to the physical checkout.
+      await mkdir(path.join(home, ".codex"));
+      await writeFile(path.join(home, ".codex/config.toml"), 'sandbox_mode = "read-only"');
+      await writeFile(
+        path.join(home, "config.toml"),
+        `project_root_markers = [".codex"]\n[projects.${JSON.stringify(home)}]\ntrust_level = "trusted"\n`,
+      );
+      process.chdir(home);
+    }
+    const thread = client.startThread({
+      workingDirectory: link,
+      skipGitRepoCheck: true,
+      additionalDirectories: roots ? ["../extra"] : undefined,
+    });
+    await thread.run("check");
+    await thread.close();
     expect(spy.params("thread/start")[0]?.cwd).toBe(project);
-    expect(await readFile(starts, "utf8")).toBe("started");
+    expect(await readFile(starts, "utf8")).toBe(project);
+    if (roots) {
+      expect(spy.hasApiKey).not.toContain(true);
+      const other = path.join(home, "other");
+      await mkdir(other);
+      await unlink(link);
+      await symlink(other, link, "junction");
+      const resumed = client.resumeThread(thread.id!, { skipGitRepoCheck: true });
+      await resumed.run("resume");
+      await resumed.close();
+      expect(await readFile(starts, "utf8")).toBe(project + other);
+      expect(spy.params("turn/start")[0]?.runtimeWorkspaceRoots).toEqual([
+        link,
+        path.join(home, "extra"),
+      ]);
+    }
   } finally {
+    process.chdir(caller);
     spy.restore();
     cleanup();
     await proxy.close();
   }
-}, 15000);
+}
 
 it("checks a linked project's config before starting even without SDK overrides", async () => {
   const home = await realpath(process.env.CODEX_HOME!);
@@ -313,8 +373,8 @@ it("checks a linked project's config before starting even without SDK overrides"
   const alias = path.join(outside, "project");
   await symlink(project, alias, "junction");
   const proxy = await startResponsesTestProxy({
-    responseBodies: ["local", "alias", "nested", "shared", "empty", "unexpected"].map((id) =>
-      sse(responseStarted(id), assistantMessage("ok"), responseCompleted(id)),
+    responseBodies: ["local", "alias", "nested", "shared", "empty", "double", "unexpected"].map(
+      (id) => sse(responseStarted(id), assistantMessage("ok"), responseCompleted(id)),
     ),
   });
   try {
@@ -385,6 +445,13 @@ config_file = "helper.toml"
     await expect(run(path.join(project, "local"))).resolves.toMatchObject({
       finalResponse: "ok",
     });
+    await mkdir(path.join(inside, ".codex"));
+    await writeFile(
+      path.join(inside, ".codex", "config.toml"),
+      'model_instructions_file = "../../prompt"\n',
+    );
+    await expect(run(path.join(alias, "local"))).resolves.toMatchObject({ finalResponse: "ok" });
+    expect(proxy.requests.at(-1)?.body).toContain("Use the linked project instructions.");
     // Empty config objects can still load different execution rules.
     await mkdir(path.join(outside, ".git"));
     await writeFile(path.join(outside, ".git", "HEAD"), "ref: refs/heads/main\n");
@@ -395,7 +462,7 @@ config_file = "helper.toml"
       'prefix_rule(pattern=["echo"], decision="forbidden")\n',
     );
     await expect(run(path.join(project, "external"))).rejects.toThrow(mismatch);
-    expect(proxy.requests).toHaveLength(5);
+    expect(proxy.requests).toHaveLength(6);
     expect(await readFile(path.join(home, "config.toml"), "utf8")).toBe(config);
   } finally {
     await proxy.close();

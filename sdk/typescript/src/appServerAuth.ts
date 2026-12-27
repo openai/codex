@@ -337,15 +337,14 @@ async function pluginMcpConfig(directory: string) {
   return read(".mcp.json");
 }
 
-// config/read omits MCP transports contributed by plugins. Use a local
-// declaration only to find the name. Let the CLI verify the effective server.
-async function pluginNeedsEnvironmentKey(
+// config/read omits MCP transports contributed by plugins.
+async function* pluginMcpServers(
   { plugins, features, mcp_servers }: ConfigReadResponse["config"],
-  { codexHome, read }: PluginLookup,
+  codexHome: string,
 ) {
-  if (!isObject(plugins) || !path.isAbsolute(codexHome)) return false;
+  if (!isObject(plugins) || !codexHome || !path.isAbsolute(codexHome)) return;
   const feature = isObject(features) ? features.plugins : undefined;
-  if (feature === false) return false;
+  if (feature === false) return;
   const defaults = isObject(plugins._default) ? plugins._default.enabled : undefined;
   const checked = new Set<string>();
   const ids = Object.keys(plugins)
@@ -387,34 +386,59 @@ async function pluginNeedsEnvironmentKey(
           if (server.type !== "streamable-http" && server.type !== "stdio") continue;
           if (enabled === false) disabledServers[name] = { enabled: false };
           overrides[id] = { enabled: true, mcp_servers: disabledServers };
-          if (server.type !== "stdio" || enabled === false) continue;
+          if (server.type !== "stdio") continue;
         } else {
           checked.add(name);
         }
-        // The CLI can overlay .codex-plugin env_vars on a matching Agent Plugin stdio server.
-        if (
-          !agentPlugin &&
-          !mcpNeedsEnvironmentKey({ [name]: { ...server, enabled: enabled ?? server.enabled } })
-        )
-          continue;
-        // Override a caller-only disable even when the target uses the declaration's default.
-        const target = { enabled: true, mcp_servers: { [name]: { enabled: true } } };
-        // Each lookup has its own timeout. An earlier failure must not skip a later server.
-        const active = await read(name, { ...overrides, [id]: target }, feature === true).catch(
-          () => undefined,
-        );
-        if (
-          isObject(active) &&
-          active.name === name &&
-          active.enabled === true &&
-          !active.disabled_reason &&
-          mcpNeedsEnvironmentKey({ [name]: active.transport })
-        )
-          return true;
+        if ((enabled ?? server.enabled) === false) continue;
+        yield { name, server, agentStdio: agentPlugin, id, overrides, feature };
       }
     } catch {
-      // A missing or unreadable declaration cannot authorize forwarding the key.
+      // Ignore missing or unreadable declarations.
     }
+  }
+}
+
+export async function pluginCwdArgs(
+  config: ConfigReadResponse["config"],
+  codexHome: string,
+  cwd: string,
+) {
+  const args: string[] = [];
+  for await (const { id, name, server, agentStdio } of pluginMcpServers(config, codexHome)) {
+    // Agent Plugins default to their plugin directory. Never override an explicit cwd.
+    if (agentStdio || !server.command || server.cwd != null) continue;
+    if ((server.environment_id ?? "local") !== "local") continue;
+    if (id.startsWith("-") || !name || name.startsWith("-") || name.includes("\0")) continue;
+    args.push("--plugin-mcp-launch-cwd", id, name, cwd);
+  }
+  return args;
+}
+
+async function pluginNeedsEnvironmentKey(
+  config: ConfigReadResponse["config"],
+  { codexHome, read }: PluginLookup,
+) {
+  for await (const { name, server, agentStdio, id, overrides, feature } of pluginMcpServers(
+    config,
+    codexHome,
+  )) {
+    // A .codex-plugin overlay can grant env_vars to an Agent Plugin stdio server.
+    if (!agentStdio && !mcpNeedsEnvironmentKey({ [name]: { ...server, enabled: true } })) continue;
+    // Override a caller-only disable even when the target uses the declaration's default.
+    const target = { enabled: true, mcp_servers: { [name]: { enabled: true } } };
+    // Each lookup has its own timeout. An earlier failure must not skip a later server.
+    const active = await read(name, { ...overrides, [id]: target }, feature === true).catch(
+      () => undefined,
+    );
+    if (
+      isObject(active) &&
+      active.name === name &&
+      active.enabled === true &&
+      !active.disabled_reason &&
+      mcpNeedsEnvironmentKey({ [name]: active.transport })
+    )
+      return true;
   }
   return false;
 }

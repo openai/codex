@@ -20,6 +20,7 @@ import {
   checkCredentialStore,
   configuredProvider,
   isObject,
+  pluginCwdArgs,
   providerKeyConfig,
   providerOverrides,
   requireEphemeralStore,
@@ -105,11 +106,13 @@ async function sameProjectConfig(logical: ConfigReadResponse, physical: ConfigRe
     if ((await realpath(folder)) !== (await realpath(target.folder))) return false;
     if (isDeepStrictEqual(config, target.config)) continue;
 
-    // A link above the project can also name shared files beside it. Extend
-    // the prefix only while both paths still point to the same parent.
+    // Nested links can rename each directory separately. Match the deepest
+    // verified prefix first and stop where the parents diverge.
+    const prefixes = new Map<string, string>();
     let root = path.dirname(folder);
     let resolved = await realpath(root);
-    while (root !== resolved && path.basename(root) === path.basename(resolved)) {
+    while (root !== resolved) {
+      prefixes.set(root, resolved);
       const parent = path.dirname(root);
       if (parent === root || (await realpath(parent)) !== path.dirname(resolved)) break;
       root = parent;
@@ -128,10 +131,12 @@ async function sameProjectConfig(logical: ConfigReadResponse, physical: ConfigRe
       }
       if (!projectPathSettings.has(field)) return value;
       if (typeof value !== "string" || path.normalize(value) !== value) return value;
-      if (value === root) return resolved;
-      return value.startsWith(root + path.sep)
-        ? path.join(resolved, value.slice(root.length))
-        : value;
+      for (const [prefix, target] of prefixes) {
+        if (value === prefix) return target;
+        if (value.startsWith(prefix + path.sep))
+          return path.join(target, value.slice(prefix.length));
+      }
+      return value;
     };
     if (!isDeepStrictEqual(normalize(config), normalize(target.config))) return false;
   }
@@ -401,21 +406,32 @@ export async function* runAppServerTurn(
   }
 
   // Verify each child from its first message, including lookups and login restarts.
-  function connect(input: typeof launch, key?: string, source?: "environment") {
+  function connect(
+    input: typeof launch,
+    key?: string,
+    source?: "environment",
+    pluginArgs?: string[],
+  ) {
     const confirmation =
       toolConfirmation === undefined
         ? undefined
         : new ToolConfirmation(toolConfirmation, options.cwd);
-    const child = cli.startAppServer(input, key, source, confirmation?.checkEnvironment);
+    const child = cli.startAppServer(
+      input,
+      key,
+      source,
+      confirmation?.checkEnvironment,
+      pluginArgs,
+    );
     return new AppServerConnection(child, settings, confirmation);
   }
 
   let restart: Restart | undefined;
-  // Before sending a prompt we can restore shared projects, check the saved
-  // provider's login, then start a server with the environment key.
+  // Restore shared projects before checking the saved provider's login or pinning plugin paths.
   for (;;) {
     if (signal?.aborted) throw abortError(signal);
     const useEnvironment = restart && "deferLogin" in restart;
+    const pluginArgs = restart && "pluginArgs" in restart ? restart.pluginArgs : undefined;
     const key = explicitKey || useEnvironment ? apiKey : undefined;
     const provider = restart && "checkProvider" in restart ? restart.checkProvider : undefined;
     const effectiveLaunch = {
@@ -424,10 +440,10 @@ export async function* runAppServerTurn(
     };
     const next: Restart | AppServerConnection | undefined = yield* runConnection(
       context,
-      connect(effectiveLaunch, key, useEnvironment ? "environment" : undefined),
+      connect(effectiveLaunch, key, useEnvironment ? "environment" : undefined, pluginArgs),
       {
         apiKey: key,
-        checkEnvironment: !useEnvironment && apiKey ? launch.env : undefined,
+        checkEnvironment: !useEnvironment && !pluginArgs && apiKey ? launch.env : undefined,
         restart,
       },
     );
@@ -547,7 +563,8 @@ type TurnContext = {
 type Restart = { resumeId: string | null; directory: string } & (
   | { sharedProjects: string[] }
   | { checkProvider: string }
-  | { deferLogin: boolean }
+  | { deferLogin: boolean; pluginArgs?: string[] }
+  | { pluginArgs: string[] }
 );
 
 async function* runConnection(
@@ -930,7 +947,8 @@ async function* runConnection(
           writableRoots = resolved.writableRoots;
         } else if (resolved.writableRoots) {
           // Correct a symlink-relative root before the server grants the physical sibling.
-          startParams.config = { "sandbox_workspace_write.writable_roots": resolved.writableRoots };
+          (startParams.config ??= {})["sandbox_workspace_write.writable_roots"] =
+            resolved.writableRoots;
         }
       }
       // Saving the link on turn/start would restart local stdio servers under that link.
@@ -959,6 +977,12 @@ async function* runConnection(
           ? (sessionFlags(settings.layers)?.projects ?? {})
           : {};
       }
+      // Plugin servers take their launch cwd from the process, not thread/start.
+      // Pin only the transport so turn/start can save the link for a fresh resume.
+      const pluginArgs =
+        (!restart || "sharedProjects" in restart) && !resumeId && linkedDirectory && !confirmation
+          ? await pluginCwdArgs(physical.config, codexHome, cwd)
+          : undefined;
       if (checkTrust) await options.preserveTrust(physical);
       if (checkEnvironment) {
         // App Server rejects provider changes on resume. Avoid sending the key
@@ -1011,7 +1035,7 @@ async function* runConnection(
             resumeId !== null &&
             !logicalCwd &&
             checkCredentialStore(settings, "sessionFlags") === undefined;
-          retry = { resumeId, directory, deferLogin };
+          retry = { resumeId, directory, deferLogin, pluginArgs };
           finish();
           return;
         }
@@ -1020,6 +1044,12 @@ async function* runConnection(
           const params = resumeId ? overrides : startParams;
           (params.config ??= {}).model_providers = providers;
         }
+      }
+      // Pinning a plugin alone must not expose a login key to the child.
+      if (pluginArgs?.length) {
+        retry = { resumeId, directory, pluginArgs };
+        finish();
+        return;
       }
       if (apiKey && !deferredKey) await authenticateAppServer(apiKey, request, current);
       // Default mode can only be configured at startup or on a fresh resume.

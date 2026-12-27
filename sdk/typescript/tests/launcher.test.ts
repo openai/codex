@@ -172,7 +172,11 @@ it("keeps each client's credentials together across Windows launches and MCP loo
     const launch = cli.prepareAppServer(process.cwd(), {});
     const key = appServerApiKey(cli.options)!;
     expect(appServerApiKey({ env: launch.env })).toBe("original");
-    expect(() => cli.startAppServer(launch, key)).toThrow("stop before launch");
+    const pluginArgs = ["--plugin-mcp-launch-cwd", "demo@local", "test", launch.cwd];
+    expect(() => cli.startAppServer(launch, key, undefined, undefined, pluginArgs)).toThrow(
+      "stop before launch",
+    );
+    expect(launcher.mock.calls[0]![0].args.slice(-4)).toEqual(pluginArgs);
     const read = cli.mcpServerLookup(launch, key, launch.cwd);
     await expect(read("demo", {}, false)).resolves.toEqual({ name: "demo" });
     expect(() => cli.startAppServer(launch, key, "environment")).toThrow("stop before launch");
