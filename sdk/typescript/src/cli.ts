@@ -8,7 +8,7 @@ import { appServerAuthArgs, isApiKeyVariable } from "./appServerAuth";
 import type { IdleServers } from "./appServerConnection";
 import type { CodexConfigObject, CodexConfigValue, CodexOptions } from "./codexOptions";
 import { envKey } from "./env";
-import type { TurnTools } from "./functionTools";
+import { ToolCallQueue, type TurnTools } from "./functionTools";
 
 const INTERNAL_ORIGINATOR_ENV = "CODEX_INTERNAL_ORIGINATOR_OVERRIDE";
 const TYPESCRIPT_SDK_ORIGINATOR = "codex_sdk_ts";
@@ -39,9 +39,10 @@ export class CodexCli {
   private readonly executablePath: string;
   private readonly pathDirs: string[];
   readonly options: CodexOptions;
+  readonly toolCallQueue?: ToolCallQueue;
 
   constructor(options: CodexOptions) {
-    const { baseUrl, apiKey, config, configOverrides, env } = options;
+    const { baseUrl, apiKey, config, configOverrides, env, toolConcurrency } = options;
     this.options = {
       baseUrl,
       apiKey,
@@ -49,6 +50,13 @@ export class CodexCli {
       configOverrides: configOverrides?.slice(),
       env: env && { ...env },
     };
+    if (toolConcurrency !== undefined) {
+      if (toolConcurrency !== "read-write") {
+        throw new TypeError('Expected toolConcurrency to be "read-write"');
+      }
+      // A callback can outlive its turn, including after cancellation.
+      this.toolCallQueue = new ToolCallQueue();
+    }
     const executable = options.codexPathOverride;
     if (executable) {
       this.executablePath =

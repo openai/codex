@@ -402,6 +402,99 @@ it("returns a host function's result directly and keeps Code Mode state across t
   }
 }, 15000);
 
+it("waits for a cancelled direct write before sharing reads in Code Mode", async () => {
+  const nested = sse(
+    responseStarted("r2"),
+    {
+      type: "response.output_item.done",
+      item: {
+        type: "custom_tool_call",
+        call_id: "outer",
+        name: "exec",
+        input: `const pair = await Promise.all([
+          tools.lookup({key: "left"}), tools.lookup({key: "right"})
+        ]); text(pair.join("/"));`,
+      },
+    },
+    responseCompleted("r2"),
+  );
+  const proxy = await startResponsesTestProxy({ responseBodies: [direct, nested, done] });
+  const { client, cleanup } = createTestClient({
+    baseUrl: proxy.url,
+    config: { features: { code_mode: true } },
+    toolConcurrency: "read-write",
+  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  let finishWrite: () => void;
+  const write = new Promise<void>((resolve) => (finishWrite = resolve));
+  let value = "before";
+  const writer = client.startThread({ model: "fixture" });
+  const reader = client.startThread({ model: "fixture" });
+  try {
+    const interrupted = writer.run("Update the value", {
+      signal: controller.signal,
+      tools: [
+        {
+          ...lookup,
+          async execute() {
+            controller.abort();
+            await write;
+            value = "after";
+            throw new Error("private host details");
+          },
+        },
+      ],
+    });
+    await expect(interrupted).rejects.toMatchObject({ name: "AbortError" });
+
+    let releaseReads: () => void;
+    const bothReading = new Promise<void>((resolve) => (releaseReads = resolve));
+    const reads: string[] = [];
+    const { events } = await reader.runStreamed("Read both", {
+      signal: AbortSignal.timeout(10000),
+      tools: [
+        {
+          ...lookup,
+          readOnly: true,
+          async execute(args) {
+            const result = value + "-" + (args as { key: string }).key;
+            reads.push(result);
+            if (reads.length === 2) releaseReads();
+            await bothReading;
+            return result;
+          },
+        },
+      ],
+    });
+    let requested = 0;
+    for await (const event of events) {
+      if (
+        event.type === "item.started" &&
+        event.item.type === "tool_call" &&
+        event.item.tool === "lookup"
+      ) {
+        if (++requested === 2) finishWrite!();
+      }
+    }
+    expect(reads.sort()).toEqual(["after-left", "after-right"]);
+    expect(proxy.requests.at(-1)!.json.input).toContainEqual(
+      expect.objectContaining({
+        type: "custom_tool_call_output",
+        call_id: "outer",
+        output: expect.arrayContaining([{ type: "input_text", text: "after-left/after-right" }]),
+      }),
+    );
+  } finally {
+    finishWrite!();
+    clearTimeout(timer);
+    await writer.close();
+    await reader.close();
+    cleanup();
+    await proxy.close();
+  }
+}, 25000);
+
 it("counts the full App Server request when checking schema depth", async () => {
   const proxy = await startResponsesTestProxy({ responseBodies: [done] });
   const { client, cleanup } = createTestClient({ baseUrl: proxy.url });

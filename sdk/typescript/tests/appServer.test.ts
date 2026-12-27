@@ -4,6 +4,8 @@ import { PassThrough } from "node:stream";
 import { expect, it, jest } from "@jest/globals";
 
 import { CodexCli } from "../src/cli";
+import type { CodexOptions } from "../src/codexOptions";
+import type { FunctionTool } from "../src/functionTools";
 import { TurnFailedError } from "../src/index";
 import { Thread } from "../src/thread";
 import { codexExecPath } from "./testCodex";
@@ -13,6 +15,7 @@ function fakeServer(
   startup?: object,
   newId = "thread",
   startResult?: object,
+  options: CodexOptions = {},
 ) {
   let deferTurnReply = false;
   const child = Object.assign(new EventEmitter(), {
@@ -21,7 +24,7 @@ function fakeServer(
     stderr: new PassThrough(),
     kill: jest.fn(),
   });
-  const cli = new CodexCli({ codexPathOverride: codexExecPath, env: {} });
+  const cli = new CodexCli({ codexPathOverride: codexExecPath, env: {}, ...options });
   const start = jest
     .spyOn(cli, "startAppServer")
     .mockReturnValue(child as unknown as ReturnType<CodexCli["startAppServer"]>);
@@ -2361,6 +2364,114 @@ it("routes concurrent tool replies by request ID and ignores late calls", async 
   expect((await events.next()).value.type).toBe("turn.completed");
   await events.next();
   expect(execute).toHaveBeenCalledTimes(2);
+});
+
+function queuedToolServer() {
+  const server = fakeServer(null, undefined, "thread", undefined, {
+    toolConcurrency: "read-write",
+  });
+  const started: string[] = [];
+  const pending = new Map<string, { signal: AbortSignal; finish: (value: string) => void }>();
+  const write: FunctionTool = {
+    name: "write",
+    description: "Update the value",
+    inputSchema: { type: "object" },
+    execute(_, { callId, signal }) {
+      started.push(callId);
+      if (callId === "failure") throw new Error("private");
+      return new Promise<string>((finish) => pending.set(callId, { signal, finish }));
+    },
+  };
+  const read = { ...write, name: "read", description: "Read the value", readOnly: true };
+  return { ...server, started, pending, read, write };
+}
+
+function toolCall(tool: string, callId: string) {
+  return {
+    id: callId,
+    method: "item/tool/call",
+    params: { threadId: "thread", turnId: turn.id, tool, callId, arguments: {} },
+  };
+}
+
+it("admits consecutive readers together but never skips a queued writer", async () => {
+  const { thread, receive, requests, started, pending, read, write } = queuedToolServer();
+  const { events } = await thread.runStreamed("Update", { tools: [read, write] });
+  await events.next();
+  receive(toolCall("read", "one"));
+  receive(toolCall("read", "two"));
+  receive(toolCall("write", "failure"));
+  receive(toolCall("write", "update"));
+  receive(toolCall("read", "last"));
+  await new Promise(setImmediate);
+  expect(started).toEqual(["one", "two"]);
+  pending.get("two")!.finish("2");
+  await new Promise(setImmediate);
+  expect(started).toEqual(["one", "two"]);
+  pending.get("one")!.finish("1");
+  await new Promise(setImmediate);
+  expect(started).toEqual(["one", "two", "failure", "update"]);
+  pending.get("update")!.finish("updated");
+  await new Promise(setImmediate);
+  expect(started.at(-1)).toBe("last");
+  pending.get("last")!.finish("3");
+  await new Promise(setImmediate);
+  expect(requests.filter((r) => !r.method)).toMatchObject([
+    { id: "two", result: { contentItems: [{ text: "2" }] } },
+    { id: "one", result: { contentItems: [{ text: "1" }] } },
+    { id: "failure", result: { success: false, contentItems: [{ text: "Tool failed" }] } },
+    { id: "update", result: { contentItems: [{ text: "updated" }] } },
+    { id: "last", result: { contentItems: [{ text: "3" }] } },
+  ]);
+  await events.return(undefined);
+});
+
+it("drops a cancelled waiter but holds a running callback's slot across threads", async () => {
+  const { cli, thread, receive, start, started, pending, read, write } = queuedToolServer();
+  const { events } = await thread.runStreamed("Read", { tools: [read, write] });
+  await events.next();
+  receive(toolCall("read", "running"));
+  receive(toolCall("write", "cancelled"));
+  receive(toolCall("read", "other"));
+  await new Promise(setImmediate);
+  expect(started).toEqual(["running"]);
+  receive({
+    method: "item/completed",
+    params: {
+      threadId: "thread",
+      turnId: turn.id,
+      item: { type: "dynamicToolCall", id: "cancelled", tool: "write", status: "failed" },
+    },
+  });
+  await new Promise(setImmediate);
+  expect(started).toEqual(["running", "other"]);
+  pending.get("other")!.finish("done");
+  receive(toolCall("write", "abandoned"));
+  receive(toolCall("read", "abandoned-read"));
+  await new Promise(setImmediate);
+  await events.return(undefined);
+  expect(pending.get("running")!.signal.aborted).toBe(true);
+
+  const next = fakeServer();
+  start.mockImplementationOnce(next.start.getMockImplementation()!);
+  const resumed = new Thread(cli, { skipGitRepoCheck: true }, thread.id);
+  // The thread remembers schemas, but only the current callback can opt into sharing.
+  const second = await resumed.runStreamed("Write", {
+    tools: [{ ...read, readOnly: false }, write],
+  });
+  await second.events.next();
+  next.receive(toolCall("read", "first"));
+  next.receive(toolCall("write", "second"));
+  await new Promise(setImmediate);
+  expect(started).toEqual(["running", "other"]);
+  pending.get("running")!.finish("late");
+  await new Promise(setImmediate);
+  expect(started).toEqual(["running", "other", "first"]);
+  pending.get("first")!.finish("ok");
+  await new Promise(setImmediate);
+  expect(started.at(-1)).toBe("second");
+  pending.get("second")!.finish("ok");
+  await second.events.return(undefined);
 });
 
 it("never invokes a tool cancelled before the turn/start reply", async () => {

@@ -150,6 +150,32 @@ authorize side effects. Several calls can run concurrently. Use the second argum
 `{ callId, signal }`, to identify a call and cancel pending work. If a callback throws, the model
 receives a generic tool failure and can continue the turn.
 
+#### Share reads and serialize writes
+
+By default, the SDK starts each function as its call arrives. If callbacks share mutable data,
+set `toolConcurrency: "read-write"` on the `Codex` client. Mark a function `readOnly: true` only if
+it's safe to run alongside other readers. The SDK runs every other function exclusively.
+
+The SDK checks which turn or Code Mode cell a call belongs to before it queues the call.
+Calls start in queue order across all threads on the same client. Two reads can overlap.
+A write waits for both reads to finish, and a later read waits for the write. Separate clients,
+built-in tools and MCP servers don't share this queue. The model decides which calls to make
+and when.
+
+Cancellation skips queued calls and signals running callbacks. The SDK waits for a running
+callback's promise to settle before granting conflicting access, even if the turn has ended.
+Await all work that touches the shared data before returning from `execute`. A callback that
+never settles can block later calls. For example, a writer that awaits another turn on the
+same client can deadlock if that turn needs a function tool.
+
+The [inventory example](samples/tool_concurrency.ts) reads and updates a stock count in memory.
+To run it from `sdk/typescript`, sign in with the Codex CLI and use Node.js 24.
+
+```bash
+pnpm build
+CODEX_EXECUTABLE=codex node samples/tool_concurrency.ts
+```
+
 ### Limiting a job to your app's functions (experimental)
 
 Use `isolatedDynamicTools` when a job should call only the functions you supply. For example, an

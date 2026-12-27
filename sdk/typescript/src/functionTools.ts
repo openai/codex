@@ -7,6 +7,8 @@ export type FunctionTool = {
   description: string;
   /** JSON Schema for the argument object sent by the model. */
   inputSchema: Record<string, unknown>;
+  /** With toolConcurrency: "read-write", only callbacks marked true can share access. */
+  readOnly?: boolean;
   /** Runs in the host process. Validate arguments and respect cancellation before doing work. */
   execute: (
     args: unknown,
@@ -14,7 +16,10 @@ export type FunctionTool = {
   ) => string | Promise<string>;
 };
 
-type Definition = Omit<FunctionTool, "execute"> & { type: "function"; deferLoading: false };
+type Definition = Omit<FunctionTool, "execute" | "readOnly"> & {
+  type: "function";
+  deferLoading: false;
+};
 
 /** Keep the serializable catalog separate from the per-turn callbacks. */
 export class TurnTools {
@@ -24,6 +29,7 @@ export class TurnTools {
   constructor(
     tools: readonly FunctionTool[] = [],
     public registered?: readonly Definition[],
+    queue?: ToolCallQueue,
   ) {
     for (const tool of tools) {
       const { name, description, inputSchema } = tool;
@@ -36,7 +42,8 @@ export class TurnTools {
         deferLoading: false,
       } as const;
       this.definitions.push(definition);
-      this.handlers.set(name, tool.execute.bind(tool));
+      const execute = tool.execute.bind(tool);
+      this.handlers.set(name, queue ? queue.wrap(tool.readOnly === true, execute) : execute);
     }
     if (registered) this.checkDefinitions(registered);
   }
@@ -65,5 +72,55 @@ export class TurnTools {
       }
     }
     return { success: false, contentItems: [{ type: "inputText", text: "Tool failed" }] };
+  }
+}
+
+/** Admit calls in arrival order. Only consecutive readers can share the queue. */
+export class ToolCallQueue {
+  private readonly waiting = new Set<{ readOnly: boolean; start: () => void }>();
+  private readers = 0;
+  private writing = false;
+
+  wrap(readOnly: boolean, execute: FunctionTool["execute"]): FunctionTool["execute"] {
+    return async (args, context) => {
+      const { signal } = context;
+      await new Promise<void>((resolve, reject) => {
+        const call = {
+          readOnly,
+          start() {
+            signal.removeEventListener("abort", cancel);
+            resolve();
+          },
+        };
+        const cancel = () => {
+          this.waiting.delete(call);
+          reject(signal.reason);
+          this.drain();
+        };
+        signal.addEventListener("abort", cancel, { once: true });
+        this.waiting.add(call);
+        this.drain();
+      });
+      try {
+        // The call may have been cancelled between admission and this continuation.
+        signal.throwIfAborted();
+        return await execute(args, context);
+      } finally {
+        // Cancellation alone cannot stop a callback that is already running.
+        if (readOnly) this.readers--;
+        else this.writing = false;
+        this.drain();
+      }
+    };
+  }
+
+  private drain() {
+    for (const call of this.waiting) {
+      if (this.writing || (!call.readOnly && this.readers > 0)) return;
+      this.waiting.delete(call);
+      if (call.readOnly) this.readers++;
+      else this.writing = true;
+      call.start();
+    }
   }
 }

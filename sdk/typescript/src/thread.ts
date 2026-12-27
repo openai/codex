@@ -132,7 +132,7 @@ export class Thread {
         }
       }
     }
-    const tools = new TurnTools(suppliedTools, known);
+    const tools = new TurnTools(suppliedTools, known, this._cli.toolCallQueue);
     const events = runAppServerTurn(
       this._cli,
       this._session,

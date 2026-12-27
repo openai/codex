@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { Codex } from "../src/codex";
-import type { CodexConfigObject } from "../src/codexOptions";
+import type { CodexConfigObject, CodexOptions } from "../src/codexOptions";
 import type { ThreadItem } from "../src/items";
 
 // Linux runners may rely on the bundled bubblewrap. Its startup warning
@@ -26,6 +26,7 @@ type CreateTestClientOptions = {
   configOverrides?: string[];
   env?: Record<string, string>;
   inheritEnv?: boolean;
+  toolConcurrency?: CodexOptions["toolConcurrency"];
 };
 
 export type TestClient = {
@@ -61,6 +62,7 @@ export function createTestClient(options: CreateTestClientOptions = {}): TestCli
       apiKey: options.apiKey,
       config: mergeTestConfig(options.baseUrl, options.config),
       configOverrides: options.configOverrides,
+      toolConcurrency: options.toolConcurrency,
       env,
     }),
   };

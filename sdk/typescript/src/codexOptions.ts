@@ -7,6 +7,11 @@ export type CodexOptions = {
   baseUrl?: string;
   apiKey?: string;
   /**
+   * Let read-only function tools overlap and run every other function tool
+   * exclusively across this client's threads. Omit to allow all calls to overlap.
+   */
+  toolConcurrency?: "read-write";
+  /**
    * Additional `--config key=value` overrides to pass to the Codex CLI.
    *
    * Provide a JSON object and the SDK will flatten it into dotted paths and
