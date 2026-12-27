@@ -507,6 +507,7 @@ def test_old_thread_and_turn_cannot_send_input_to_another_server() -> None:
                 partial(thread.run, "private"),
                 handle.interrupt,
                 partial(handle.steer, "private"),
+                partial(handle.set_model, "other-model"),
                 handle.run,
             ):
                 with pytest.raises(sdk.TransportClosedError):

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import IO, Callable, Generator, Iterator, Sequence, TypeVar
+from typing import IO, Callable, Generator, Iterator, Literal, Sequence, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
@@ -93,6 +93,11 @@ ThreadResponseT = TypeVar(
 ApprovalHandler = Callable[[str, JsonObject | None], JsonObject]
 RUNTIME_PKG_NAME = "openai-codex-cli-bin"
 _GOAL_START_TIMEOUT_S = 30.0
+
+
+# The stable schema used for SDK generation omits this experimental method.
+class _TurnSettingsUpdateResponse(BaseModel):
+    status: Literal["applied", "targetUnavailable"]
 
 
 @dataclass(slots=True)
@@ -1295,6 +1300,19 @@ class CodexClient:
             },
             response_model=TurnSteerResponse,
         )
+
+    def turn_set_model(self, thread_id: str, turn_id: str, model: str) -> bool:
+        """Let the runtime check the exact active turn and model compatibility atomically."""
+        if not isinstance(model, str):
+            raise TypeError("model must be a string")
+        if not model.strip():
+            raise ValueError("model must be a nonempty model ID")
+        result = self.request(
+            "turn/settings/update",
+            {"threadId": thread_id, "turnId": turn_id, "model": model},
+            response_model=_TurnSettingsUpdateResponse,
+        )
+        return result.status == "applied"
 
     def mcp_server_status_list(self, params: ListMcpServerStatusParams) -> McpServerStatusPage:
         # RPC diagnostics, stderr and validation errors may echo sensitive wire data.

@@ -598,6 +598,10 @@ class AsyncCodexClient:
             input_items,
         )
 
+    async def turn_set_model(self, thread_id: str, turn_id: str, model: str) -> bool:
+        """Update the active turn using the wrapped sync client."""
+        return await self._call_sync(self._sync.turn_set_model, thread_id, turn_id, model)
+
     async def mcp_server_status_list(
         self, params: ListMcpServerStatusParams
     ) -> McpServerStatusPage:

@@ -936,6 +936,7 @@ Closing the iterator leaves the turn running.
 ### TurnHandle
 
 - `steer(input: str | Input) -> TurnSteerResponse`
+- `set_model(model: str) -> bool` (experimental)
 - `interrupt() -> TurnInterruptResponse`
 - `stream() -> Iterator[Notification]`
 - `run() -> TurnResult`
@@ -948,6 +949,7 @@ Behavior notes:
 ### AsyncTurnHandle
 
 - `steer(input: str | Input) -> Awaitable[TurnSteerResponse]`
+- `set_model(model: str) -> Awaitable[bool]` (experimental)
 - `interrupt() -> Awaitable[TurnInterruptResponse]`
 - `stream() -> AsyncIterator[Notification]`
 - `run() -> Awaitable[TurnResult]`
@@ -956,6 +958,46 @@ Behavior notes:
 
 - `stream()` and `run()` consume only notifications for their own turn ID
 - one `AsyncCodex` instance can stream multiple active turns concurrently
+
+### Switch models during a turn (experimental)
+
+Use `set_model` to change the model for later steps of one running turn, such
+as the request that follows a tool call. It leaves requests already in flight
+and the model for future turns unchanged. Calling it immediately after
+`thread.turn()` can change even the first request if that request hasn't
+started yet. The SDK never restarts the turn, replays tools, or selects a
+fallback model.
+
+Enable `features.step_model_switching` on the thread and keep
+`CodexConfig.experimental_api` enabled (the SDK default). Set `START_MODEL`
+and `NEXT_MODEL` to compatible model IDs available to your provider.
+
+```python
+import os
+
+from openai_codex import Codex
+
+with Codex() as codex:
+    thread = codex.thread_start(
+        model=os.environ["START_MODEL"],
+        config={"features.step_model_switching": True},
+    )
+    turn = thread.turn("Read README.md and summarize the installation steps.")
+    if not turn.set_model(os.environ["NEXT_MODEL"]):
+        print("The turn is no longer active.")
+    print(turn.run().final_response)
+```
+
+With `AsyncCodex`, use `await turn.set_model(model)`. Both methods return
+`True` when the runtime accepts the update. The turn may finish without
+another model request. `False` means the target turn is unavailable, even
+if a newer turn is running on the same thread.
+
+The experimental `turn/settings/update` method works with CLI 0.153.4 and
+0.179.0. Older versions such as 0.150.0 lack it. A runtime without the
+method, a disabled capability or feature, or an incompatible model raises
+a `JsonRpcError` subclass. The runtime needs catalog metadata for both
+models. Provider access errors can still surface on the next request.
 
 ## Inputs
 

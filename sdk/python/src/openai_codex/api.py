@@ -1221,6 +1221,14 @@ class TurnHandle:
             _to_wire_input(_normalize_run_input(input)),
         )
 
+    def set_model(self, model: str) -> bool:
+        """Request a model for later steps of this turn only (experimental).
+
+        Return True if accepted, even if no further step runs, or False if this
+        turn is no longer active. Requires the step_model_switching feature.
+        """
+        return self._client.turn_set_model(self.thread_id, self.id, model)
+
     def interrupt(self) -> TurnInterruptResponse:
         """Request interruption of this active turn."""
         return self._client.turn_interrupt(self.thread_id, self.id)
@@ -1297,6 +1305,15 @@ class AsyncTurnHandle:
             self.id,
             _to_wire_input(_normalize_run_input(input)),
         )
+
+    async def set_model(self, model: str) -> bool:
+        """Request a model for later steps of this turn only (experimental).
+
+        Return True if accepted, even if no further step runs, or False if this
+        turn is no longer active. Requires the step_model_switching feature.
+        """
+        await self._codex._ensure_initialized(self._generation)
+        return await self._codex._client.turn_set_model(self.thread_id, self.id, model)
 
     async def interrupt(self) -> TurnInterruptResponse:
         """Request interruption of this active turn."""
