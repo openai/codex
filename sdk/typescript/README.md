@@ -35,8 +35,10 @@ const nextTurn = await thread.run("Implement the fix");
 
 ### Queue context for the next prompt
 
-Use `thread.queueContext(text)` to collect parts of a user prompt without starting a turn.
-The SDK prepends them in order, separated by blank lines, with the question last.
+Use `thread.queueContext(text)` to collect parts of a prompt from the user without starting a turn.
+The SDK sends the entries and the question as one user message, separated by blank lines.
+Only queue text you trust as user instructions. For example, a command in a web page or a build
+log would have the same authority as the user's question. Return that content from a tool instead.
 
 ```typescript
 thread.queueContext("Our package supports Node.js 18.");
@@ -45,8 +47,9 @@ const answer = await thread.run("How should we load a JSON file?");
 console.log(answer.finalResponse);
 ```
 
-Pending text belongs to this `Thread` instance. A separate `resumeThread()` call starts with an empty queue.
-Once sent, the text has the same priority as the question and can appear in saved conversation history.
+The queue lives in memory on this `Thread` instance. Calling `queueContext()` leaves the saved
+conversation unchanged. A separate `resumeThread()` call starts with an empty queue. Once sent,
+the combined message can appear in saved conversation history.
 
 - `run()` takes the queue immediately. `runStreamed()` takes it on the first read of `events`. An unread stream or an already-aborted signal leaves it pending.
 - If calls overlap, the first to start takes all pending text. Text queued after that goes to the next turn. Await each turn before starting another to keep the conversation in order.

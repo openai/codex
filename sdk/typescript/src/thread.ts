@@ -65,7 +65,8 @@ export class Thread {
   }
 
   /**
-   * Prepend text to the next prompt on this instance as ordinary user input.
+   * Prepend trusted user input to the next prompt on this instance.
+   * Queued text has the same authority as the question. Return untrusted data from a tool.
    * The first run() or first read of a stream claims all queued text in order,
    * unless already aborted. Later failure or cancellation does not restore it.
    */
