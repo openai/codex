@@ -1072,6 +1072,36 @@ and policy. Run `node samples/pre_tool_use.ts <hash>` with the printed hash. The
 declaration again and trusts its exact key only if the hash matches. The hash covers only the declaration. Protect the
 script and dependencies and review changes to them.
 
+### Connecting a legacy MCP server over SSE
+
+Use `legacyMcpSse` for an MCP server that advertises a separate POST endpoint over an SSE stream.
+Give the server a unique name under `config.mcp_servers`. Other servers keep their existing transports.
+
+```typescript
+import { Codex, legacyMcpSse } from "@openai/codex-sdk";
+
+const legacy = legacyMcpSse({
+  url: "https://tools.example.com/sse",
+  bearerTokenEnvVar: "MCP_SSE_TOKEN",
+});
+const codex = new Codex({ config: { mcp_servers: { legacy } } });
+```
+
+Use HTTPS or HTTP on `127.0.0.1` or `[::1]`. The URL appears in command arguments, so omit secrets,
+query strings and fragments. Supply the token in the CLI environment or omit `bearerTokenEnvVar`
+for anonymous access. The SDK starts a Node.js stdio relay that sends the bearer header on both
+requests, requires a same-origin POST endpoint and refuses redirects. The relay connects directly,
+ignoring proxy environment variables without changing the caller's environment.
+Use a trusted CLI, configuration and MCP origin. Local processes that can inspect the App Server
+or relay environment can read the bearer token.
+
+The relay retries transient startup failures twice. Once the server advertises its endpoint,
+the relay ends the session on disconnect or if the server fails to acknowledge a POST within
+10 seconds. It never replays a POST. Closing the stdio connection cancels outstanding HTTP requests.
+
+To run the [example](samples/legacy_mcp_sse.ts) after building the SDK, set `MCP_SSE_URL`,
+`MCP_SSE_TOKEN` and `CODEX_EXECUTABLE`, then run `node samples/legacy_mcp_sse.ts` from `sdk/typescript`.
+
 ## Upgrading from `codex exec`
 
 You can keep using `run()` and `runStreamed()`. Check these settings when you switch to App Server.
@@ -1110,7 +1140,8 @@ From `sdk/typescript`, run `pnpm typecheck` to check the source, tests, and samp
 without building the SDK. It uses `tsrs`, the Rust port of TypeScript 7.1.
 `pnpm build` uses Microsoft's native TypeScript 7.1 compiler to check and emit
 the bundled declarations. `pnpm lint` runs Oxlint. To run a sample, build the
-SDK first and use the repository's Node.js 24 runtime.
+SDK first and use the repository's Node.js 24 runtime. The legacy MCP SSE tests
+launch the packaged relay, so rebuild after changing its source.
 
 `pnpm test` checks types once before starting Jest so each worker only transpiles
 the files it loads. For continuous type checking, run `pnpm typecheck --watch`

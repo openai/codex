@@ -45,6 +45,7 @@ export type {
 
 export type { FunctionTool } from "./functionTools";
 export { Codex } from "./codex";
+export { legacyMcpSse } from "./legacyMcpSse";
 
 export type { CodexLauncher, CodexOptions, CodexProcess } from "./codexOptions";
 
