@@ -441,7 +441,7 @@ impl ChatWidget {
                 self.replace_rate_limit_reset_popup(SelectionViewParams {
                     view_id: Some(RATE_LIMIT_RESET_VIEW_ID),
                     title: Some("Usage limit resets".to_string()),
-                    subtitle: Some("Couldn't reset usage. Please try again.".to_string()),
+                    subtitle: Some("Couldn't confirm whether your reset went through.".to_string()),
                     items: vec![
                         SelectionItem {
                             name: "Try again".to_string(),

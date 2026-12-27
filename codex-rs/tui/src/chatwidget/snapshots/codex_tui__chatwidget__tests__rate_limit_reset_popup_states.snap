@@ -44,7 +44,7 @@ expression: "states.join(\"\\n---\\n\")"
 ›    Using a reset...
 ---
   Usage limit resets
-  Couldn't reset usage. Please try again.
+  Couldn't confirm whether your reset went through.
 
 
 › 1. Try again
