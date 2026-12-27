@@ -412,6 +412,77 @@ it("sets a custom provider's key header without exposing the key to the CLI envi
   }
 }, 20000);
 
+it.each([
+  { provider: "openai", next: "other", login: "saved API key", expected: "Bearer env-key" },
+  { provider: "original", next: "other", login: "signed out", expected: "Bearer env-key" },
+  { provider: "original", next: "other", login: "workspace", expected: "blocked" },
+  { provider: "other", next: "openai", login: "workspace", expected: undefined },
+])(
+  "checks the saved $provider login after switching the default to $next ($login)",
+  async ({ provider, next, login, expected }) => {
+    const home = process.env.CODEX_HOME!;
+    const configPath = path.join(home, "config.toml");
+    const authPath = path.join(home, "auth.json");
+    const proxy = await startResponsesTestProxy({
+      responseBodies: ["first", "second"].map((id) =>
+        sse(responseStarted(id), assistantMessage("Hi"), responseCompleted(id)),
+      ),
+      workspaceBundle: () => ({ requirements_toml: { enterprise_managed: [] } }),
+    });
+    const options = {
+      codexPathOverride: codexExecPath,
+      baseUrl: proxy.url,
+      env: {
+        HOME: home,
+        CODEX_HOME: home,
+        PATH: process.env.PATH ?? "",
+        CODEX_API_KEY: "env-key",
+        // Keep background HTTPS requests on loopback during account checks.
+        HTTPS_PROXY: proxy.url,
+        NO_PROXY: "127.0.0.1,localhost",
+      },
+      config: {
+        chatgpt_base_url: proxy.url + "/backend-api/",
+        model_providers: {
+          original: { name: "Original", base_url: proxy.url, requires_openai_auth: true },
+          other: { name: "Other", base_url: proxy.url },
+        },
+        features: { api_key_model_discovery: false, plugins: false },
+      },
+    };
+    const config = (name: string) =>
+      `model_provider = "${name}"\ncli_auth_credentials_store = "file"\n`;
+    try {
+      await writeFile(configPath, config(provider));
+      const thread = new Codex({ ...options, apiKey: "first-key" }).startThread({
+        model: "fixture",
+      });
+      const turn = { signal: AbortSignal.timeout(15000) };
+      await thread.run("first", turn);
+      await thread.close();
+
+      await writeFile(configPath, config(next));
+      const saved =
+        login === "workspace" ? workspaceLogin() : JSON.stringify({ OPENAI_API_KEY: "saved-key" });
+      if (login !== "signed out") await writeFile(authPath, saved);
+      const resumed = new Codex(options).resumeThread(thread.id!);
+      const run = resumed.run("second", turn);
+      if (expected === "blocked") {
+        await expect(run).rejects.toThrow(/CODEX_API_KEY.*apiKey/);
+        expect(proxy.requests).toHaveLength(1);
+      } else {
+        expect((await run).finalResponse).toBe("Hi");
+        expect(proxy.requests).toHaveLength(2);
+        expect(proxy.requests[1]?.headers.authorization).toBe(expected);
+      }
+      await resumed.close();
+      if (login !== "signed out") expect(await readFile(authPath, "utf8")).toBe(saved);
+    } finally {
+      await proxy.close();
+    }
+  },
+);
+
 it.each([false, true])(
   "uses saved env_key after switching the default to OpenAI (requires_openai_auth=%s)",
   resumeWithProvider,

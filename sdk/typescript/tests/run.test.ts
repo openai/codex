@@ -370,6 +370,56 @@ describe("Codex", () => {
     }
   });
 
+  it("checks the linked worktree store after switching to a provider with no login", async () => {
+    const { home, main, project, user, launcher } = linkedCheckout();
+    fs.writeFileSync(launcher, 'approval_policy = "untrusted"');
+    fs.mkdirSync(path.join(project, ".codex"));
+    const trusted = fs.readFileSync(user, "utf8");
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: ["start", "resume"].map((id) =>
+        sse(responseStarted(id), assistantMessage("Hi!"), responseCompleted(id)),
+      ),
+    });
+    const options = {
+      baseUrl: url,
+      inheritEnv: false,
+      env: {
+        HOME: home,
+        CODEX_HOME: home,
+        PATH: process.env.PATH ?? "",
+        CODEX_API_KEY: "inherited-key",
+      },
+      config: {
+        model_providers: { other: { name: "Other", base_url: url } },
+        features: { api_key_model_discovery: false },
+      },
+    };
+    try {
+      process.chdir(main);
+      const first = createTestClient({ ...options, apiKey: "first-key" }).client;
+      const thread = first.startThread({ workingDirectory: project, model: "fixture" });
+      await thread.run("First");
+      await thread.close();
+
+      fs.writeFileSync(user, 'model_provider = "other"\n' + trusted);
+      fs.writeFileSync(
+        path.join(project, ".codex", "config.toml"),
+        'cli_auth_credentials_store = "keyring"',
+      );
+      const resumed = createTestClient(options).client.resumeThread(thread.id!, {
+        workingDirectory: project,
+      });
+      try {
+        await expect(resumed.run("Second")).rejects.toThrow(/CODEX_API_KEY.*apiKey/);
+        expect(requests.map((r) => r.headers.authorization)).toEqual(["Bearer first-key"]);
+      } finally {
+        await resumed.close();
+      }
+    } finally {
+      await close();
+    }
+  });
+
   it("keeps shared rules and instructions when a custom marker spans two Git roots", async () => {
     const home = fs.realpathSync(process.env.CODEX_HOME!);
     const caller = path.join(home, "caller");

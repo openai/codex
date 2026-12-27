@@ -568,10 +568,11 @@ the SDK keeps the saved login when you omit `apiKey`. This also applies when the
 sets `requires_openai_auth = true`.
 
 If a custom provider sets `env_key = "CODEX_API_KEY"`, the SDK passes `apiKey` through
-that variable. If you omit `apiKey`, the provider uses the inherited value. A resumed thread
-keeps its custom provider even if you switch the default to OpenAI. If you switch from
-OpenAI to a custom provider, pass `apiKey` when resuming an OpenAI thread to avoid
-using the saved login.
+that variable. If you omit `apiKey`, the provider uses the inherited value.
+
+Resuming a thread keeps its original provider even if you change the default.
+For example, if you switch from OpenAI to a provider that needs no authentication,
+the SDK still checks the OpenAI login before using `CODEX_API_KEY` on the saved thread.
 
 Shell commands can read keys in the CLI environment. The CLI can also save them in shell
 snapshots under `CODEX_HOME`. If jobs must keep credentials private from each other,

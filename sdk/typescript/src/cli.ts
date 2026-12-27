@@ -402,9 +402,14 @@ export function abortError(signal: AbortSignal): Error {
   });
 }
 
-export function appServerOverrides(defaults: string[], launcherProjects: ReadonlySet<string>) {
-  if (!launcherProjects.size) return defaults;
+export function appServerOverrides(
+  defaults: string[],
+  launcherProjects: ReadonlySet<string>,
+  checkProvider?: string,
+) {
+  if (!launcherProjects.size && !checkProvider) return defaults;
   const overrides = [...defaults];
+  if (checkProvider) overrides.push(...serializeConfigOverrides({ model_provider: checkProvider }));
   // The CLI splits flag names on every dot and the first equals sign.
   // Use a literal TOML key when a path cannot be a dotted override.
   const literal: CodexConfigObject = {};

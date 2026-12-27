@@ -23,6 +23,7 @@ import {
   requireEphemeralStore,
   needsEnvironmentLogin,
   providerNeedsEnvironmentKey,
+  workspaceLoginError,
 } from "./appServerAuth";
 import { AppServerCells } from "./appServerCells";
 import {
@@ -238,15 +239,16 @@ export async function* runAppServerTurn(
   }
 
   let restart: Restart | undefined;
-  // Before sending a prompt we can restore shared projects, then start a server
-  // with the environment key.
+  // Before sending a prompt we can restore shared projects, check the saved
+  // provider's login, then start a server with the environment key.
   for (;;) {
     if (signal?.aborted) throw abortError(signal);
     const useEnvironment = restart && "deferLogin" in restart;
     const key = explicitKey || useEnvironment ? apiKey : undefined;
+    const provider = restart && "checkProvider" in restart ? restart.checkProvider : undefined;
     const effectiveLaunch = {
       ...launch,
-      overrides: appServerOverrides(launch.overrides, options.launcherProjects),
+      overrides: appServerOverrides(launch.overrides, options.launcherProjects, provider),
     };
     const next: Restart | AppServerConnection | undefined = yield* runConnection(
       context,
@@ -371,6 +373,7 @@ type TurnContext = {
 
 type Restart = { resumeId: string | null; directory: string } & (
   | { sharedProjects: string[] }
+  | { checkProvider: string }
   | { deferLogin: boolean }
 );
 
@@ -802,22 +805,38 @@ async function* runConnection(
         const provider = configuredProvider(settings, savedProvider);
         // App Server uses a provider's own bearer credentials before account
         // auth. Keep the workspace login and its policies in that case.
-        const needsKey = apiKey
-          ? await providerNeedsEnvironmentKey(
-              provider,
-              apiKey,
-              checkEnvironment,
-              settings,
-              options.serverCwd,
-              {
-                codexHome,
-                read: cli.mcpServerLookup(launch, apiKey, directory, signal),
-              },
-            )
-          : provider?.requires_openai_auth !== false &&
-            typeof provider?.env_key !== "string" &&
-            typeof provider?.experimental_bearer_token !== "string" &&
-            (await needsEnvironmentLogin(request, codexHome, cwd, directory, worktree));
+        let needsKey = false;
+        if (apiKey) {
+          needsKey = await providerNeedsEnvironmentKey(
+            provider,
+            apiKey,
+            checkEnvironment,
+            settings,
+            options.serverCwd,
+            {
+              codexHome,
+              read: cli.mcpServerLookup(launch, apiKey, directory, signal),
+            },
+          );
+        } else if (
+          provider?.requires_openai_auth !== false &&
+          typeof provider?.env_key !== "string" &&
+          typeof provider?.experimental_bearer_token !== "string"
+        ) {
+          needsKey = await needsEnvironmentLogin(request, codexHome, cwd, directory, worktree);
+          if (
+            !needsKey &&
+            savedProvider &&
+            (savedProvider === "openai" || provider?.requires_openai_auth === true)
+          ) {
+            // Both account RPCs hide the saved login on a provider that needs
+            // no auth. Check once with the saved provider in the original store.
+            if (restart && "checkProvider" in restart) throw workspaceLoginError();
+            retry = { resumeId, directory, checkProvider: savedProvider };
+            finish();
+            return;
+          }
+        }
         if (needsKey) {
           if (apiKey) {
             requireEphemeralStore(current);

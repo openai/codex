@@ -113,7 +113,7 @@ export function checkCredentialStore(
   return undefined;
 }
 
-function workspaceLoginError() {
+export function workspaceLoginError() {
   return new Error(
     "CODEX_API_KEY could override a workspace login. Unset it to use the saved account or pass apiKey explicitly to use an API key.",
   );
