@@ -568,10 +568,10 @@ You can keep using `run()` and `runStreamed()`. Check these settings when you sw
   rejects the turn before sending your prompt. If no title matches, it starts a new thread.
 - **Stream errors.** After `turn.failed`, the next read throws with the turn's error message.
   Use the event type to identify a failed turn instead of matching the old CLI exit message.
-- **Nullable fields.** A running command has `exit_code: null`. MCP calls use `null` for unavailable
-  `result` and `error` values. Earlier versions could also emit null. The types now reflect
-  that behavior, so strict TypeScript can reject code that checks only `!== undefined`.
-  Use `!= null` before reading any of these three values. This works with both versions.
+- **Optional fields.** The SDK omits `exit_code` when a command has no exit code.
+  It also omits unavailable `result` and `error` fields on MCP calls. Earlier versions
+  could return `null` for these fields. Use `!= null` to handle both versions.
+  Raw App Server notifications still include `null` values.
 - **API keys.** The SDK leaves your saved login unchanged. Wrappers for the OpenAI provider
   no longer receive `apiKey` in the environment by default. If your organization blocks
   in-memory credential storage, the API key login fails. Omit both `apiKey` and

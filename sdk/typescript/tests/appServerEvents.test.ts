@@ -110,7 +110,7 @@ it("reports typed command and file changes with stable IDs and environment paths
   };
   expect(
     events(
-      notification("item/started", { item: { ...command, status: "inProgress" } }),
+      notification("item/started", { item: { ...command, status: "inProgress", exitCode: null } }),
       notification("item/completed", {
         item: { ...command, status: "completed", exitCode: 0, aggregatedOutput: "ok" },
       }),
@@ -126,7 +126,6 @@ it("reports typed command and file changes with stable IDs and environment paths
         id: "item_0",
         command: "list",
         aggregated_output: "",
-        exit_code: null,
         status: "in_progress",
       },
     },
@@ -174,20 +173,20 @@ it.each([
 it("keeps the original exec statuses and IDs for pending patches and declined commands", () => {
   const patch = { type: "fileChange", id: "patch", changes: [] };
   const command = { type: "commandExecution", id: "cmd", command: "list" };
-  expect(
-    events(
-      notification("item/started", { item: { ...patch, status: "inProgress" } }),
-      notification("item/completed", { item: { ...command, status: "declined" } }),
-      notification("item/completed", { item: { ...patch, status: "declined" } }),
-    ),
-  ).toMatchObject([
+  const emitted = events(
+    notification("item/started", { item: { ...patch, status: "inProgress" } }),
+    notification("item/completed", { item: { ...command, status: "declined" } }),
+    notification("item/completed", { item: { ...patch, status: "declined" } }),
+  );
+  expect(emitted).toMatchObject([
     { type: "item.started", item: { type: "file_change", id: "item_0", status: "in_progress" } },
     {
       type: "item.completed",
-      item: { type: "command_execution", id: "item_1", status: "declined", exit_code: null },
+      item: { type: "command_execution", id: "item_1", status: "declined" },
     },
     { type: "item.completed", item: { type: "file_change", id: "item_0", status: "failed" } },
   ]);
+  expect(emitted[1]).not.toHaveProperty("item.exit_code");
 });
 
 it("preserves MCP metadata and emits distinct progress updates without changing earlier events", () => {
@@ -200,12 +199,12 @@ it("preserves MCP metadata and emits distinct progress updates without changing 
     type: "mcp_tool_call",
     id: "item_0",
     status: "in_progress",
-    result: null,
-    error: null,
   };
   expect(
     events(
-      notification("item/started", { item: { ...item, status: "inProgress" } }),
+      notification("item/started", {
+        item: { ...item, status: "inProgress", result: null, error: null },
+      }),
       progress,
       progress,
       notification("item/completed", { item: { ...item, status: "completed", result } }),
@@ -225,15 +224,17 @@ it("preserves MCP metadata and emits distinct progress updates without changing 
   ]);
 });
 
-it("keeps the null result on a failed MCP call", () => {
+it("omits the unavailable result on a failed MCP call", () => {
   const error = { message: "Query failed" };
   const item = { type: "mcpToolCall", id: "m", server: "server", tool: "query", arguments: {} };
   expect(
-    events(notification("item/completed", { item: { ...item, status: "failed", error } })),
+    events(
+      notification("item/completed", { item: { ...item, status: "failed", result: null, error } }),
+    ),
   ).toEqual([
     {
       type: "item.completed",
-      item: { ...item, type: "mcp_tool_call", id: "item_0", status: "failed", result: null, error },
+      item: { ...item, type: "mcp_tool_call", id: "item_0", status: "failed", error },
     },
   ]);
 });

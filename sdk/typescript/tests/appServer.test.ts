@@ -2145,6 +2145,52 @@ it("collects automatic goal continuations under the original prompt", async () =
   });
 });
 
+it("supports undefined checks on command and MCP items without changing raw notifications", async () => {
+  const { thread, receive } = fakeServer();
+  const notifications: unknown[] = [];
+  const run = thread.run("Check the order", {
+    onNotification({ method, params }) {
+      if (method === "item/completed") notifications.push(params.item);
+    },
+  });
+  await new Promise(setImmediate);
+  const call = { type: "mcpToolCall", server: "orders", tool: "list", arguments: {} };
+  const items = [
+    { type: "commandExecution", id: "a", command: "ls", status: "failed", exitCode: null },
+    { type: "commandExecution", id: "b", command: "ls", status: "completed", exitCode: 0 },
+    {
+      ...call,
+      id: "c",
+      status: "failed",
+      result: { content: [{ type: "text", text: "No access" }], structuredContent: null },
+      error: null,
+    },
+    { ...call, id: "d", status: "failed", result: null, error: { message: "Retry" } },
+  ];
+  for (const item of items) {
+    receive({ method: "item/completed", params: { threadId: "thread", turnId: turn.id, item } });
+  }
+  receive(completed);
+  const result = await run;
+  await thread.close();
+  expect(notifications).toEqual(items);
+
+  // Existing strict TypeScript consumers narrow the optional fields with !== undefined.
+  const values = [];
+  for (const item of result.items) {
+    if (item.type === "command_execution" && item.exit_code !== undefined) {
+      values.push(item.exit_code.toFixed(0));
+    } else if (item.type === "mcp_tool_call") {
+      if (item.result !== undefined) values.push(item.result.content.length);
+      if (item.error !== undefined) values.push(item.error.message);
+    }
+  }
+  expect(values).toEqual(["0", 1, "Retry"]);
+  expect(result.items[0]).not.toHaveProperty("exit_code");
+  expect(result.items[2]).not.toHaveProperty("error");
+  expect(result.items[3]).not.toHaveProperty("result");
+});
+
 it("keeps exact numeric IDs distinct from strings in host arguments and MCP results", async () => {
   const { child, thread, receive } = fakeServer();
   const execute = jest.fn(() => "ok");

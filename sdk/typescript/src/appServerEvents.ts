@@ -358,7 +358,7 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
         type: "command_execution",
         command: raw.command,
         aggregated_output: raw.aggregatedOutput ?? "",
-        exit_code: raw.exitCode ?? null,
+        ...(raw.exitCode != null && { exit_code: raw.exitCode }),
         status: raw.status === "inProgress" ? "in_progress" : raw.status,
       };
     case "fileChange":
@@ -386,14 +386,14 @@ function mapItem(raw: ServerItem, makeId: () => string): ExecItem | undefined {
         server,
         tool,
         arguments: raw.arguments,
-        result: result
-          ? {
-              content: result.content as NonNullable<McpToolCallItem["result"]>["content"],
-              structured_content: result.structuredContent,
-              ...(result._meta != null && { _meta: result._meta }),
-            }
-          : null,
-        error: error ? { message: error.message } : null,
+        ...(result && {
+          result: {
+            content: result.content as NonNullable<McpToolCallItem["result"]>["content"],
+            structured_content: result.structuredContent,
+            ...(result._meta != null && { _meta: result._meta }),
+          },
+        }),
+        ...(error && { error: { message: error.message } }),
         status: raw.status === "inProgress" ? "in_progress" : raw.status,
       };
     }
