@@ -454,6 +454,31 @@ for (const item of turn.items) {
 Only the returned string changes. Raw events, `turn.items`, `turn.finalResponse`, and the saved
 transcript keep their original text. Always parse structured output from the raw response.
 
+### Reading a local workspace file
+
+Use `readLocalFile()` to inspect an artifact in a workspace your app controls. Choose the absolute root and byte limit in your app. Only the relative file name should come from a turn.
+
+```typescript
+import { readLocalFile } from "@openai/codex-sdk";
+
+const report = await readLocalFile("output/report.txt", {
+  root: "/path/to/project",
+  maxBytes: 64 * 1024,
+  encoding: "utf8",
+});
+```
+
+Omit `encoding` for a `Uint8Array`. The helper rejects malformed UTF-8 when decoding, files over the limit, parent references (`..`), symbolic links and files with multiple hard links. Use the exact spelling of the path on disk.
+
+Reads run in the Node.js process with its host permissions. They do not inherit a thread's sandbox or approval settings. The helper checks the file's identity across open, but concurrent directory changes cannot be ruled out atomically. Use only app-controlled workspaces where untrusted processes cannot swap paths or mounts. For server-side files, use the App Server `fs/readFile` request.
+
+To run the [TypeScript sample](samples/read_local_file.ts) directly from `sdk/typescript`, use the repository's Node.js 24 runtime and build the SDK first.
+
+```bash
+pnpm build
+node samples/read_local_file.ts /path/to/project output/report.txt
+```
+
 ### Watching a local file
 
 Use `watchLocalFile()` to refresh a view when anyone changes a file on the Node.js host.

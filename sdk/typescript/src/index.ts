@@ -85,5 +85,6 @@ export type { FileCheckpoint, FileCheckpointChange } from "./fileCheckpoint";
 
 export { getDisplayText } from "./display";
 export type { DisplayTextTransform } from "./display";
+export { readLocalFile, type ReadLocalFileOptions } from "./readLocalFile";
 export { watchLocalFile } from "./watchLocalFile";
 export type { LocalFileEvent, LocalFileWatchOptions } from "./watchLocalFile";
