@@ -4,6 +4,7 @@ import { PassThrough } from "node:stream";
 import { expect, it, jest } from "@jest/globals";
 
 import { CodexCli } from "../src/cli";
+import { TurnFailedError } from "../src/index";
 import { Thread } from "../src/thread";
 
 function fakeServer(resumeId: string | null = null, startup?: object, newId = "thread") {
@@ -1333,6 +1334,50 @@ it("delivers turn.failed before rejecting the next read even if the server exits
   expect((await events.next()).done).toBe(true);
 });
 
+it.each(["unauthorized", "usageLimitExceeded", { httpConnectionFailed: { httpStatusCode: 401 } }])(
+  "preserves the provider error in run() and the turn notification (%j)",
+  async (codexErrorInfo) => {
+    const { thread, receive } = fakeServer();
+    const error = { message: "Provider failed", codexErrorInfo };
+    const seen: unknown[] = [];
+    const result = thread.run("Hello", {
+      onNotification(event) {
+        if (event.method === "turn/completed") seen.push(event.params.turn.error);
+      },
+    });
+    await new Promise(setImmediate);
+    receive({
+      method: "turn/completed",
+      params: { threadId: "thread", turn: { id: "t1", status: "failed", error } },
+    });
+    await expect(result).rejects.toMatchObject(error);
+    await expect(result).rejects.toBeInstanceOf(TurnFailedError);
+    expect(seen).toEqual([error]);
+  },
+);
+
+it("keeps the last error private when a failed turn omits its error", async () => {
+  const { thread, receive } = fakeServer();
+  const { events } = await thread.runStreamed("Hello");
+  await events.next();
+  const error = {
+    message: "Unavailable",
+    codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } },
+  };
+  receive({ method: "error", params: { threadId: "thread", turnId: "t1", error } });
+  const first = (await events.next()).value;
+  expect(first).toEqual({ type: "error", ...error });
+  first.codexErrorInfo.httpConnectionFailed.httpStatusCode = 400;
+  receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { id: "t1", status: "failed", error: null } },
+  });
+  const failed = (await events.next()).value;
+  expect(failed).toEqual({ type: "turn.failed", error });
+  failed.error.codexErrorInfo.httpConnectionFailed.httpStatusCode = 400;
+  await expect(events.next()).rejects.toMatchObject(error);
+});
+
 it("delivers only this turn's typed notifications in order without changing SDK events", async () => {
   const { thread, receive, delayTurnReply } = fakeServer();
   delayTurnReply();
@@ -1590,17 +1635,26 @@ it("interrupts the turn if a notification handler rejects", async () => {
   expect(requests.some(({ method }) => method === "turn/interrupt")).toBe(true);
 });
 
-it("keeps streaming after a retryable error", async () => {
+it.each(["completed", "failed"])("keeps streaming after a retryable error (%s)", async (status) => {
   const { thread, receive } = fakeServer();
   const { events } = await thread.runStreamed("Hello");
   await events.next();
+  const error = { message: "Retrying", codexErrorInfo: "serverOverloaded" };
   receive({
     method: "error",
-    params: { threadId: "thread", turnId: "t1", error: { message: "Retrying" }, willRetry: true },
+    params: { threadId: "thread", turnId: "t1", error, willRetry: true },
   });
-  receive(completed);
-  expect((await events.next()).value).toEqual({ type: "error", message: "Retrying" });
-  expect((await events.next()).value.type).toBe("turn.completed");
+  receive({ method: "turn/completed", params: { threadId: "thread", turn: { ...turn, status } } });
+  expect((await events.next()).value).toEqual({ type: "error", ...error });
+  if (status === "failed") {
+    expect((await events.next()).value).toEqual({
+      type: "turn.failed",
+      error: { message: "turn failed" },
+    });
+    await expect(events.next()).rejects.toThrow("turn failed");
+  } else {
+    expect((await events.next()).value.type).toBe("turn.completed");
+  }
   expect((await events.next()).done).toBe(true);
 });
 

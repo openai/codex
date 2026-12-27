@@ -125,8 +125,11 @@ receives a generic tool failure and can continue the turn.
 
 `run()` buffers events until the turn finishes. To react to intermediate progress—tool calls, streaming responses, and file change notifications—use `runStreamed()` instead, which returns an async generator of structured events.
 
-If a turn fails, the stream yields `turn.failed` and throws on the next read. To catch the
-failure, wrap the `for await` loop in `try/catch`. An `error` event alone can precede a retry.
+If a turn fails, `run()` throws `TurnFailedError`. The stream yields `turn.failed` and throws
+`TurnFailedError` on the next read. Wrap the `for await` loop in `try/catch` to catch it.
+When the server supplies a classification, `event.error.codexErrorInfo` and the exception's
+`codexErrorInfo` carry the same value, such as `"usageLimitExceeded"`. An `error` event
+exposes `event.codexErrorInfo` directly and can precede a retry.
 
 ```typescript
 const { events } = await thread.runStreamed("Diagnose the test failure and propose a fix");

@@ -1,3 +1,4 @@
+export { TurnFailedError } from "./events";
 export type {
   ThreadEvent,
   ThreadStartedEvent,

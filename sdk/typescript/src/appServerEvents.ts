@@ -3,8 +3,9 @@ import type { ServerNotification } from "../../../codex-rs/app-server-protocol/s
 import type { ThreadItem as ServerItem } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem";
 import type { TokenUsageBreakdown } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TokenUsageBreakdown";
 import type { Turn } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/Turn";
+import type { TurnError } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/TurnError";
 
-import type { ThreadEvent, Usage } from "./events";
+import type { ThreadError, ThreadEvent, Usage } from "./events";
 import type {
   CollabToolCallItem,
   CommandExecutionItem,
@@ -26,6 +27,12 @@ const emptyUsage: Usage = {
 
 function withDetails(message: string, details: string | null): string {
   return details ? `${message} (${details})` : message;
+}
+
+function threadError({ message, additionalDetails, codexErrorInfo }: TurnError): ThreadError {
+  const error: ThreadError = { message: withDetails(message, additionalDetails) };
+  if (codexErrorInfo != null) error.codexErrorInfo = structuredClone(codexErrorInfo);
+  return error;
 }
 
 function toolName(namespace: string | null | undefined, name: string): string {
@@ -55,7 +62,7 @@ export class AppServerEvents {
   private spawned = new Set<string>();
   private plan?: TodoListItem;
   private completedMessageIds = new Set<string>();
-  private lastError?: string;
+  private lastError?: ThreadError;
   private inTurn = false;
   private total = emptyUsage;
   private usage = { ...emptyUsage };
@@ -118,9 +125,12 @@ export class AppServerEvents {
         const message = `model rerouted: ${params.fromModel} -> ${params.toModel} (${reason})`;
         return [{ type: "item.completed", item: { id: this.id(), type: "error", message } }];
       }
-      case "error":
-        this.lastError = withDetails(params.error.message, params.error.additionalDetails);
-        return [{ type: "error", message: this.lastError }];
+      case "error": {
+        const error = threadError(params.error);
+        // A retry reports an intermediate failure, even if the turn later fails.
+        if (!params.willRetry) this.lastError = structuredClone(error);
+        return [{ type: "error", ...error }];
+      }
       case "turn/completed":
         return this.finish(params.threadId, params.turn);
       default:
@@ -183,10 +193,10 @@ export class AppServerEvents {
         Object.defineProperty(this.usage, missingUsage, { value: true });
       events.push({ type: "turn.completed", usage: this.usage });
     } else if (turn.status === "failed") {
-      const message = turn.error
-        ? withDetails(turn.error.message, turn.error.additionalDetails)
-        : (this.lastError ?? "turn failed");
-      events.push({ type: "turn.failed", error: { message } });
+      const error = turn.error
+        ? threadError(turn.error)
+        : (this.lastError ?? { message: "turn failed" });
+      events.push({ type: "turn.failed", error });
     }
     this.inTurn = false;
     this.usage = { ...emptyUsage };

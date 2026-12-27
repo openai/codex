@@ -32,7 +32,7 @@ import { AppServerGoals } from "./appServerGoals";
 import { appServerOptions, resumeOverrides } from "./appServerOptions";
 import { canonicalThreadId, resolveThreadId } from "./appServerResume";
 import { abortError, type CodexCli } from "./cli";
-import type { ThreadEvent } from "./events";
+import { type ThreadEvent, TurnFailedError } from "./events";
 import type { TurnTools } from "./functionTools";
 import type { Input } from "./thread";
 import type { ThreadOptions } from "./threadOptions";
@@ -880,7 +880,7 @@ async function* runConnection(
           started = false;
           finalEvent = event;
         }
-        return finish(new Error(event.error.message));
+        return finish(new TurnFailedError(event.error));
       }
     }
     if (message.method === "turn/completed") {

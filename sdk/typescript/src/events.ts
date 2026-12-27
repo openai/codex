@@ -1,5 +1,6 @@
 // based on event types from codex-rs/exec/src/exec_events.rs
 
+import type { CodexErrorInfo } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/CodexErrorInfo";
 import type { ThreadItem } from "./items";
 
 /** Emitted when a new thread is started as the first event. */
@@ -61,16 +62,28 @@ export type ItemCompletedEvent = {
   item: ThreadItem;
 };
 
-/** Fatal error emitted by the stream. */
+/** Details supplied by the server for an error or a failed turn. */
 export type ThreadError = {
   message: string;
+  /** The server's error classification, including the HTTP status when available. */
+  codexErrorInfo?: CodexErrorInfo;
 };
 
 /** An error can precede a retry. Use turn.failed to detect terminal failure. */
-export type ThreadErrorEvent = {
+export type ThreadErrorEvent = ThreadError & {
   type: "error";
-  message: string;
 };
+
+/** Thrown by run() or by the next stream read after turn.failed. */
+export class TurnFailedError extends Error {
+  readonly codexErrorInfo?: CodexErrorInfo;
+
+  constructor(error: ThreadError) {
+    super(error.message);
+    this.name = "TurnFailedError";
+    this.codexErrorInfo = structuredClone(error.codexErrorInfo);
+  }
+}
 
 /** Events yielded by Thread.runStreamed(). */
 export type ThreadEvent =
