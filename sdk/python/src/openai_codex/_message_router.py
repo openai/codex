@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import queue
 import threading
 import weakref
 from collections import deque
+from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Generator
@@ -27,6 +29,12 @@ class _TurnState:
     next_event: int = 0
     subscribers: dict[object, int] = field(default_factory=dict)
     completed: bool = False
+    wakeup: Future[None] | None = None
+
+    def wake_async_readers(self) -> None:
+        if self.wakeup is not None:
+            wakeup, self.wakeup = self.wakeup, None
+            wakeup.set_result(None)
 
 
 class _TurnSubscription:
@@ -43,27 +51,78 @@ class _TurnSubscription:
             self, router._release_turn, weakref.ref(router), state, self._token
         )
 
-    def next(self) -> Notification:
-        with self._router._turn_condition:
-            while self._cursor == self._state.next_event and not self._closed:
-                if self._state.completed:
-                    raise TransportClosedError("Turn is no longer streaming")
-                self._router._turn_condition.wait()
-            if self._closed:
-                raise TransportClosedError("Turn subscription closed")
-            item = self._state.events[self._cursor]
-            self._cursor += 1
-            self._state.subscribers[self._token] = self._cursor
-            self._router._prune_turn_events(self._state)
+    def _read_ready(self) -> Notification | None:
+        """Advance this cursor under the router lock only when an event is ready."""
+        if self._closed:
+            raise TransportClosedError("Turn subscription closed")
+        if self._cursor == self._state.next_event:
+            if self._state.completed:
+                raise TransportClosedError("Turn is no longer streaming")
+            return None
+        item = self._state.events[self._cursor]
+        self._cursor += 1
+        self._state.subscribers[self._token] = self._cursor
+        self._router._prune_turn_events(self._state)
         if isinstance(item, BaseException):
             raise item
         return item
 
+    def next(self) -> Notification:
+        with self._router._turn_condition:
+            while (item := self._read_ready()) is None:
+                self._router._turn_condition.wait()
+            return item
+
+    async def next_async(self) -> Notification:
+        # Give cancellation and control calls a turn even when events are buffered.
+        with self._router._turn_condition:
+            buffered = self._cursor != self._state.next_event
+        if buffered:
+            await asyncio.sleep(0)
+        while True:
+            with self._router._turn_condition:
+                if (item := self._read_ready()) is not None:
+                    return item
+                if self._state.wakeup is None:
+                    self._state.wakeup = Future()
+                wakeup = self._state.wakeup
+            # Each reader keeps its own cursor. Shield the shared signal from cancellation.
+            try:
+                await asyncio.shield(asyncio.wrap_future(wakeup))
+            except asyncio.CancelledError:
+                # A low-level caller can cancel a read without closing its subscription.
+                with self._router._turn_condition:
+                    if self._state.wakeup is wakeup:
+                        self._state.wake_async_readers()
+                raise
+
     def close(self) -> None:
         with self._router._turn_condition:
             self._closed = True
+            self._state.wake_async_readers()
             self._router._turn_condition.notify_all()
         self._release()
+
+
+@dataclass(frozen=True)
+class _TurnRegistration:
+    """The exact consumer a call acquired, even if the turn ID is reused."""
+
+    cursor: _TurnSubscription
+    created: bool
+
+    @contextmanager
+    def consume_async(self) -> Generator[_TurnSubscription, None, None]:
+        close_on_exit = True
+        try:
+            yield self.cursor
+        except (asyncio.CancelledError, GeneratorExit):
+            # Cancelling a read must leave the caller's pre-existing route open.
+            close_on_exit = self.created
+            raise
+        finally:
+            if close_on_exit:
+                self.cursor.close()
 
 
 class MessageRouter:
@@ -176,21 +235,23 @@ class MessageRouter:
 
     def prepare_turn(
         self, turn_id: str, thread_id: str, cursors: dict[str, int], *, for_handle: bool
-    ) -> _TurnSubscription | None:
+    ) -> _TurnRegistration:
         """Attach the requesting handle or the single low-level consumer."""
         with self._lock:
             state = self._turn_states.setdefault(turn_id, _TurnState(turn_id, thread_id))
             state.thread_id = thread_id
             if not for_handle and turn_id in self._turn_notifications:
-                return None
+                return _TurnRegistration(self._turn_notifications[turn_id], created=False)
             if not state.completed and (err := self._pending_turn_requests[thread_id]) is not None:
                 state.events[state.next_event] = err
                 state.next_event += 1
                 state.completed = True
+                state.wake_async_readers()
+                self._turn_condition.notify_all()
             subscription = _TurnSubscription(self, state, cursors.get(turn_id, 0))
             if not for_handle:
                 self._turn_notifications[turn_id] = subscription
-            return subscription
+            return _TurnRegistration(subscription, created=True)
 
     def subscribe_turn(self, turn_id: str) -> _TurnSubscription:
         """Attach a consumer starting at the next event for this turn."""
@@ -224,11 +285,14 @@ class MessageRouter:
         if not state.subscribers and self._turn_states.get(state.id) is state:
             del self._turn_states[state.id]
 
-    def register_turn(self, turn_id: str) -> None:
-        """Register the default consumer used by the low-level client API."""
+    def register_turn(self, turn_id: str) -> _TurnRegistration:
+        """Create or reuse the default low-level consumer."""
         with self._lock:
-            if turn_id not in self._turn_notifications:
-                self._turn_notifications[turn_id] = self.subscribe_turn(turn_id)
+            if turn_id in self._turn_notifications:
+                return _TurnRegistration(self._turn_notifications[turn_id], created=False)
+            subscription = self.subscribe_turn(turn_id)
+            self._turn_notifications[turn_id] = subscription
+            return _TurnRegistration(subscription, created=True)
 
     def unregister_turn(self, turn_id: str) -> None:
         """Close only the low-level consumer, leaving other handles subscribed."""
@@ -236,13 +300,17 @@ class MessageRouter:
             if subscription := self._turn_notifications.get(turn_id):
                 subscription.close()
 
-    def next_turn_notification(self, turn_id: str) -> Notification:
-        """Block until the next event for the default low-level consumer."""
+    def turn_subscription(self, turn_id: str) -> _TurnSubscription:
+        """Look up the default consumer without changing its registration."""
         with self._lock:
             subscription = self._turn_notifications.get(turn_id)
             if subscription is None:
                 raise RuntimeError(f"turn {turn_id!r} is not registered for streaming")
-        return subscription.next()
+            return subscription
+
+    def next_turn_notification(self, turn_id: str) -> Notification:
+        """Block until the next event for the default low-level consumer."""
+        return self.turn_subscription(turn_id).next()
 
     def register_goal(self, thread_id: str) -> _GoalOperationState:
         """Register one thread-scoped logical goal operation before it starts."""
@@ -344,6 +412,7 @@ class MessageRouter:
             if notification.method == "turn/completed":
                 state.completed = True
             self._prune_turn_events(state)
+            state.wake_async_readers()
             self._turn_condition.notify_all()
 
     def fail_all(self, exc: BaseException) -> None:
@@ -363,6 +432,7 @@ class MessageRouter:
                 state.next_event += 1
                 state.completed = True
                 self._prune_turn_events(state)
+                state.wake_async_readers()
             self._turn_condition.notify_all()
             goal_operations = list(self._goal_operations.values())
             self._goal_operations.clear()

@@ -45,7 +45,7 @@ from ._run import (
 )
 from ._sandbox import Sandbox as Sandbox, _sandbox_mode, _sandbox_policy
 from .async_client import AsyncCodexClient
-from .client import CodexClient, CodexConfig
+from .client import CodexClient, CodexConfig, _turn_completion
 from .generated.v2_all import (
     ApiKeyLoginAccountParams,
     GetAccountParams,
@@ -70,7 +70,6 @@ from .generated.v2_all import (
     ThreadSourceKind,
     ThreadStartParams,
     ThreadStartSource,
-    TurnCompletedNotification,
     TurnInterruptResponse,
     TurnStartParams,
     TurnSteerResponse,
@@ -891,7 +890,7 @@ class TurnHandle:
         if _subscription is None:
             self.__post_init__()
         else:
-            self._subscription = _subscription
+            self._subscription = _subscription.cursor
 
     def __post_init__(self) -> None:
         self._subscription = self._client._subscribe_turn_notifications(self.id)
@@ -914,11 +913,7 @@ class TurnHandle:
             while True:
                 event = self._subscription.next()
                 yield event
-                if (
-                    event.method == "turn/completed"
-                    and isinstance(event.payload, TurnCompletedNotification)
-                    and event.payload.turn.id == self.id
-                ):
+                if _turn_completion(event, self.id):
                     break
         finally:
             self._subscription.close()
@@ -946,7 +941,7 @@ class AsyncTurnHandle:
         if _subscription is None:
             self.__post_init__()
         else:
-            self._subscription = _subscription
+            self._subscription = _subscription.cursor
 
     def __post_init__(self) -> None:
         self._subscription = self._codex._client._subscribe_turn_notifications(self.id)
@@ -970,13 +965,9 @@ class AsyncTurnHandle:
         await self._codex._ensure_initialized()
         try:
             while True:
-                event = await asyncio.to_thread(self._subscription.next)
+                event = await self._subscription.next_async()
                 yield event
-                if (
-                    event.method == "turn/completed"
-                    and isinstance(event.payload, TurnCompletedNotification)
-                    and event.payload.turn.id == self.id
-                ):
+                if _turn_completion(event, self.id):
                     break
         finally:
             self._subscription.close()

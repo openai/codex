@@ -9,8 +9,8 @@ from typing import AsyncIterator, Callable, ParamSpec, TypeVar
 from pydantic import BaseModel
 
 from ._goal import _GoalOperationState
-from ._message_router import _TurnSubscription
-from .client import CodexClient, CodexConfig
+from ._message_router import _TurnRegistration, _TurnSubscription
+from .client import CodexClient, CodexConfig, _turn_completion, _turn_delta
 from .generated.v2_all import (
     AccountLoginCompletedNotification,
     AgentMessageDeltaNotification,
@@ -293,7 +293,7 @@ class AsyncCodexClient:
         input_items: list[JsonObject] | JsonObject | str,
         params: V2TurnStartParams | JsonObject | None,
         for_handle: bool,
-    ) -> tuple[TurnStartResponse, _TurnSubscription | None]:
+    ) -> tuple[TurnStartResponse, _TurnRegistration]:
         operation = _TURN_START_EXECUTOR.submit(
             copy_context().run, self._sync._start_turn, thread_id, input_items, params, for_handle
         )
@@ -302,14 +302,14 @@ class AsyncCodexClient:
         except asyncio.CancelledError:
 
             def discard_cancelled_result(
-                completed: Future[tuple[TurnStartResponse, _TurnSubscription | None]],
+                completed: Future[tuple[TurnStartResponse, _TurnRegistration]],
             ) -> None:
                 try:
-                    _, subscription = completed.result()
+                    _, registration = completed.result()
                 except BaseException:
                     return
-                if subscription is not None:
-                    subscription.close()
+                if registration.created:
+                    registration.cursor.close()
 
             operation.add_done_callback(discard_cancelled_result)
             raise
@@ -373,7 +373,7 @@ class AsyncCodexClient:
 
     async def next_turn_notification(self, turn_id: str) -> Notification:
         """Wait for the next notification routed to one turn."""
-        return await self._call_sync(self._sync.next_turn_notification, turn_id)
+        return await self._sync._router.turn_subscription(turn_id).next_async()
 
     async def next_goal_notification(self, state: _GoalOperationState) -> Notification:
         """Wait for the next notification in a logical goal turn."""
@@ -388,7 +388,12 @@ class AsyncCodexClient:
 
     async def wait_for_turn_completed(self, turn_id: str) -> TurnCompletedNotification:
         """Wait for the completion notification routed to one turn."""
-        return await self._call_sync(self._sync.wait_for_turn_completed, turn_id)
+        registration = self._sync._router.register_turn(turn_id)
+        with registration.consume_async() as subscription:
+            while True:
+                event = await subscription.next_async()
+                if completed := _turn_completion(event, turn_id):
+                    return completed
 
     async def stream_text(
         self,
@@ -397,10 +402,12 @@ class AsyncCodexClient:
         params: V2TurnStartParams | JsonObject | None = None,
     ) -> AsyncIterator[AgentMessageDeltaNotification]:
         """Stream text deltas from one turn without monopolizing the event loop."""
-        iterator = self._sync.stream_text(thread_id, text, params)
-
-        def next_chunk() -> AgentMessageDeltaNotification | None:
-            return next(iterator, None)
-
-        while (chunk := await asyncio.to_thread(next_chunk)) is not None:
-            yield chunk
+        started, registration = await self._start_turn(thread_id, text, params, for_handle=False)
+        turn_id = started.turn.id
+        with registration.consume_async() as subscription:
+            while True:
+                event = await subscription.next_async()
+                if delta := _turn_delta(event, turn_id):
+                    yield delta
+                elif _turn_completion(event, turn_id):
+                    break

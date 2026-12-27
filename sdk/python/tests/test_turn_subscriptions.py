@@ -424,52 +424,70 @@ def test_abandoned_handle_releases_completed_history():
 
 def test_cancelled_async_consumer_leaves_other_handle_intact():
     async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
         codex = AsyncCodex()
         codex._initialized = True
         client = codex._client._sync
         original = AsyncTurnHandle(codex, "thread-1", "turn-1")
         joined = AsyncTurnHandle(codex, "thread-1", "turn-1")
         task = asyncio.create_task(original.run())
-        await asyncio.sleep(0)  # Let the stream enter its wait before cancelling it.
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        for event in turn_events(client):
-            client._router.route_notification(event)
+        # Schedule cancellation after the first read starts.
+        loop.call_soon(task.cancel)
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # No other reader is running and no events have arrived to free a stuck worker.
+            await asyncio.wait_for(asyncio.to_thread(lambda: None), timeout=2)
+        finally:
+            for event in turn_events(client):
+                client._router.route_notification(event)
         assert (await asyncio.wait_for(joined.run(), timeout=2)).final_response == "done"
         assert client._router._turn_states == {}
 
     asyncio.run(scenario())
 
 
-def test_cancelled_turn_start_releases_result_after_response(monkeypatch):
+def test_idle_async_streams_leave_interrupt_and_close_available():
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        codex = AsyncCodex()
+        codex._initialized = True
+        handles = [AsyncTurnHandle(codex, "thread-1", "turn-1") for _ in range(2)]
+        readers = [asyncio.create_task(handle.run()) for handle in handles]
+        try:
+            # There is no process. Reaching the transport should report that immediately.
+            interrupt = asyncio.create_task(handles[0].interrupt())
+            with pytest.raises(TransportClosedError):
+                await asyncio.wait_for(interrupt, timeout=2)
+            readers[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await readers[0]
+            await asyncio.wait_for(codex.close(), timeout=2)
+        finally:
+            codex._client._sync._router.fail_all(TransportClosedError("shutdown"))
+        with pytest.raises(TransportClosedError, match="shutdown"):
+            await asyncio.wait_for(readers[1], timeout=2)
+
+    asyncio.run(scenario())
+
+
+def test_cancellation_releases_turn_before_and_after_start_reply(monkeypatch):
     async def scenario():
         client = AsyncCodexClient()
         entered = threading.Event()
         respond = threading.Event()
-        released = threading.Event()
-        subscribe = client._sync._router.prepare_turn
+        events = turn_events(client._sync)
 
         def request_raw(method, params, *, router):
             entered.set()
             assert respond.wait(timeout=2)
-            for event in turn_events(client._sync):
+            for event in events:
                 client._sync._router.route_notification(event)
-            return {"turn": {"id": "turn-1", "items": [], "status": "completed"}}
-
-        def observe_release(*args, **kwargs):
-            subscription = subscribe(*args, **kwargs)
-            close = subscription.close
-
-            def close_and_signal():
-                close()
-                released.set()
-
-            subscription.close = close_and_signal
-            return subscription
+            return {"turn": {"id": "turn-1", "items": [], "status": "inProgress"}}
 
         monkeypatch.setattr(client._sync, "_request_raw", request_raw)
-        monkeypatch.setattr(client._sync._router, "prepare_turn", observe_release)
         task = asyncio.create_task(client.turn_start("thread-1", "hello"))
         try:
             assert await asyncio.to_thread(entered.wait, 2)
@@ -478,10 +496,49 @@ def test_cancelled_turn_start_releases_result_after_response(monkeypatch):
                 await task
         finally:
             respond.set()
-        assert await asyncio.to_thread(released.wait, 2)
+        # The single start worker runs the cancellation callback before its next job.
+        await asyncio.wait_for(asyncio.wrap_future(executor.submit(lambda: None)), timeout=2)
         assert client._sync._router._turn_states == {}
 
-    asyncio.run(scenario())
+        # Start again and cancel a text read after the stream has delivered one delta.
+        events = [
+            client._sync._coerce_notification(
+                "item/agentMessage/delta",
+                {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg", "delta": "hi"},
+            )
+        ]
+        stream = client.stream_text("thread-1", "hello")
+        assert await asyncio.wait_for(anext(stream), timeout=2) == events[0].payload
+        reader = asyncio.create_task(anext(stream))
+        await asyncio.create_task(asyncio.to_thread(lambda: None))
+        reader.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await reader
+            await stream.aclose()
+            assert client._sync._router._turn_states == {}
+        finally:
+            client.unregister_turn_notifications("turn-1")
+
+        # Replace a borrowed registration after the start reply but before the reader resumes.
+        client.register_turn_notifications("turn-1")
+        stream = client.stream_text("thread-1", "join")
+        reader = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        executor.submit(lambda: None).result(timeout=2)
+        client.unregister_turn_notifications("turn-1")
+        client.register_turn_notifications("turn-1")
+        client._sync._router.route_notification(events[0])
+        with pytest.raises(TransportClosedError):
+            await asyncio.wait_for(reader, timeout=2)
+        assert (
+            await asyncio.wait_for(client.next_turn_notification("turn-1"), timeout=2) == events[0]
+        )
+        client.unregister_turn_notifications("turn-1")
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        monkeypatch.setattr("openai_codex.async_client._TURN_START_EXECUTOR", executor)
+        asyncio.run(scenario())
 
 
 def test_cancelled_queued_start_does_not_send_a_request(monkeypatch):
@@ -534,3 +591,20 @@ def test_low_level_start_keeps_implicit_registration_and_explicit_unregister(mon
     with pytest.raises(RuntimeError, match="not registered"):
         client.next_turn_notification(started.turn.id)
     assert client._router._turn_states == {}
+
+    # A stream that joined an existing registration must not read or close its replacement.
+    delta = client._coerce_notification(
+        "item/agentMessage/delta",
+        {"threadId": "thread-1", "turnId": "turn-1", "itemId": "msg", "delta": "first"},
+    )
+    client.register_turn_notifications("turn-1")
+    client._router.route_notification(delta)
+    stream = client.stream_text("thread-1", "join")
+    assert next(stream) == delta.payload
+    client.unregister_turn_notifications("turn-1")
+    client.register_turn_notifications("turn-1")
+    client._router.route_notification(delta)
+    with pytest.raises(TransportClosedError):
+        next(stream)
+    assert client.next_turn_notification("turn-1") == delta
+    client.unregister_turn_notifications("turn-1")

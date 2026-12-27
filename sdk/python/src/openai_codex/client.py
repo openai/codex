@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from ._goal import _GoalOperationState
 from ._initialize_metadata import _split_user_agent
-from ._message_router import MessageRouter, _TurnSubscription
+from ._message_router import MessageRouter, _TurnRegistration, _TurnSubscription
 from ._runtime_requirements import CheckoutCapabilities, require_runtime_version
 from ._version import __version__ as SDK_VERSION
 from .errors import CodexError, InvalidRequestError, TransportClosedError
@@ -76,6 +76,26 @@ _GOAL_START_TIMEOUT_S = 30.0
 class _ThreadStartLock:
     lock: LockType = field(default_factory=threading.Lock)
     users: int = 0
+
+
+def _turn_completion(event: Notification, turn_id: str) -> TurnCompletedNotification | None:
+    if (
+        event.method == "turn/completed"
+        and isinstance(event.payload, TurnCompletedNotification)
+        and event.payload.turn.id == turn_id
+    ):
+        return event.payload
+    return None
+
+
+def _turn_delta(event: Notification, turn_id: str) -> AgentMessageDeltaNotification | None:
+    if (
+        event.method == "item/agentMessage/delta"
+        and isinstance(event.payload, AgentMessageDeltaNotification)
+        and event.payload.turn_id == turn_id
+    ):
+        return event.payload
+    return None
 
 
 def _active_turn_id_from_error(exc: InvalidRequestError) -> str | None:
@@ -740,7 +760,7 @@ class CodexClient:
         input_items: list[JsonObject] | JsonObject | str,
         params: V2TurnStartParams | JsonObject | None,
         for_handle: bool,
-    ) -> tuple[TurnStartResponse, _TurnSubscription | None]:
+    ) -> tuple[TurnStartResponse, _TurnRegistration]:
         with self._thread_start_lock(thread_id):
             router = self._router
             if router.has_goal(thread_id):
@@ -868,18 +888,14 @@ class CodexClient:
 
     def wait_for_turn_completed(self, turn_id: str) -> TurnCompletedNotification:
         """Block on the routed turn stream until the matching completion arrives."""
-        self.register_turn_notifications(turn_id)
+        subscription = self._router.register_turn(turn_id).cursor
         try:
             while True:
-                notification = self.next_turn_notification(turn_id)
-                if (
-                    notification.method == "turn/completed"
-                    and isinstance(notification.payload, TurnCompletedNotification)
-                    and notification.payload.turn.id == turn_id
-                ):
-                    return notification.payload
+                notification = subscription.next()
+                if completed := _turn_completion(notification, turn_id):
+                    return completed
         finally:
-            self.unregister_turn_notifications(turn_id)
+            subscription.close()
 
     def wait_for_login_completed(
         self,
@@ -907,27 +923,17 @@ class CodexClient:
         params: V2TurnStartParams | JsonObject | None = None,
     ) -> Iterator[AgentMessageDeltaNotification]:
         """Start a text turn and yield only its agent-message delta payloads."""
-        started = self.turn_start(thread_id, text, params=params)
+        started, registration = self._start_turn(thread_id, text, params, for_handle=False)
         turn_id = started.turn.id
-        self.register_turn_notifications(turn_id)
         try:
             while True:
-                notification = self.next_turn_notification(turn_id)
-                if (
-                    notification.method == "item/agentMessage/delta"
-                    and isinstance(notification.payload, AgentMessageDeltaNotification)
-                    and notification.payload.turn_id == turn_id
-                ):
-                    yield notification.payload
-                    continue
-                if (
-                    notification.method == "turn/completed"
-                    and isinstance(notification.payload, TurnCompletedNotification)
-                    and notification.payload.turn.id == turn_id
-                ):
+                notification = registration.cursor.next()
+                if delta := _turn_delta(notification, turn_id):
+                    yield delta
+                elif _turn_completion(notification, turn_id):
                     break
         finally:
-            self.unregister_turn_notifications(turn_id)
+            registration.cursor.close()
 
     def _coerce_notification(self, method: str, params: object) -> Notification:
         params_dict = params if isinstance(params, dict) else {}

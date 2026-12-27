@@ -19,7 +19,7 @@ from openai_codex.api import (
     Sandbox,
     TextInput,
 )
-from openai_codex.client import _params_dict
+from openai_codex.client import CodexClient, _params_dict
 from openai_codex.generated.v2_all import TurnCompletedNotification, TurnStartParams
 from openai_codex.models import InitializeResponse, Notification
 
@@ -193,10 +193,12 @@ def test_turn_inputs_and_options_reach_the_client(api_type, method, content) -> 
                 }
             ),
         )
-        subscription = SimpleNamespace(next=Mock(return_value=completed), close=Mock())
+        transport = CodexClient()
+        registration = transport._router.register_turn("turn-1")
+        transport._router.route_notification(completed)
         client = SimpleNamespace(
             _start_turn=rpc(
-                return_value=(SimpleNamespace(turn=SimpleNamespace(id="turn-1")), subscription)
+                return_value=(SimpleNamespace(turn=SimpleNamespace(id="turn-1")), registration)
             ),
         )
         codex = api_type.__new__(api_type)

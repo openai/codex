@@ -3,10 +3,9 @@ from __future__ import annotations
 import asyncio
 import time
 
+import pytest
+
 from openai_codex.async_client import AsyncCodexClient
-from openai_codex.generated.v2_all import (
-    TurnCompletedNotification,
-)
 from openai_codex.models import Notification, UnknownNotification
 
 
@@ -35,70 +34,64 @@ def test_async_client_allows_concurrent_transport_calls() -> None:
     assert asyncio.run(scenario()) == 2
 
 
-def test_async_client_turn_notification_methods_delegate_to_sync_client() -> None:
-    """Async turn routing methods should preserve sync-client registration semantics."""
+@pytest.mark.parametrize(
+    "read", [AsyncCodexClient.next_turn_notification, AsyncCodexClient.wait_for_turn_completed]
+)
+@pytest.mark.parametrize("ready_before_cancel", [False, True])
+def test_cancelled_read_preserves_the_registered_turn(read, ready_before_cancel):
+    client = AsyncCodexClient()
+    router = client._sync._router
+    completed = client._sync._coerce_notification(
+        "turn/completed",
+        {
+            "threadId": "thread-1",
+            "turn": {"id": "turn-1", "items": [], "status": "completed"},
+        },
+    )
 
-    async def scenario() -> tuple[list[tuple[str, str]], Notification, str]:
-        """Record the sync-client calls made by async turn notification wrappers."""
-        client = AsyncCodexClient()
+    async def cancel_read():
+        client.register_turn_notifications("turn-1")
         event = Notification(
             method="unknown/direct",
             payload=UnknownNotification(params={"turnId": "turn-1"}),
         )
-        completed = TurnCompletedNotification.model_validate(
-            {
-                "threadId": "thread-1",
-                "turn": {"id": "turn-1", "items": [], "status": "completed"},
-            }
-        )
-        calls: list[tuple[str, str]] = []
+        router.route_notification(event)
+        assert await asyncio.wait_for(client.next_turn_notification("turn-1"), timeout=2) == event
+        reader = asyncio.create_task(read(client, "turn-1"))
+        # Queue work behind the read so cancellation reaches a waiting reader.
+        await asyncio.create_task(asyncio.to_thread(lambda: None))
+        if ready_before_cancel:
+            router.route_notification(completed)
+        reader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reader
+        if not ready_before_cancel:
+            router.route_notification(completed)
 
-        def fake_register(turn_id: str) -> None:
-            """Record turn registration through the wrapped sync client."""
-            calls.append(("register", turn_id))
-
-        def fake_unregister(turn_id: str) -> None:
-            """Record turn unregistration through the wrapped sync client."""
-            calls.append(("unregister", turn_id))
-
-        def fake_next(turn_id: str) -> Notification:
-            """Return one routed notification through the wrapped sync client."""
-            calls.append(("next", turn_id))
-            return event
-
-        def fake_wait(turn_id: str) -> TurnCompletedNotification:
-            """Return one completion through the wrapped sync client."""
-            calls.append(("wait", turn_id))
-            return completed
-
-        client._sync.register_turn_notifications = fake_register  # type: ignore[method-assign]
-        client._sync.unregister_turn_notifications = fake_unregister  # type: ignore[method-assign]
-        client._sync.next_turn_notification = fake_next  # type: ignore[method-assign]
-        client._sync.wait_for_turn_completed = fake_wait  # type: ignore[method-assign]
-
-        client.register_turn_notifications("turn-1")
-        next_event = await client.next_turn_notification("turn-1")
-        completed_event = await client.wait_for_turn_completed("turn-1")
+    async def finish():
+        result = await asyncio.wait_for(client.next_turn_notification("turn-1"), timeout=2)
+        assert result == completed
         client.unregister_turn_notifications("turn-1")
+        with pytest.raises(RuntimeError, match="not registered"):
+            await asyncio.wait_for(client.next_turn_notification("turn-1"), timeout=2)
 
-        return calls, next_event, completed_event.turn.id
+    # Closing the first loop drains any abandoned worker before the next read.
+    asyncio.run(cancel_read())
+    asyncio.run(finish())
 
-    calls, next_event, completed_turn_id = asyncio.run(scenario())
 
-    assert (
-        calls,
-        next_event,
-        completed_turn_id,
-    ) == (
-        [
-            ("register", "turn-1"),
-            ("next", "turn-1"),
-            ("wait", "turn-1"),
-            ("unregister", "turn-1"),
-        ],
-        Notification(
-            method="unknown/direct",
-            payload=UnknownNotification(params={"turnId": "turn-1"}),
-        ),
-        "turn-1",
-    )
+def test_cancelled_wait_releases_its_implicit_registration():
+    async def scenario():
+        client = AsyncCodexClient()
+        reader = asyncio.create_task(client.wait_for_turn_completed("turn-1"))
+        await asyncio.create_task(asyncio.to_thread(lambda: None))
+        reader.cancel()
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await reader
+            with pytest.raises(RuntimeError, match="not registered"):
+                await asyncio.wait_for(client.next_turn_notification("turn-1"), timeout=2)
+        finally:
+            client.unregister_turn_notifications("turn-1")
+
+    asyncio.run(scenario())
