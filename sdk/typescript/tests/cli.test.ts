@@ -242,10 +242,11 @@ describe("CodexCli", () => {
     });
   }
 
-  it("keeps rooted Windows paths on the caller's drive when the project is on another", () => {
+  it("keeps rooted Windows paths on the caller's drive when the project is on another", async () => {
     spawnMock.mockClear();
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-    const { resolve, isAbsolute } = path.win32;
+    const { resolve, isAbsolute, parse: parseWindows } = path.win32;
+    const parse = jest.spyOn(path, "parse").mockImplementation(parseWindows);
     const absolute = jest.spyOn(path, "isAbsolute").mockImplementation(isAbsolute);
     const caller = jest
       .spyOn(path, "resolve")
@@ -253,14 +254,24 @@ describe("CodexCli", () => {
     const delimiter = jest.replaceProperty(path, "delimiter", ";");
     Object.defineProperty(process, "platform", { value: "win32" });
     try {
-      const env = { CODEX_HOME: "/account", HOME: "/home", USERPROFILE: "\\user", Path: "/bin" };
+      const env = {
+        CODEX_SQLITE_HOME: "D:state",
+        CODEX_HOME: "/account",
+        HOME: "/home",
+        USERPROFILE: "\\user",
+        Path: "/bin",
+      };
       const cli = new CodexCli({ codexPathOverride: "./codex.exe", env });
       cli.startAppServer(cli.prepareAppServer("D:\\project", {}));
+      const launch = cli.prepareAppServer("D:\\project", {}, "C:\\caller");
+      const lookup = await cli.worktreeLookup(launch, undefined);
+      expect(lookup.env.CODEX_SQLITE_HOME).toBe("D:\\caller\\state");
     } finally {
       Object.defineProperty(process, "platform", platform);
       delimiter.restore();
       caller.mockRestore();
       absolute.mockRestore();
+      parse.mockRestore();
     }
     expect(spawnMock.mock.calls[0]?.[2]?.env).toMatchObject({
       CODEX_HOME: "C:\\account",

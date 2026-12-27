@@ -543,6 +543,7 @@ it.each([
 
 it.each([
   { kind: "bearer", key: "login", expected: true },
+  { kind: "invalid caller config", key: "login", expected: true },
   { kind: "header", key: "login", expected: true, version: "1.10.0" },
   { kind: "stdio", key: "login", expected: true, version: "1.0.0" },
   { kind: "unrelated", key: "login", expected: false },
@@ -572,7 +573,9 @@ it.each([
     );
     await writeFile(
       path.join(caller, ".codex/config.toml"),
-      `features.plugins=false
+      kind === "invalid caller config"
+        ? 'approval_policy="untrusted"'
+        : `features.plugins=false
 [plugins."demo@test"]
 mcp_servers.lookup.enabled=false
 [mcp_servers.lookup]

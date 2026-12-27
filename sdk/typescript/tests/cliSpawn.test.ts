@@ -1,6 +1,15 @@
+import { execFile } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { expect, it } from "@jest/globals";
 
@@ -34,6 +43,71 @@ it("launches the first executable on PATH even when the project has its own copy
 });
 
 const itWithSymlinks = process.platform === "win32" ? it.skip : it;
+
+it("keeps a Node wrapper's relative ESM preload in the caller", async () => {
+  const caller = realpathSync(process.env.CODEX_HOME!);
+  const project = path.join(caller, "project");
+  mkdirSync(project);
+  writeFileSync(path.join(caller, "preload.mjs"), 'process.env.PRELOADED = "caller"');
+  writeFileSync(path.join(project, "preload.mjs"), 'process.env.PRELOADED = "project"');
+  writeFileSync(path.join(project, "app-server"), "process.stdout.write(process.env.PRELOADED)");
+  const previous = process.cwd();
+  try {
+    process.chdir(caller);
+    const cli = new CodexCli({
+      codexPathOverride: process.execPath,
+      env: { NODE_OPTIONS: "--import ./preload.mjs" },
+    });
+    expect(await runCli(cli, project)).toBe("caller");
+  } finally {
+    process.chdir(previous);
+  }
+});
+
+it.each([
+  { option: "--import local-hook", entry: "import.cjs" },
+  { option: "--loader=local-hook", entry: "import.cjs" },
+  { option: '-r "local-hook"', entry: "require.cjs" },
+  { option: "--conditions=custom --import=local-hook", entry: "custom.cjs" },
+  { option: "--no-addons --import local-hook/portable", entry: "import.cjs" },
+  { option: "--preserve-symlinks --import local-hook", entry: "import.cjs" },
+])("keeps a worktree lookup's caller-local Node package ($option)", async ({ option, entry }) => {
+  const caller = realpathSync(process.env.CODEX_HOME!);
+  const dir = path.join(caller, "node_modules", "local-hook");
+  mkdirSync(path.dirname(dir));
+  const source = path.join(caller, "source");
+  mkdirSync(source);
+  symlinkSync(source, dir, "junction");
+  writeFileSync(
+    path.join(dir, "package.json"),
+    JSON.stringify({
+      exports: {
+        ".": { custom: "./custom.cjs", import: "./import.cjs", require: "./require.cjs" },
+        "./portable": { "node-addons": "./require.cjs", default: "./import.cjs" },
+      },
+    }),
+  );
+  const result = path.join(caller, "result");
+  for (const file of ["import.cjs", "require.cjs", "custom.cjs"]) {
+    writeFileSync(
+      path.join(dir, file),
+      `require("node:fs").appendFileSync(${JSON.stringify(result)},
+        JSON.stringify([__filename, process.cwd(), process.env.CODEX_API_KEY]))`,
+    );
+  }
+  const cli = new CodexCli({
+    codexPathOverride: process.execPath,
+    env: { NODE_OPTIONS: option, CODEX_API_KEY: "private" },
+  });
+  const launch = cli.prepareAppServer(caller, {}, caller);
+  const lookup = await cli.worktreeLookup(launch, undefined);
+  await promisify(execFile)(lookup.executable, ["-e", ""], { cwd: lookup.cwd, env: lookup.env });
+  expect(JSON.parse(readFileSync(result, "utf8"))).toEqual([
+    path.join(option.includes("--preserve-symlinks") ? dir : source, entry),
+    path.parse(caller).root,
+    null,
+  ]);
+});
 
 itWithSymlinks("keeps a relative executable when the caller changes directories", async () => {
   const caller = realpathSync(process.env.CODEX_HOME!);

@@ -44,6 +44,7 @@ async function confirmedSignedOut(
   codexHome: string,
   cwd: string,
   savedCwd?: string,
+  worktree?: ReadonlyMap<string, ConfigReadResponse>,
 ) {
   if (!(await loginFileAbsent(codexHome))) return false;
   // Missing last_refresh can hide the token while the account is still present.
@@ -53,11 +54,13 @@ async function confirmedSignedOut(
   // A failed keyring lookup can hide both. Trusted projects can override the
   // user's store, including in the saved directory on resume.
   for (const directory of new Set([undefined, cwd, savedCwd])) {
-    const { config } = (await request("config/read", {
-      cwd: directory,
-      includeLayers: false,
-      excludeOrigins: true,
-    })) as ConfigReadResponse;
+    const { config } =
+      (directory && worktree?.get(directory)) ||
+      ((await request("config/read", {
+        cwd: directory,
+        includeLayers: false,
+        excludeOrigins: true,
+      })) as ConfigReadResponse);
     const store = config.cli_auth_credentials_store;
     if (store !== "file" && store !== "ephemeral") return false;
   }
@@ -69,6 +72,7 @@ export async function needsEnvironmentLogin(
   codexHome: string,
   cwd: string,
   savedCwd?: string,
+  worktree?: ReadonlyMap<string, ConfigReadResponse>,
 ): Promise<boolean> {
   // The ephemeral credential store cannot see the saved login. Ask the original
   // server which identity is active before discarding its workspace settings.
@@ -82,7 +86,7 @@ export async function needsEnvironmentLogin(
     if (status.authMethod === "apikey") return true;
     if (
       status.authMethod === null &&
-      (await confirmedSignedOut(request, codexHome, cwd, savedCwd))
+      (await confirmedSignedOut(request, codexHome, cwd, savedCwd, worktree))
     ) {
       return true;
     }

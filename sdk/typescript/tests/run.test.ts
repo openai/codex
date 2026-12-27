@@ -2,8 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { appServerSpy } from "./appServerSpy";
-import { describe, expect, it } from "@jest/globals";
+import { appServerSpy, observeThreadSettings } from "./appServerSpy";
+import { afterEach, describe, expect, it } from "@jest/globals";
 import type { Thread } from "../src/thread";
 
 import {
@@ -18,6 +18,10 @@ import {
 import { createMockClient, createTestClient, isBubblewrapWarning } from "./testCodex";
 
 describe("Codex", () => {
+  // Restore the directory before Jest removes the temporary home, even if a test times out.
+  const originalDirectory = process.cwd();
+  afterEach(() => process.chdir(originalDirectory));
+
   it("refuses to start a turn when custom command rules failed to load", async () => {
     const rules = path.join(process.env.CODEX_HOME!, "rules");
     fs.mkdirSync(rules);
@@ -34,6 +38,368 @@ describe("Codex", () => {
       expect(requests).toHaveLength(0);
     } finally {
       spy.restore();
+      cleanup();
+      await close();
+    }
+  });
+
+  it.each([
+    { scenario: "malformed TOML", config: 'model = "private caller setting" trailing' },
+    { scenario: "an unsupported policy" },
+    { scenario: "explicit target trust", override: "target" },
+    { scenario: "explicit trust for both projects", override: "both" },
+    { scenario: "explicit trust for a dotted launcher path", override: "dotted" },
+    { scenario: "a dotted trust key", override: "dotted-key" },
+    { scenario: "a quoted trust key", override: "quoted-key" },
+    { scenario: "a target outside Git", layout: "outside" },
+    { scenario: "a nested independent Git repository", layout: "nested" },
+    { scenario: "a launcher marker above the Git root", layout: "marker" },
+    { scenario: "a link from the launcher into another project", layout: "link" },
+    { scenario: "an unregistered worktree pointer", layout: "unregistered" },
+  ])("isolates the launcher's config with $scenario", async ({ config, override, layout }) => {
+    const home = fs.realpathSync(process.env.CODEX_HOME!);
+    const dotted = process.platform === "win32" ? "launcher's app.v1" : 'launch "app.v1"';
+    const caller = path.join(home, override === "both" ? "launcher" : dotted);
+    const nested = path.join(caller, "src");
+    const project = path.join(layout === "nested" ? caller : home, "project");
+    for (const dir of [caller, project]) {
+      fs.mkdirSync(path.join(dir, ".codex"), { recursive: true });
+      if (dir === project && layout === "outside") continue;
+      if (dir === project && layout === "unregistered") {
+        const pointer = path.join(caller, ".git", "worktrees", "unknown");
+        fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${pointer}\n`);
+        continue;
+      }
+      fs.mkdirSync(path.join(dir, ".git"));
+      fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    }
+    fs.mkdirSync(nested);
+    if (layout === "marker") {
+      fs.mkdirSync(path.join(nested, ".git"));
+      fs.writeFileSync(path.join(nested, ".git", "HEAD"), "ref: refs/heads/main\n");
+    }
+    const workingDirectory = layout === "link" ? path.join(caller, "link") : project;
+    if (layout === "link") fs.symlinkSync(project, workingDirectory, "junction");
+
+    const trusted = override ? [caller] : [caller, project];
+    const markers = layout === "marker" ? 'project_root_markers = [".codex"]\n' : "";
+    const userConfig =
+      markers +
+      trusted.map((dir) => `[projects.${JSON.stringify(dir)}]\ntrust_level = "trusted"\n`).join("");
+    fs.writeFileSync(path.join(home, "config.toml"), userConfig);
+    fs.writeFileSync(
+      path.join(caller, ".codex", "config.toml"),
+      config ?? 'approval_policy = "untrusted"',
+    );
+    fs.writeFileSync(path.join(project, "prompt"), "Use the target instructions.");
+    fs.writeFileSync(
+      path.join(project, ".codex", "config.toml"),
+      'model_instructions_file = "../prompt"\n',
+    );
+
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: [sse(responseStarted(), assistantMessage("Hi!"), responseCompleted())],
+    });
+    const entries = (override === "target" ? [project] : [caller, project])
+      .map((dir) => {
+        const key = JSON.stringify(dir);
+        if (override === "dotted-key") return `${key}.trust_level="trusted"`;
+        if (override === "quoted-key") return `${key}={"trust_level"="trusted"}`;
+        return `${key}={trust_level="trusted"}`;
+      })
+      .join(",");
+    const { client, cleanup } = createTestClient({
+      baseUrl: url,
+      configOverrides: override ? [`projects={${entries}}`] : [],
+    });
+    try {
+      process.chdir(nested);
+      const result = await client
+        .startThread({ workingDirectory, skipGitRepoCheck: layout === "outside" })
+        .run("Hello");
+      expect(result.items.filter((item) => !isBubblewrapWarning(item))).toEqual([
+        { id: expect.any(String), type: "agent_message", text: "Hi!" },
+      ]);
+      expect(requests[0]?.body).toContain("Use the target instructions.");
+      expect(fs.readFileSync(path.join(home, "config.toml"), "utf8")).toBe(userConfig);
+    } finally {
+      cleanup();
+      await close();
+    }
+  });
+
+  function linkedCheckout(layout?: string) {
+    const home = fs.realpathSync(process.env.CODEX_HOME!);
+    const main = path.join(home, "main");
+    const caller = layout === "sibling" ? path.join(home, "caller") : main;
+    const project = path.join(home, "project");
+    fs.mkdirSync(path.join(main, ".git"), { recursive: true });
+    fs.writeFileSync(path.join(main, ".git", "HEAD"), "ref: refs/heads/main\n");
+    for (const dir of [caller, project]) {
+      if (dir === main) continue;
+      const registration = path.join(main, ".git", "worktrees", path.basename(dir));
+      fs.mkdirSync(registration, { recursive: true });
+      fs.mkdirSync(dir);
+      const pointer = layout === "stale" ? path.join(home, "elsewhere") : registration;
+      fs.writeFileSync(path.join(dir, ".git"), `gitdir: ${pointer}\n`);
+      fs.writeFileSync(path.join(registration, "HEAD"), "ref: refs/heads/main\n");
+      const registered = layout === "alias" ? path.join(home, "alias") : dir;
+      if (registered !== dir) fs.symlinkSync(dir, registered, "junction");
+      fs.writeFileSync(path.join(registration, "gitdir"), path.join(registered, ".git"));
+      fs.writeFileSync(path.join(registration, "commondir"), "../..");
+    }
+    const user = path.join(home, "config.toml");
+    for (const dir of layout === "explicit" ? [main, project] : [main]) {
+      const level = layout === "override" ? "untrusted" : "trusted";
+      fs.appendFileSync(user, `[projects.${JSON.stringify(dir)}]\ntrust_level = "${level}"\n`);
+    }
+    fs.mkdirSync(path.join(caller, ".codex"));
+    const launcher = path.join(caller, ".codex", "config.toml");
+    return { home, main, caller, project, user, launcher };
+  }
+
+  it.each([
+    { scenario: "two linked worktrees", layout: "sibling" },
+    { scenario: "a separately trusted worktree", layout: "explicit" },
+    { scenario: "inherited worktree trust without a project file", layer: "none" },
+    { scenario: "shared worktree trust", valid: true },
+    { scenario: "inherited trust and an unsupported launcher policy" },
+    { scenario: "inherited trust and invalid launcher TOML", broken: true, layer: "nested" },
+    { scenario: "invalid launcher TOML and no worktree layer", broken: true, layer: "none" },
+    { scenario: "invalid shared hooks", broken: true },
+    { scenario: "a stale worktree registration", layout: "stale", broken: true, layer: "none" },
+    {
+      scenario: "a worktree registered through a symlinked parent",
+      layout: "alias",
+      layer: "none",
+    },
+    { scenario: "a raw worktree trust override", layout: "override" },
+    { scenario: "a worktree and a relative instructions file", layout: "relative", valid: true },
+  ])(
+    "isolates the launcher's config with $scenario",
+    async ({ layout, layer, valid, broken }) => {
+      const { home, main, caller, project, user, launcher } = linkedCheckout(layout);
+      const workingDirectory = layer === "nested" ? path.join(project, "nested") : project;
+      const policy = valid ? "on-request" : "untrusted";
+      fs.writeFileSync(
+        launcher,
+        broken ? 'model = "private caller setting" trailing' : `approval_policy = "${policy}"`,
+      );
+      if (layer !== "none") {
+        fs.mkdirSync(path.join(workingDirectory, ".codex"), { recursive: true });
+        fs.writeFileSync(
+          path.join(workingDirectory, ".codex", "config.toml"),
+          'approval_policy = "never"',
+        );
+      }
+      const configOverrides = [];
+      if (layout === "override")
+        configOverrides.push(`projects={${JSON.stringify(main)}={trust_level="trusted"}}`);
+      if (layout === "relative") {
+        fs.writeFileSync(path.join(home, "shared.txt"), "Test shared instructions.");
+        configOverrides.push('model_instructions_file="../shared.txt"');
+      }
+      const { url, close, requests } = await startResponsesTestProxy({
+        responseBodies: ["start", "resume"].map((id) =>
+          sse(responseStarted(id), assistantMessage("Hi!"), responseCompleted(id)),
+        ),
+      });
+      const { client, cleanup } = createTestClient({ baseUrl: url, configOverrides });
+      const original = fs.readFileSync(user, "utf8");
+      const settings = observeThreadSettings();
+      try {
+        process.chdir(caller);
+        const thread = client.startThread({ workingDirectory });
+        const options = { signal: AbortSignal.timeout(15000) };
+        const turn = thread.run("Hello", options);
+        if (broken && !layer) {
+          // Rust reads the matching main checkout file for shared hooks.
+          await expect(turn).rejects.toThrow(
+            new Error("Invalid configuration. Check config.toml and CLI overrides."),
+          );
+          expect(requests).toHaveLength(0);
+          return;
+        }
+        const result = await turn;
+        expect(result.finalResponse).toBe("Hi!");
+        expect(JSON.stringify(result)).not.toContain("private caller setting");
+        if (layout === "relative") expect(requests[0]?.body).toContain("Test shared instructions.");
+        const expected = {
+          approvalPolicy: layer === "none" ? "on-request" : "never",
+          sandbox: { type: layout === "stale" ? "readOnly" : "workspaceWrite" },
+        };
+        expect(settings.replies[0]).toMatchObject(expected);
+        if (layout === "override") {
+          await thread.close();
+          const resumed = client.resumeThread(thread.id!, { workingDirectory });
+          try {
+            expect((await resumed.run("Again", options)).finalResponse).toBe("Hi!");
+            expect(settings.replies[1]).toMatchObject(expected);
+          } finally {
+            await resumed.close();
+          }
+        }
+        expect(fs.readFileSync(user, "utf8")).toBe(original);
+      } finally {
+        settings.restore();
+        cleanup();
+        await close();
+      }
+    },
+    20000,
+  );
+
+  const itOnUnix = process.platform === "win32" ? it.skip : it;
+  itOnUnix.each(["config", "override", "environment"])(
+    "keeps relative SQLite storage in the caller during a linked worktree lookup (%s)",
+    async (source) => {
+      const { caller, project, launcher } = linkedCheckout();
+      fs.writeFileSync(launcher, 'approval_policy = "untrusted"');
+      fs.mkdirSync(path.join(project, ".codex"));
+      fs.writeFileSync(path.join(project, ".codex", "config.toml"), 'approval_policy = "never"');
+      // At the filesystem root, dev/null is a file even for a privileged test runner.
+      const state = "./dev/null/state";
+      const { url, close } = await startResponsesTestProxy({
+        responseBodies: [sse(responseStarted(), assistantMessage("Hi!"), responseCompleted())],
+      });
+      const { client, cleanup } = createTestClient({
+        baseUrl: url,
+        config: source === "config" ? { sqlite_home: state } : undefined,
+        configOverrides:
+          source === "override"
+            ? ['sqlite_home="./dev/null/state"', 'log_dir="./dev/null/logs"']
+            : undefined,
+        env: source === "environment" ? { CODEX_SQLITE_HOME: state } : undefined,
+      });
+      const thread = client.startThread({ workingDirectory: project });
+      try {
+        process.chdir(caller);
+        expect((await thread.run("Hello")).finalResponse).toBe("Hi!");
+        expect(
+          fs.readdirSync(path.join(caller, state)).some((file) => file.endsWith(".sqlite")),
+        ).toBe(true);
+        expect(fs.existsSync(path.join(project, "dev"))).toBe(false);
+      } finally {
+        await thread.close();
+        cleanup();
+        await close();
+      }
+    },
+  );
+
+  it.each(["configured", "empty", "alias"])(
+    "respects a revoked worktree trust override in a writable subdirectory (%s)",
+    async (layout) => {
+      const { home, main, project, launcher, user } = linkedCheckout();
+      fs.writeFileSync(launcher, 'approval_policy = "on-request"');
+      const workingDirectory = path.join(project, "nested");
+      fs.mkdirSync(workingDirectory);
+      if (layout === "alias") {
+        const alias = path.join(home, "alias");
+        fs.symlinkSync(main, alias, "junction");
+        const registration = path.join(alias, ".git", "worktrees", "project");
+        fs.writeFileSync(path.join(project, ".git"), `gitdir: ${registration}\n`);
+      }
+      if (layout === "configured") {
+        fs.mkdirSync(path.join(project, ".codex"));
+        fs.writeFileSync(path.join(project, "prompt"), "Revoked instructions.");
+        fs.writeFileSync(
+          path.join(project, ".codex", "config.toml"),
+          'model_instructions_file = "../prompt"',
+        );
+      }
+      const original = fs.readFileSync(user, "utf8");
+      const { url, close, requests } = await startResponsesTestProxy({
+        responseBodies: [sse(responseStarted(), assistantMessage("Hi!"), responseCompleted())],
+      });
+      const { client, cleanup } = createTestClient({
+        baseUrl: url,
+        configOverrides: [`projects={${JSON.stringify(main)}={trust_level="untrusted"}}`],
+      });
+      const settings = observeThreadSettings();
+      try {
+        process.chdir(main);
+        await client.startThread({ workingDirectory, sandboxMode: "workspace-write" }).run("Hello");
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.body).not.toContain("Revoked instructions.");
+        expect(settings.replies[0]).toMatchObject({ approvalPolicy: "untrusted" });
+        expect(fs.readFileSync(user, "utf8")).toBe(original);
+      } finally {
+        settings.restore();
+        cleanup();
+        await close();
+      }
+    },
+  );
+
+  it("checks the worktree credential store before using an inherited key", async () => {
+    const { home, main, project, launcher } = linkedCheckout();
+    fs.writeFileSync(launcher, 'approval_policy = "untrusted"');
+    fs.mkdirSync(path.join(project, ".codex"));
+    fs.writeFileSync(
+      path.join(project, ".codex", "config.toml"),
+      'cli_auth_credentials_store = "keyring"',
+    );
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: [sse(responseStarted(), assistantMessage("Hi!"), responseCompleted())],
+    });
+    const { client, cleanup } = createTestClient({
+      baseUrl: url,
+      inheritEnv: false,
+      env: {
+        HOME: home,
+        CODEX_HOME: home,
+        PATH: process.env.PATH ?? "",
+        CODEX_API_KEY: "inherited-key",
+      },
+      config: { model_provider: "openai", features: { api_key_model_discovery: false } },
+    });
+    const spy = appServerSpy();
+    try {
+      process.chdir(main);
+      await expect(client.startThread({ workingDirectory: project }).run("Hello")).rejects.toThrow(
+        /CODEX_API_KEY.*apiKey/,
+      );
+      expect(spy.params("account/login/start")).toHaveLength(0);
+      expect(requests).toHaveLength(0);
+      expect(spy.cwd.filter((cwd, i) => spy.hasApiKey[i] && cwd !== main)).toEqual([]);
+    } finally {
+      spy.restore();
+      cleanup();
+      await close();
+    }
+  });
+
+  it("keeps shared rules and instructions when a custom marker spans two Git roots", async () => {
+    const home = fs.realpathSync(process.env.CODEX_HOME!);
+    const caller = path.join(home, "caller");
+    const workingDirectory = path.join(caller, "project");
+    for (const dir of [caller, workingDirectory]) {
+      fs.mkdirSync(path.join(dir, ".git"), { recursive: true });
+      fs.writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
+    }
+    fs.writeFileSync(
+      path.join(home, "config.toml"),
+      `project_root_markers = [".codex"]\n[projects.${JSON.stringify(caller)}]\ntrust_level = "trusted"\n`,
+    );
+    const config = path.join(caller, ".codex");
+    fs.mkdirSync(path.join(config, "rules"), { recursive: true });
+    fs.writeFileSync(path.join(caller, "prompt"), "Use the shared instructions.");
+    fs.writeFileSync(path.join(config, "config.toml"), 'model_instructions_file = "../prompt"\n');
+    fs.writeFileSync(path.join(config, "rules", "broken.rules"), "prefix_rule(\n");
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: [sse(responseStarted(), assistantMessage("Hi!"), responseCompleted())],
+    });
+    const { client, cleanup } = createMockClient(url);
+    try {
+      process.chdir(caller);
+      const options = { workingDirectory, sandboxMode: "read-only" } as const;
+      await expect(client.startThread(options).run("Hello")).rejects.toThrow("Error loading rules");
+      expect(requests).toHaveLength(0);
+      fs.unlinkSync(path.join(config, "rules", "broken.rules"));
+      await client.startThread(options).run("Hello");
+      expect(requests[0]?.body).toContain("Use the shared instructions.");
+    } finally {
       cleanup();
       await close();
     }
@@ -56,18 +422,27 @@ describe("Codex", () => {
     fs.writeFileSync(rule(caller), "prefix_rule(\n");
     fs.writeFileSync(rule(workingDirectory), 'prefix_rule(pattern=["ls"], decision="allow")\n');
     const { url, close, requests } = await startResponsesTestProxy({
-      responseBodies: ["start", "resume"].map((id) =>
+      responseBodies: ["start", "resume", "unexpected"].map((id) =>
         sse(responseStarted(id), assistantMessage("Hi!"), responseCompleted(id)),
       ),
     });
     const { client, cleanup } = createMockClient(url);
-    const previous = process.cwd();
     const spy = appServerSpy();
     try {
       process.chdir(caller);
       const thread = client.startThread({ workingDirectory });
       await thread.run("start");
-      await client.resumeThread(thread.id!).run("resume");
+      const resumed = client.resumeThread(thread.id!);
+      await resumed.run("resume");
+      await resumed.close();
+      // Without an explicit workingDirectory, startup must succeed before
+      // App Server can determine the saved directory and its policies.
+      const config = path.join(caller, ".codex", "config.toml");
+      fs.writeFileSync(config, 'experimental_bearer_token = "private" trailing');
+      await expect(client.resumeThread(thread.id!).run("resume")).rejects.toThrow(
+        new Error("Invalid configuration. Check config.toml and CLI overrides."),
+      );
+      fs.unlinkSync(config);
       // App Server deduplicates the launcher's warning when the project inherits it.
       const nested = path.join(caller, "nested");
       fs.mkdirSync(nested);
@@ -85,7 +460,6 @@ describe("Codex", () => {
       expect(spy.params("turn/start")).toHaveLength(2);
       expect(requests).toHaveLength(2);
     } finally {
-      process.chdir(previous);
       spy.restore();
       cleanup();
       await close();

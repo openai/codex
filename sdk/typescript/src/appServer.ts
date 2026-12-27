@@ -33,9 +33,9 @@ import {
 } from "./appServerConnection";
 import { AppServerEvents } from "./appServerEvents";
 import { AppServerGoals } from "./appServerGoals";
-import { appServerOptions, resumeOverrides } from "./appServerOptions";
+import { appServerOptions, resumeOverrides, sessionFlags } from "./appServerOptions";
 import { canonicalThreadId, resolveThreadId } from "./appServerResume";
-import { abortError, type CodexCli } from "./cli";
+import { abortError, appServerOverrides, type CodexCli } from "./cli";
 import { envKey } from "./env";
 import { type ThreadEvent, TurnFailedError } from "./events";
 import type { TurnTools } from "./functionTools";
@@ -51,6 +51,7 @@ import {
 
 // Replaced by the npm release build. Source checkouts have no published version.
 declare const __CODEX_SDK_VERSION__: string;
+const invalidConfig = "Invalid configuration. Check config.toml and CLI overrides.";
 
 // Only path settings can change spelling. Compare instructions and other strings literally.
 const projectPathSettings = new Set([
@@ -192,6 +193,7 @@ export async function* runAppServerTurn(
     .update(
       JSON.stringify([
         launch,
+        [...options.launcherProjects],
         explicitKey,
         options.cwd, // threadSource is used only at creation, never on resume.
         options.resumeParams,
@@ -209,6 +211,7 @@ export async function* runAppServerTurn(
     tools,
     options,
     launch,
+    connect,
     streamClosed,
   };
   const idle = session.find(
@@ -224,33 +227,50 @@ export async function* runAppServerTurn(
     if (signal?.aborted) throw abortError(signal);
   }
 
-  // An auth restart must verify the replacement process from its first message.
-  function connect(key?: string, source?: "environment") {
+  // Verify each child from its first message, including lookups and login restarts.
+  function connect(input: typeof launch, key?: string, source?: "environment") {
     const confirmation =
       toolConfirmation === undefined
         ? undefined
         : new ToolConfirmation(toolConfirmation, options.cwd);
-    const child = cli.startAppServer(launch, key, source, confirmation?.checkEnvironment);
+    const child = cli.startAppServer(input, key, source, confirmation?.checkEnvironment);
     return new AppServerConnection(child, settings, confirmation);
   }
 
-  const initialKey = explicitKey ? apiKey : undefined;
-  const next = yield* runConnection(context, connect(initialKey), {
-    apiKey: initialKey,
-    checkEnvironment: apiKey ? launch.env : undefined,
-  });
-  if (!next || streamClosed?.aborted) return;
-  if (signal?.aborted) throw abortError(signal);
-  if (next instanceof AppServerConnection) {
-    // While the lookup server closed another handle could have taken this writer.
-    if (session.find(next.thread!.thread.id) !== next) throw new Error("Thread is no longer idle");
-    yield* runConnection(context, next, {});
-    return;
+  let restart: Restart | undefined;
+  // Before sending a prompt we can restore shared projects, then start a server
+  // with the environment key.
+  for (;;) {
+    if (signal?.aborted) throw abortError(signal);
+    const useEnvironment = restart && "deferLogin" in restart;
+    const key = explicitKey || useEnvironment ? apiKey : undefined;
+    const effectiveLaunch = {
+      ...launch,
+      overrides: appServerOverrides(launch.overrides, options.launcherProjects),
+    };
+    const next: Restart | AppServerConnection | undefined = yield* runConnection(
+      context,
+      connect(effectiveLaunch, key, useEnvironment ? "environment" : undefined),
+      {
+        apiKey: key,
+        checkEnvironment: !useEnvironment && apiKey ? launch.env : undefined,
+        restart,
+      },
+    );
+    if (!next || streamClosed?.aborted) return;
+    if (next instanceof AppServerConnection) {
+      if (signal?.aborted) throw abortError(signal);
+      // While the lookup server closed another handle could have taken this writer.
+      if (session.find(next.thread!.thread.id) !== next)
+        throw new Error("Thread is no longer idle");
+      yield* runConnection(context, next, {});
+      return;
+    }
+    if ("sharedProjects" in next) {
+      for (const dir of next.sharedProjects) options.launcherProjects.delete(dir);
+    }
+    restart = next;
   }
-  yield* runConnection(context, connect(apiKey, "environment"), {
-    apiKey,
-    restart: next,
-  });
 }
 
 type CatalogMode = { slug: string; tool_mode?: string };
@@ -341,6 +361,7 @@ type TurnContext = {
   generation: number;
   cli: CodexCli;
   launch: ReturnType<CodexCli["prepareAppServer"]>;
+  connect(launch: TurnContext["launch"], key?: string, source?: "environment"): AppServerConnection;
   requestedThread: string | null;
   thread: ThreadOptions;
   turn: TurnOptions;
@@ -348,10 +369,27 @@ type TurnContext = {
   options: Awaited<ReturnType<typeof appServerOptions>>;
 };
 
-type Restart = { resumeId: string | null; directory: string; deferLogin: boolean };
+type Restart = { resumeId: string | null; directory: string } & (
+  | { sharedProjects: string[] }
+  | { deferLogin: boolean }
+);
 
 async function* runConnection(
+  context: TurnContext,
+  connection: AppServerConnection,
   {
+    apiKey,
+    checkEnvironment,
+    restart,
+    lookup,
+  }: {
+    apiKey?: string;
+    checkEnvironment?: NodeJS.ProcessEnv;
+    restart?: Restart;
+    lookup?: { codexHome: string; configs: Map<string, ConfigReadResponse> };
+  },
+): AsyncGenerator<ThreadEvent, Restart | AppServerConnection | undefined> {
+  const {
     cli,
     session,
     generation,
@@ -362,14 +400,7 @@ async function* runConnection(
     options,
     launch,
     streamClosed,
-  }: TurnContext,
-  connection: AppServerConnection,
-  {
-    apiKey,
-    checkEnvironment,
-    restart,
-  }: { apiKey?: string; checkEnvironment?: NodeJS.ProcessEnv; restart?: Restart },
-): AsyncGenerator<ThreadEvent, Restart | AppServerConnection | undefined> {
+  } = context;
   const { signal } = turn;
   const { cwd, startParams, resumeParams, turnParams, onNotification } = options;
   let retry: Restart | AppServerConnection | undefined;
@@ -590,6 +621,17 @@ async function* runConnection(
     connection.stderr = "";
     send({ method: "initialized" });
     if (confirmation) await confirmation.isolate(request);
+    if (lookup) {
+      if (!codexHome || codexHome !== lookup.codexHome) throw new Error(invalidConfig);
+      for (const dir of new Set([cwd, resumeParams.cwd ?? cwd])) {
+        lookup.configs.set(dir, await readConfig(dir));
+      }
+      // hooks/list uses this child's launch flags. The turn server can still
+      // be hiding hooks shared with the main checkout until thread/start.
+      if (confirmation) await confirmation.verify(request);
+      finish();
+      return;
+    }
     const resumeId = restart
       ? restart.resumeId
       : await resolveThreadId(requestedThread, cwd, request);
@@ -612,13 +654,19 @@ async function* runConnection(
     const logicalCwd = resumeParams.cwd;
     const linkedDirectory = logicalCwd != null && logicalCwd !== cwd;
     const checkTrust = !resumeId && !!startParams.cwd && thread.sandboxMode !== "read-only";
-    const includeLayers = !!confirmation || resumeId !== null || linkedDirectory || checkTrust;
+    const includeLayers =
+      !!confirmation ||
+      resumeId !== null ||
+      linkedDirectory ||
+      checkTrust ||
+      options.launcherProjects.size > 0;
     let overrides: typeof resumeParams = {};
     const followUpModel = session.hasStarted && !options.modelReasoningEffort && resumeParams.model;
     let savedModel: string | null | undefined;
     // Check the restored project's credential store before login. A second
     // resume just to discover that path would also start MCP servers twice.
-    const deferredKey = restart?.deferLogin ? apiKey : undefined;
+    const deferredKey =
+      restart && "deferLogin" in restart && restart.deferLogin ? apiKey : undefined;
     if (apiKey || checkEnvironment || includeLayers) {
       let directory = restart?.directory ?? resumeParams.cwd ?? cwd;
       let savedProvider: string | undefined;
@@ -632,11 +680,53 @@ async function* runConnection(
         if (!thread.workingDirectory && !restart) directory = saved.thread.cwd;
       }
 
-      const settings = await readConfig(directory, includeLayers || !!apiKey);
-      let physical = settings;
+      const current = await readConfig(directory, includeLayers || !!apiKey);
+      let settings = current;
+      let physical = !resumeId && linkedDirectory ? await readConfig(cwd) : settings;
+      // Ignoring a shared folder could disable the thread's command rules.
+      const sharedProjects = options.sharedProjects(settings, physical);
+      if (sharedProjects.length) {
+        retry = { resumeId, directory, sharedProjects };
+        finish();
+        return;
+      }
+      const linked = options.linkedCheckout && options.launcherProjects.size > 0;
+      let worktree: Map<string, ConfigReadResponse> | undefined;
+      // A linked checkout can inherit trust from the folder hidden at startup.
+      // Ask Rust to resolve any affected project layers without the synthetic
+      // flags and check any shared hooks. Keep logins and turns in the caller.
+      if (
+        linked &&
+        (confirmation ||
+          launch.overrides.some((flag) => /^\s*projects(?:\.|\s*=)/.test(flag)) ||
+          (checkTrust &&
+            (thread.sandboxMode ||
+              physical.config.default_permissions ||
+              physical.config.sandbox_mode)) ||
+          [settings, physical].some(({ layers }) =>
+            layers?.some(({ name, disabledReason }) => name.type === "project" && disabledReason),
+          ))
+      ) {
+        let flags = sessionFlags(current.layers);
+        // config/read resolves CLI paths against the requested directory. SQLite
+        // and its logs must stay in the original server's startup directory.
+        if (flags?.sqlite_home || flags?.log_dir) {
+          const startup = sessionFlags((await readConfig(launch.cwd)).layers);
+          flags = { ...flags, sqlite_home: startup?.sqlite_home, log_dir: startup?.log_dir };
+        }
+        const lookup = await cli.worktreeLookup(launch, flags, signal);
+        if (signal?.aborted) throw abortError(signal);
+        if (finished || streamClosed?.aborted) return;
+        worktree = new Map();
+        await runConnection(context, context.connect(lookup, apiKey), {
+          lookup: { codexHome, configs: worktree },
+        }).next();
+        if (finished) return;
+        settings = worktree.get(directory)!;
+        physical = !resumeId && linkedDirectory ? worktree.get(cwd)! : settings;
+      }
       if (!resumeId && linkedDirectory) {
         // Refuse to run under another project's policy when resolving a symlink.
-        physical = await readConfig(cwd);
         if (!(await sameProjectConfig(settings, physical))) {
           throw new Error(
             "The working directory and its symlink target load different Codex project settings. Set workingDirectory to the intended project directly.",
@@ -692,6 +782,14 @@ async function* runConnection(
           (startParams.config ??= {}).mcp_servers = { ...entries, ...Object.fromEntries(pinned) };
         }
       }
+      if (linked) {
+        // Replace only the synthetic CLI trust settings. Rust validates both
+        // worktree pointers and reapplies the user's trust at start or resume.
+        const params = resumeId ? overrides : startParams;
+        (params.config ??= {}).projects = worktree
+          ? (sessionFlags(settings.layers)?.projects ?? {})
+          : {};
+      }
       if (checkTrust) await options.preserveTrust(physical);
       if (checkEnvironment) {
         // App Server rejects provider changes on resume. Avoid sending the key
@@ -719,9 +817,12 @@ async function* runConnection(
           : provider?.requires_openai_auth !== false &&
             typeof provider?.env_key !== "string" &&
             typeof provider?.experimental_bearer_token !== "string" &&
-            (await needsEnvironmentLogin(request, codexHome, cwd, directory));
+            (await needsEnvironmentLogin(request, codexHome, cwd, directory, worktree));
         if (needsKey) {
-          if (apiKey) requireEphemeralStore(settings);
+          if (apiKey) {
+            requireEphemeralStore(current);
+            requireEphemeralStore(settings);
+          }
           // The replacement server masks the caller's store with its own
           // ephemeral flag. Decide now, using this launch's original key source.
           const deferLogin =
@@ -739,7 +840,7 @@ async function* runConnection(
           (params.config ??= {}).model_providers = providers;
         }
       }
-      if (apiKey && !deferredKey) await authenticateAppServer(apiKey, request, settings);
+      if (apiKey && !deferredKey) await authenticateAppServer(apiKey, request, current);
       if (confirmation) {
         startParams.ephemeral = true;
         startParams.config = {
@@ -983,7 +1084,13 @@ async function* runConnection(
 
   function handle(message: Message) {
     if ("error" in message) {
-      const error = new Error(`${message.id}: ${message.error.message}`);
+      const error =
+        (message.id === "config/read" ||
+          message.id === "thread/start" ||
+          message.id === "thread/resume") &&
+        /Error parsing project (?:hooks )?config file/.test(message.error.message)
+          ? new Error(invalidConfig)
+          : new Error(`${message.id}: ${message.error.message}`);
       if (message.id === "thread/resume" && restoreIdle) return rejectRegistration(error);
       if (message.id === "turn/start" && !turnId) {
         // A new thread needs its writer for a retry. An isolated job cannot retry.
@@ -998,6 +1105,7 @@ async function* runConnection(
         pending.resolve(message.result);
         pending = undefined;
       } else if (
+        !lookup &&
         !started &&
         message.id === (threadId !== null ? "thread/resume" : "thread/start")
       ) {
@@ -1090,11 +1198,19 @@ async function* runConnection(
           folders.length &&
           folders.every(
             ([, root]) =>
-              (options.serverCwd + path.sep).startsWith(root!) &&
-              !(cwd + path.sep).startsWith(root!),
+              options.launcherProjects.has(path.dirname(root! + ".codex")) ||
+              ((options.serverCwd + path.sep).startsWith(root!) &&
+                !(cwd + path.sep).startsWith(root!)),
           )
         )
           return;
+      }
+      // Don't run with fallback policies or expose TOML lines in diagnostics.
+      if (
+        message.method === "configWarning" &&
+        message.params.summary === "Invalid configuration; using defaults."
+      ) {
+        throw new Error(invalidConfig);
       }
       // Match exec's refusal to run without the user's command rules. App Server
       // reports this as a startup warning and provides no structured error code.

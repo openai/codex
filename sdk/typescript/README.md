@@ -474,6 +474,13 @@ const thread = codex.startThread({
 In `additionalDirectories`, `~` and `~/` use the CLI child's home directory. If you supply a
 custom `env`, include `HOME` (`USERPROFILE` on Windows) or pass absolute paths.
 
+When you set `workingDirectory`, the SDK uses that project's settings and any shared
+command rules. Relative image paths still resolve from the caller's directory.
+Credential helpers use the caller's directory unless you set `auth.cwd`.
+If App Server cannot load its configuration, the SDK stops before sending your prompt.
+To resume from a directory with a broken project configuration, pass the saved
+project's path as `workingDirectory`.
+
 If `workingDirectory` is a symlink, the SDK uses the path you supplied to resolve relative
 write permissions. If the link and its target load different project settings or different
 `.codex` directories, the SDK stops before starting the thread. Even an empty config file

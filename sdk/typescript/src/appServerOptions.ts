@@ -1,4 +1,4 @@
-import { realpath, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { toUSVString } from "node:util";
@@ -72,9 +72,47 @@ export async function appServerOptions(
     await stat(process.platform === "win32" ? logicalCwd : supplied);
   }
   const cwd = workingDirectory ? await realpath(logicalCwd) : logicalCwd;
-  const gitRoot = thread.skipGitRepoCheck ? undefined : await findGitRoot(cwd);
+
+  const gitRoot = thread.skipGitRepoCheck && serverCwd === cwd ? undefined : await findGitRoot(cwd);
   if (!thread.skipGitRepoCheck && gitRoot === undefined) {
     throw new Error("Not inside a trusted directory and --skip-git-repo-check was not specified.");
+  }
+
+  // App Server loads its launch project before thread/start. Keep helpers relative
+  // to the caller, but disable config layers that only belong to the caller.
+  const launcherProjects = new Set<string>();
+  if (serverCwd !== cwd) {
+    // Custom project markers can extend discovery above the nearest Git root.
+    // Only App Server knows which layers also belong to the thread.
+    const source = env ?? process.env;
+    const userHome = source[envKey(source, process.platform === "win32" ? "USERPROFILE" : "HOME")];
+    const codexHome = path.resolve(
+      serverCwd,
+      source[envKey(source, "CODEX_HOME")] || path.join(userHome || homedir(), ".codex"),
+    );
+    for (let dir = serverCwd; ; dir = path.dirname(dir)) {
+      const folder = path.join(dir, ".codex");
+      if (
+        folder !== codexHome &&
+        (await stat(path.join(folder, "config.toml")).catch(() => undefined))
+      ) {
+        // The CLI looks up project trust using ASCII lowercase on Windows.
+        launcherProjects.add(trustKey(dir));
+      }
+      if (dir === path.dirname(dir)) break;
+    }
+  }
+
+  function sharedProjects(logical: ConfigReadResponse, physical: ConfigReadResponse) {
+    if (!launcherProjects.size) return [];
+    const layers = [...new Set([logical, physical])].flatMap(({ layers }) => layers ?? []);
+    // Inherited trust doesn't make the main checkout's settings a shared layer.
+    return [...launcherProjects].filter((dir) =>
+      layers.some(
+        ({ name }) =>
+          name.type === "project" && path.relative(dir, path.dirname(name.dotCodexFolder)) === "",
+      ),
+    );
   }
 
   const config: CodexConfigObject = {};
@@ -137,14 +175,20 @@ export async function appServerOptions(
     if (!mode || mode === "read-only" || mode === ":read-only") return;
     if (layers?.some(({ name, disabledReason }) => name.type === "project" && !disabledReason))
       return;
-    const projects = config.projects;
-    if (projects && typeof projects === "object" && !Array.isArray(projects)) {
-      const root = thread.skipGitRepoCheck ? await findGitRoot(cwd) : gitRoot;
-      const saved = projects[cwd] ?? (root && projects[root]);
-      if (saved && typeof saved === "object" && "trust_level" in saved && saved.trust_level) return;
+    if (hasSavedTrust(config, cwd) || (gitRoot?.root && hasSavedTrust(config, gitRoot.root)))
+      return;
+    // A local guard must not discard explicit revocations on parent folders.
+    const flags = (startParams.config ??= {});
+    const projects = flags.projects ?? sessionFlags(layers)?.projects;
+    flags.projects = {
+      ...(projects && typeof projects === "object" && !Array.isArray(projects) && projects),
+      [cwd]: { trust_level: "untrusted" },
+    };
+    if (!config.approval_policy) {
+      // Keep the stricter policy when the project was explicitly revoked.
+      if (gitRoot?.link && (await revokedWorktree({ config, layers }, gitRoot.link))) return;
+      startParams.approvalPolicy = "on-request";
     }
-    (startParams.config ??= {}).projects = { [cwd]: { trust_level: "untrusted" } };
-    if (!config.approval_policy) startParams.approvalPolicy = "on-request";
   }
 
   // exec decodes the complete stdin prompt and strips one leading UTF-8 BOM.
@@ -205,6 +249,9 @@ export async function appServerOptions(
   return {
     cwd,
     serverCwd,
+    launcherProjects,
+    sharedProjects,
+    linkedCheckout: !!gitRoot?.link,
     config,
     startParams,
     resumeParams,
@@ -214,6 +261,45 @@ export async function appServerOptions(
     preserveTrust,
     directories,
   };
+}
+
+function trustKey(dir: string) {
+  return process.platform === "win32" ? dir.replace(/[A-Z]/g, (c) => c.toLowerCase()) : dir;
+}
+
+function hasSavedTrust({ projects }: ConfigReadResponse["config"], dir: string) {
+  if (!projects || typeof projects !== "object" || Array.isArray(projects)) return false;
+  const saved = projects[dir] ?? projects[trustKey(dir)];
+  return saved && typeof saved === "object" && "trust_level" in saved && saved.trust_level;
+}
+
+// A checkout with no .codex layer has no disabled reason. A pointer can only
+// tighten the approval policy. Never use it to grant trust or load a project.
+async function revokedWorktree(
+  { config, layers }: Pick<ConfigReadResponse, "config" | "layers">,
+  link: string,
+) {
+  if (
+    layers?.some(
+      ({ name, disabledReason }) =>
+        name.type === "project" &&
+        disabledReason?.includes(" is marked as untrusted in the effective configuration."),
+    )
+  )
+    return true;
+  if (!Object.keys(config.projects ?? {}).some((key) => hasSavedTrust(config, key) === "untrusted"))
+    return false;
+  const file = await lstat(link).catch(() => undefined);
+  if (!file?.isFile() || file.size > 64 * 1024) return false;
+  const pointer = (await readFile(link, "utf8").catch(() => "")).trim();
+  const target = pointer.match(/^gitdir:\s*(.+)$/)?.[1];
+  if (!target) return false;
+  const root = path.resolve(path.dirname(link), target, "../../..");
+  if (hasSavedTrust(config, root) === "untrusted") return true;
+  // Do not initiate a network lookup for a checkout-supplied UNC path.
+  if (process.platform === "win32" && root.startsWith("\\\\")) return true;
+  const canonical = await realpath(root).catch(() => undefined);
+  return canonical && hasSavedTrust(config, canonical) === "untrusted";
 }
 
 // Mirror codex_git_utils::get_git_repo_root, including worktrees with a .git file.
@@ -227,12 +313,17 @@ async function findGitRoot(cwd: string) {
       (!entry.isDirectory() || (await stat(path.join(git, "HEAD")).catch(() => undefined)))
     ) {
       // A linked checkout uses the main repository's trust root.
-      return entry.isDirectory() ? dir : null;
+      return entry.isDirectory() ? { root: dir } : { link: git };
     }
     const parent = path.dirname(dir);
     if (parent === dir) return undefined;
     dir = parent;
   }
+}
+
+export function sessionFlags(layers: ConfigReadResponse["layers"]) {
+  const flags = layers?.find(({ name }) => name.type === "sessionFlags")?.config;
+  if (flags && typeof flags === "object" && !Array.isArray(flags)) return flags;
 }
 
 // thread/resume restores saved settings ahead of CLI config. Promote only explicit launch
@@ -243,8 +334,8 @@ export function resumeOverrides(
 ) {
   const params: Omit<ThreadResumeParams, "threadId"> = {};
   let writableRoots: string[] | undefined;
-  const flags = layers?.find(({ name }) => name.type === "sessionFlags")?.config;
-  if (!flags || typeof flags !== "object" || Array.isArray(flags)) return { params, writableRoots };
+  const flags = sessionFlags(layers);
+  if (!flags) return { params, writableRoots };
 
   if ("model" in flags) params.model = config.model;
   if ("model_provider" in flags) params.modelProvider = config.model_provider;
