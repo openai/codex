@@ -65,31 +65,31 @@ def test_sync_and_async_initialization_round_trip_metadata(tmp_path) -> None:
             }
         async_summary = asyncio.run(async_scenario(harness))
 
+    for summary in (sync_summary, async_summary):
+        version = summary["server_version"]
+        assert isinstance(version, str) and version.split() == [version]
+
     assert {
         "sync": {
             "thread_id_present": bool(sync_summary["thread_id"]),
             "user_agent_present": bool(sync_summary["user_agent"]),
             "server_name_present": bool(sync_summary["server_name"]),
-            "server_version_present": bool(sync_summary["server_version"]),
         },
         "async": {
             "thread_id_present": bool(async_summary["thread_id"]),
             "user_agent_present": bool(async_summary["user_agent"]),
             "server_name_present": bool(async_summary["server_name"]),
-            "server_version_present": bool(async_summary["server_version"]),
         },
     } == {
         "sync": {
             "thread_id_present": True,
             "user_agent_present": True,
             "server_name_present": True,
-            "server_version_present": True,
         },
         "async": {
             "thread_id_present": True,
             "user_agent_present": True,
             "server_name_present": True,
-            "server_version_present": True,
         },
     }
 

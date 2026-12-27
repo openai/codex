@@ -4,16 +4,16 @@ from .models import InitializeResponse, ServerInfo
 
 
 def _split_user_agent(user_agent: str) -> tuple[str | None, str | None]:
-    raw = user_agent.strip()
+    # Ignore the platform and client suffix, which may contain its own slashes.
+    raw = user_agent.partition(" (")[0].strip()
     if not raw:
         return None, None
     if "/" in raw:
         name, version = raw.split("/", 1)
-        return (name or None), (version or None)
-    parts = raw.split(maxsplit=1)
-    if len(parts) == 2:
-        return parts[0], parts[1]
-    return raw, None
+        tokens = version.split(maxsplit=1)
+        return name or None, tokens[0] if tokens else None
+    parts = raw.split(maxsplit=2)
+    return parts[0], parts[1] if len(parts) > 1 else None
 
 
 def validate_initialize_metadata(payload: InitializeResponse) -> InitializeResponse:

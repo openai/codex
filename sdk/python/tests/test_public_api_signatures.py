@@ -5,6 +5,8 @@ import inspect
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 import openai_codex
 import openai_codex.types as public_types
 from openai_codex import (
@@ -562,15 +564,52 @@ def test_lifecycle_methods_are_codex_scoped() -> None:
         _assert_no_any_annotations(fn)
 
 
-def test_initialize_metadata_parses_user_agent_shape() -> None:
+@pytest.mark.parametrize(
+    ("user_agent", "name", "version"),
+    [
+        ("codex-cli/1.2.3", "codex-cli", "1.2.3"),
+        (
+            "codex/0.167.0-alpha.4.1 (Windows 10.0.26200; x86_64) dumb (codex_python_sdk; 0.0.0-dev)",
+            "codex",
+            "0.167.0-alpha.4.1",
+        ),
+        ("codex/1.2 terminal", "codex", "1.2"),
+        ("codex 1.2 terminal", "codex", "1.2"),
+        ("codex 1.2 (OS) client/3", "codex", "1.2"),
+        ("Codex Desktop/1.2 (OS) client/3", "Codex Desktop", "1.2"),
+    ],
+)
+def test_initialize_metadata_parses_user_agent_shape(
+    user_agent: str, name: str, version: str
+) -> None:
     """Initialize metadata should accept the legacy user-agent-only payload shape."""
-    payload = InitializeResponse.model_validate({"userAgent": "codex-cli/1.2.3"})
+    payload = InitializeResponse(userAgent=user_agent)
     parsed = validate_initialize_metadata(payload)
     assert parsed is payload
-    assert parsed.userAgent == "codex-cli/1.2.3"
-    assert parsed.serverInfo is not None
-    assert parsed.serverInfo.name == "codex-cli"
-    assert parsed.serverInfo.version == "1.2.3"
+    assert parsed.model_dump(exclude_none=True) == {
+        "userAgent": user_agent,
+        "serverInfo": {"name": name, "version": version},
+    }
+
+
+@pytest.mark.parametrize(
+    "server_info",
+    [
+        {"name": "custom"},
+        {"version": "2.0 custom build"},
+        {"name": "custom", "version": "2.0 custom build"},
+    ],
+)
+def test_initialize_metadata_preserves_explicit_server_info(server_info: dict[str, str]) -> None:
+    user_agent = "codex/1.2 (OS) client/3"
+    payload = InitializeResponse.model_validate(
+        {"userAgent": user_agent, "serverInfo": server_info}
+    )
+    parsed = validate_initialize_metadata(payload)
+    assert parsed.model_dump(exclude_none=True) == {
+        "userAgent": user_agent,
+        "serverInfo": {"name": "codex", "version": "1.2", **server_info},
+    }
 
 
 def test_initialize_metadata_requires_non_empty_information() -> None:
