@@ -57,7 +57,7 @@ from openai_codex.types import (
 ## Codex (sync)
 
 ```python
-Codex(config: CodexConfig | None = None)
+Codex(config: CodexConfig | None = None, *, on_user_input=None, user_input_timeout_s=120.0)
 ```
 
 Properties/methods:
@@ -91,6 +91,54 @@ server's default behavior. This does not remove history from the model's
 context. Both methods return a thread handle; use `thread.read(include_turns=True)`
 to retrieve its history.
 
+### Answering agent questions (experimental)
+
+Pass `on_user_input` to answer `item/tool/requestUserInput` on active turns. Use
+`request.thread_id`, `turn_id`, and `item_id` to route prompts to the right user.
+Approval and MCP handlers are separate.
+
+```python
+from openai_codex import Codex, CodexConfig
+from openai_codex.types import ToolRequestUserInputParams
+
+
+def ask(request: ToolRequestUserInputParams) -> dict[str, str] | None:
+    answers = {}
+    for question in request.questions:
+        if question.is_secret:
+            return None
+        print(question.question)
+        for option in question.options or []:
+            print(option.label, "-", option.description)
+        answers[question.id] = input("Your answer (use the exact label to select an option): ")
+    return answers
+
+
+with Codex(CodexConfig(experimental_api=False), on_user_input=ask) as codex:
+    thread = codex.thread_start()
+    result = thread.run("Use request_user_input to ask which language to greet me in.")
+    print(result.final_response)
+```
+
+Return one nonblank string per question ID. Use exact option labels or write in
+an answer when `is_other` is true or there are no options. The model decides
+whether to ask. CLI 0.153.4 and 0.179.0 require options for model questions and
+add a write-in choice. Answers can reach the model and history, even for
+`is_secret` questions. Avoid logging answers or collecting credentials.
+
+Sync callbacks run on worker threads. With `AsyncCodex`, pass an async callback
+that awaits your UI on the turn's event loop. Return `None` to skip. Exceptions,
+invalid answers, requests beyond 16 concurrent callbacks and timeouts also send
+empty answers. Set `user_input_timeout_s` to change the 120-second deadline.
+The SDK cancels async callbacks and ignores late answers. Give blocking UI
+operations their own timeout because Python cannot stop running sync callbacks.
+
+Opting in enables `features.default_mode_request_user_input` on thread start,
+resume and fork. The SDK requires CLI 0.149.0 or newer, checks the effective
+thread flag before each turn (including on unversioned checkouts), and raises
+`CodexError` if unavailable. Both tested releases support Default mode with
+either `experimental_api` setting. Omitting the callback preserves existing behavior.
+
 ### Deprecated personality selection
 
 `thread_start(...)`, `thread_resume(...)`, and the thread's `run(...)` and
@@ -115,7 +163,7 @@ app-server; it describes selectable personality, not the separate
 ## AsyncCodex (async parity)
 
 ```python
-AsyncCodex(config: CodexConfig | None = None)
+AsyncCodex(config: CodexConfig | None = None, *, on_user_input=None, user_input_timeout_s=120.0)
 ```
 
 Preferred usage:

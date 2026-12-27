@@ -7619,6 +7619,26 @@ class ToolExposureSurface(Enum):
     direct = "direct"
 
 
+class ToolRequestUserInputOption(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    description: str
+    label: str
+
+
+class ToolRequestUserInputQuestion(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    header: str
+    id: str
+    is_other: Annotated[bool | None, Field(alias="isOther")] = False
+    is_secret: Annotated[bool | None, Field(alias="isSecret")] = False
+    options: list[ToolRequestUserInputOption] | None = None
+    question: str
+
+
 class ComputerUseToolSurface(BaseModel):
     model_config = ConfigDict(
         populate_by_name=True,
@@ -12558,6 +12578,25 @@ class ThreadUsage(BaseModel):
         ),
     ] = None
     thread_id: Annotated[str, Field(alias="threadId")]
+
+
+class ToolRequestUserInputParams(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    auto_resolution_ms: Annotated[
+        int | None,
+        Field(
+            alias="autoResolutionMs",
+            description="@deprecated Use `isBlocking` to decide whether the request should block.",
+            ge=0,
+        ),
+    ] = None
+    is_blocking: Annotated[bool, Field(alias="isBlocking")]
+    item_id: Annotated[str, Field(alias="itemId")]
+    questions: list[ToolRequestUserInputQuestion]
+    thread_id: Annotated[str, Field(alias="threadId")]
+    turn_id: Annotated[str, Field(alias="turnId")]
 
 
 class ToolsV2(BaseModel):

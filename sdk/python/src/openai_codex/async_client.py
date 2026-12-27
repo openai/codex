@@ -344,7 +344,10 @@ class AsyncCodexClient:
             copy_context().run, self._sync._start_turn, thread_id, input_items, params, for_handle
         )
         try:
-            return await asyncio.wrap_future(operation)
+            started, registration = await asyncio.wrap_future(operation)
+            if for_handle:
+                registration.cursor.activate_user_input()
+            return started, registration
         except asyncio.CancelledError:
 
             def discard_cancelled_result(

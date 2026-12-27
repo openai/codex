@@ -534,6 +534,15 @@ def _normalized_schema_bundle_text(schema_dir: Path) -> str:
     _preserve_guardian_approval_path_wrappers(schema)
     definitions = schema.get("definitions", {})
     if isinstance(definitions, dict):
+        # Server-initiated requests live outside the aggregate v2 bundle.
+        requests = json.loads((schema_dir / "ServerRequest.json").read_text())["definitions"]
+        for name in (
+            "ToolRequestUserInputOption",
+            "ToolRequestUserInputQuestion",
+            "ToolRequestUserInputParams",
+        ):
+            definitions[name] = requests[name]
+
         # Serde sends camelCase for these variant fields even when the schema
         # lists their Rust names. Normalize both the keys and required fields.
         wire_names = {

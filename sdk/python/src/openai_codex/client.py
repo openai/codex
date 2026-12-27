@@ -7,7 +7,7 @@ import threading
 import uuid
 from _thread import LockType
 from collections import deque
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -19,6 +19,7 @@ from ._goal import _GoalOperationState
 from ._initialize_metadata import _split_user_agent
 from ._message_router import MessageRouter, _TurnRegistration, _TurnSubscription
 from ._runtime_requirements import CheckoutCapabilities, require_runtime_version
+from ._user_input import FEATURE as USER_INPUT_FEATURE, UserInput, enable_user_input
 from ._version import __version__ as SDK_VERSION
 from .errors import CodexError, InvalidRequestError, TransportClosedError
 from .generated.notification_registry import NOTIFICATION_MODELS
@@ -28,6 +29,7 @@ from .generated.v2_all import (
     CancelLoginAccountResponse,
     ChatgptDeviceCodeLoginAccountResponse,
     ChatgptLoginAccountResponse,
+    ExperimentalFeatureListResponse,
     GetAccountParams as V2GetAccountParams,
     GetAccountResponse,
     IdleThreadStatus,
@@ -318,7 +320,16 @@ class CodexClient:
 
         # A reader from the previous process may still be waiting on an inherited pipe.
         if self._router.closed:
+            previous = self._router.user_input
             self._router = MessageRouter()
+            if previous is not None:
+                # Keep the callback configuration, never the previous process's pending answers.
+                self._router.user_input = UserInput(
+                    self._router,
+                    previous.handler,
+                    previous.timeout_s,
+                    asynchronous=previous.asynchronous,
+                )
             self._stderr_lines = deque(maxlen=self._stderr_lines.maxlen)
         self._stderr_thread = None
         self._reader_thread = None
@@ -382,6 +393,11 @@ class CodexClient:
         with self._lifecycle_lock:
             router.ensure_open()
             self._runtime_version = version.split()[0] if version and version.strip() else None
+            if router.user_input and self._runtime_version != "0.0.0":
+                try:
+                    require_runtime_version(self._runtime_version, minimum="0.149.0")
+                except ValueError as exc:
+                    raise CodexError(f"on_user_input: {exc}") from exc
         self._write_message({"method": "initialized"}, router)
         return result
 
@@ -402,6 +418,8 @@ class CodexClient:
         *,
         response_model: type[ModelT],
     ) -> ModelT:
+        if router.user_input and method in {"thread/start", "thread/resume", "thread/fork"}:
+            params = enable_user_input(params or {})
         runtime_fields = {
             "turn/start": ("toolOutput", "turnTrigger", "serviceTierForTurn"),
             "thread/resume": ("excludeTurns",),
@@ -785,6 +803,8 @@ class CodexClient:
                 "threadId": thread_id,
                 "input": self._normalize_input_items(input_items),
             }
+            if router.user_input:
+                self._check_user_input(router, thread_id)
             with router.pending_turn(thread_id) as cursors:
                 started = self._request(
                     router, "turn/start", payload, response_model=TurnStartResponse
@@ -797,6 +817,27 @@ class CodexClient:
                         started.turn.id, thread_id, cursors, for_handle=for_handle
                     )
                     return started, subscription
+
+    def _check_user_input(self, router: MessageRouter, thread_id: str) -> None:
+        # Feature availability and overrides can vary across loaded threads,
+        # even when the CLI advertises request_user_input to the model.
+        cursor = None
+        while True:
+            page = self._request(
+                router,
+                "experimentalFeature/list",
+                {"threadId": thread_id, "limit": 1000, "cursor": cursor},
+                response_model=ExperimentalFeatureListResponse,
+            )
+            for feature in page.data:
+                if feature.name == USER_INPUT_FEATURE and feature.enabled:
+                    return
+            cursor = page.next_cursor
+            if cursor is None:
+                raise CodexError(
+                    f"on_user_input requires features.{USER_INPUT_FEATURE} enabled on this "
+                    f"thread (Codex CLI {self._runtime_version or 'unknown'})"
+                )
 
     @contextmanager
     def _thread_start_lock(self, thread_id: str) -> Generator[None, None, None]:
@@ -821,12 +862,14 @@ class CodexClient:
     def _turn_interrupt(
         self, router: MessageRouter, thread_id: str, turn_id: str
     ) -> TurnInterruptResponse:
-        return self._request(
-            router,
-            "turn/interrupt",
-            {"threadId": thread_id, "turnId": turn_id},
-            response_model=TurnInterruptResponse,
-        )
+        handler = router.user_input
+        with handler.interrupt(thread_id, turn_id) if handler else nullcontext():
+            return self._request(
+                router,
+                "turn/interrupt",
+                {"threadId": thread_id, "turnId": turn_id},
+                response_model=TurnInterruptResponse,
+            )
 
     def turn_steer(
         self,
@@ -1008,11 +1051,21 @@ class CodexClient:
 
     def _reader_loop(self, stdout: IO[str], router: MessageRouter) -> None:
         """Continuously classify transport messages into requests, responses, and events."""
+
+        def reply(claim: Callable[[], JsonObject | None]) -> None:
+            try:
+                self._write_message(claim, router)
+            except (TransportClosedError, OSError, ValueError):
+                router.fail_all(TransportClosedError("Could not send user input"))
+
         try:
             while True:
                 msg = self._read_message(stdout)
                 router.ensure_open()
                 if "method" in msg and "id" in msg:
+                    if msg["method"] == "item/tool/requestUserInput" and router.user_input:
+                        router.user_input.dispatch(msg, reply)
+                        continue
                     response = self._handle_server_request(msg)
                     self._write_message({"id": msg["id"], "result": response}, router)
                     continue
@@ -1042,12 +1095,18 @@ class CodexClient:
             params if isinstance(params, dict) else None,
         )
 
-    def _write_message(self, payload: JsonObject, router: MessageRouter) -> None:
+    def _write_message(
+        self, payload: JsonObject | Callable[[], JsonObject | None], router: MessageRouter
+    ) -> None:
         with self._lock:
             proc = self._proc
             if proc is None or proc.stdin is None or router is not self._router:
                 raise TransportClosedError("Codex process is not running")
-            line = json.dumps(payload) + "\n"
+            # Claim a queued answer only after acquiring the process write lock.
+            message = payload if isinstance(payload, dict) else payload()
+            if message is None:
+                return
+            line = json.dumps(message) + "\n"
             router.ensure_open()
             try:
                 proc.stdin.write(line)

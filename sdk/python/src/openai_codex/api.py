@@ -45,6 +45,7 @@ from ._run import (
     _collect_turn_result,
 )
 from ._sandbox import Sandbox as Sandbox, _sandbox_mode, _sandbox_policy
+from ._user_input import AsyncUserInputHandler, UserInput, UserInputHandler
 from .async_client import AsyncCodexClient
 from .client import CodexClient, CodexConfig, _turn_completion
 from .generated.v2_all import (
@@ -85,8 +86,17 @@ class Codex:
     context manager so resources are closed promptly.
     """
 
-    def __init__(self, config: CodexConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: CodexConfig | None = None,
+        *,
+        on_user_input: UserInputHandler | None = None,
+        user_input_timeout_s: float = 120.0,
+    ) -> None:
         self._client = CodexClient(config=config)
+        if on_user_input is not None:
+            router = self._client._router
+            router.user_input = UserInput(router, on_user_input, user_input_timeout_s)
         try:
             self._client.start()
             self._init = validate_initialize_metadata(self._client.initialize())
@@ -325,8 +335,19 @@ class AsyncCodex:
     or first awaited API use.
     """
 
-    def __init__(self, config: CodexConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: CodexConfig | None = None,
+        *,
+        on_user_input: AsyncUserInputHandler | None = None,
+        user_input_timeout_s: float = 120.0,
+    ) -> None:
         self._client = AsyncCodexClient(config=config)
+        if on_user_input is not None:
+            router = self._client._sync._router
+            router.user_input = UserInput(
+                router, on_user_input, user_input_timeout_s, asynchronous=True
+            )
         self._init: InitializeResponse | None = None
         self._initialized = False
         self._init_lock = asyncio.Lock()

@@ -13,18 +13,17 @@ from packaging.version import InvalidVersion, Version
 MINIMUM_RUNTIME_VERSION = "0.151.0"
 
 
-def require_runtime_version(version: str | None) -> None:
+def require_runtime_version(version: str | None, *, minimum: str = MINIMUM_RUNTIME_VERSION) -> None:
     """Reject unknown or unsupported versions, including prereleases at the minimum."""
     # CLI alpha hotfixes use 0.154.0-alpha.1.2; PEP 440 spells that a1.post2.
     normalized = re.sub(r"-alpha\.(\d+)\.(\d+)$", r"a\1.post\2", version or "")
     try:
-        if Version(normalized) >= Version(MINIMUM_RUNTIME_VERSION):
+        if Version(normalized) >= Version(minimum):
             return
     except InvalidVersion:
         pass
     raise ValueError(
-        f"Codex CLI {MINIMUM_RUNTIME_VERSION} or newer is required; "
-        f"reported version is {version or 'unknown'!r}"
+        f"Codex CLI {minimum} or newer is required; reported version is {version or 'unknown'!r}"
     )
 
 

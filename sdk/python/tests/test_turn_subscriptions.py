@@ -422,11 +422,16 @@ def test_abandoned_handle_releases_completed_history():
     assert client._router._turn_states == {}
 
 
-def test_cancelled_async_consumer_leaves_other_handle_intact():
+@pytest.mark.parametrize("interactive", [False, True])
+def test_cancelled_async_consumer_leaves_other_handle_intact(interactive):
     async def scenario():
         loop = asyncio.get_running_loop()
         loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
-        codex = AsyncCodex()
+
+        async def decline(request):
+            return None
+
+        codex = AsyncCodex(on_user_input=decline if interactive else None)
         codex._initialized = True
         client = codex._client._sync
         original = AsyncTurnHandle(codex, "thread-1", "turn-1")
@@ -437,6 +442,7 @@ def test_cancelled_async_consumer_leaves_other_handle_intact():
         try:
             with pytest.raises(asyncio.CancelledError):
                 await task
+            assert original._subscription._state.wakeup is None
             # No other reader is running and no events have arrived to free a stuck worker.
             await asyncio.wait_for(asyncio.to_thread(lambda: None), timeout=2)
         finally:
