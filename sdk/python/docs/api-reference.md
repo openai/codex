@@ -371,6 +371,9 @@ Use the returned view to start, resume or fork a thread. It shares the
 client's connection. Threads you start directly on `codex` don't inherit
 the view's tools. Create a new view after switching clients.
 
+Plain functions can run concurrently. To let reads overlap while writes
+run alone, [register tools with a shared `ToolLock`](python-tools.md#share-reads-and-run-writes-one-at-a-time).
+
 The SDK uses each function's name, docstring and parameter annotations to
 describe the tool to the model.
 Python tools require a local App Server and the experimental API, which

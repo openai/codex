@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from typing import (
     AsyncGenerator,
     AsyncIterator,
-    Callable,
     Generator,
     Generic,
     Iterator,
@@ -64,6 +63,7 @@ from ._subagents import (
     SubagentMessage as SubagentMessage,
     _SubagentTracker,
 )
+from ._tool_lock import _ToolInput
 from ._user_input import AsyncUserInputHandler, UserInput, UserInputHandler
 from .async_client import AsyncCodexClient, _finish_lifecycle_worker
 from .client import CodexClient, CodexConfig, _turn_completion
@@ -108,12 +108,12 @@ _ClientT = TypeVar("_ClientT")
 class _ThreadBindings(Generic[_ClientT]):
     # Plain clients use the same generated methods with no bindings. A view
     # keeps the original client alive and shares its initialization and locks.
-    _thread_tools: Sequence[Callable[..., object]] | None = None
+    _thread_tools: Sequence[_ToolInput] | None = None
 
     def __init__(
         self,
         owner: _ClientT,
-        tools: Sequence[Callable[..., object]],
+        tools: Sequence[_ToolInput],
     ) -> None:
         self._parent = owner
         self._thread_tools = tuple(tools)
@@ -334,11 +334,12 @@ class Codex(_ThreadFactory):
     def with_tools(
         self,
         *,
-        tools: Sequence[Callable[..., object]],
+        tools: Sequence[_ToolInput],
     ) -> _ThreadFactory:
         """Bind tools to threads you start, resume or fork through the returned view.
 
         The view shares this client's connection. Other threads keep their own tools.
+        Use ToolLock.read() and ToolLock.write() to coordinate access to shared data.
         """
         return _ThreadFactory(self, tools)
 
@@ -716,11 +717,12 @@ class AsyncCodex(_AsyncThreadFactory):
     def with_tools(
         self,
         *,
-        tools: Sequence[Callable[..., object]],
+        tools: Sequence[_ToolInput],
     ) -> _AsyncThreadFactory:
         """Bind tools to threads you start, resume or fork through the returned view.
 
         The view shares this client's connection. Other threads keep their own tools.
+        Use ToolLock.read() and ToolLock.write() to coordinate access to shared data.
         """
         return _AsyncThreadFactory(self, tools)
 

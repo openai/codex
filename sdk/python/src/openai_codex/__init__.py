@@ -14,6 +14,7 @@ run a turn::
 
 from ._agents import AgentDefinition
 from ._output import OutputParseError, ParsedTurnResult
+from ._tool_lock import ToolLock
 from ._transport import AppServerTransport
 from ._version import __version__
 from .api import (
@@ -66,6 +67,7 @@ __all__ = [
     "CodexConfig",
     "AgentDefinition",
     "AppServerTransport",
+    "ToolLock",
     "Codex",
     "AsyncCodex",
     "ApprovalMode",

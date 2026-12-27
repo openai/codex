@@ -109,6 +109,52 @@ Run `python owner.py` again. The second answer should name the identity
 team. Keep the function name and parameters compatible with the saved
 tool. To add a new tool, start a new thread.
 
+## Share reads and run writes one at a time
+
+Use one `ToolLock` for tools that share data. Save this example as
+`inventory.py`. It changes only a dictionary in memory.
+
+```python
+from openai_codex import ApprovalMode, Codex, Sandbox, ToolLock
+
+stock = {"pears": 3, "apples": 2}
+lock = ToolLock()
+
+
+def count(item: str) -> int:
+    """Return the number of items in stock."""
+    return stock.get(item, 0)
+
+
+def reserve(item: str) -> bool:
+    """Reserve one item if it is in stock."""
+    if count(item) == 0:
+        return False
+    stock[item] -= 1
+    return True
+
+
+with Codex() as codex:
+    inventory = codex.with_tools(tools=[lock.read(count), lock.write(reserve)])
+    thread = inventory.thread_start(sandbox=Sandbox.read_only, approval_mode=ApprovalMode.deny_all)
+    thread.run("Use count for pears and apples, then use reserve once for pears.")
+    print(stock)
+```
+
+Run `python inventory.py`. If Codex reserves one pear, you'll see
+`{'pears': 2, 'apples': 2}`. The two counts can overlap. A reservation
+waits for earlier calls to finish and blocks later calls until it finishes.
+Order follows the requests the SDK receives. Codex decides which calls to
+make and whether to send them in parallel.
+
+Reuse the same lock across tools, threads and clients in this process,
+including when you resume a thread. Plain functions and direct Python
+calls bypass the lock. A tool that waits for another tool on the same
+lock can deadlock.
+
+Both clients hold the lock until the function finishes, even if you interrupt
+the turn. Wait for any background work on the shared data before returning.
+
 ## Troubleshoot a tool call
 
 A turn can finish with an answer even if a tool fails. If the first

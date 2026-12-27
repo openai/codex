@@ -16,6 +16,7 @@ from . import _initialize_metadata
 from ._goal import _GoalOperationState
 from ._mcp_status import McpServerStatusPage
 from ._message_router import LoginCompletion, _TurnRegistration, _TurnSubscription
+from ._tool_lock import _ToolInput
 from ._user_input import AsyncUserInputHandler, UserInput
 from .client import CodexClient, CodexConfig, _turn_completion, _turn_delta
 from .errors import TransportClosedError
@@ -356,7 +357,7 @@ class AsyncCodexClient:
         self,
         params: V2ThreadStartParams | JsonObject | None = None,
         *,
-        tools: Sequence[Callable[..., object]] | None = None,
+        tools: Sequence[_ToolInput] | None = None,
     ) -> ThreadStartResponse:
         """Start a thread using the wrapped sync client."""
         with self._sync._tools.pending_registration() as registration:
@@ -372,7 +373,7 @@ class AsyncCodexClient:
         thread_id: str,
         params: V2ThreadResumeParams | JsonObject | None = None,
         *,
-        tools: Sequence[Callable[..., object]] | None = None,
+        tools: Sequence[_ToolInput] | None = None,
     ) -> ThreadResumeResponse:
         """Resume a thread using the wrapped sync client."""
         with self._sync._tools.pending_registration() as registration:
@@ -399,7 +400,7 @@ class AsyncCodexClient:
         thread_id: str,
         params: V2ThreadForkParams | JsonObject | None = None,
         *,
-        tools: Sequence[Callable[..., object]] | None = None,
+        tools: Sequence[_ToolInput] | None = None,
     ) -> ThreadForkResponse:
         """Fork a thread using the wrapped sync client."""
         with self._sync._tools.pending_registration() as registration:

@@ -6,7 +6,8 @@ import json
 import threading
 from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from functools import partial, wraps
 from typing import Any
@@ -15,6 +16,7 @@ from pydantic import TypeAdapter, ValidationError
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core import core_schema
 
+from ._tool_lock import _LockedTool, _ToolInput
 from .generated.v2_all import FunctionDynamicToolSpec
 from .models import JsonObject, JsonValue
 
@@ -110,6 +112,7 @@ def _function_reply(value: object) -> JsonObject:
 class _Tool:
     prepare: Callable[[JsonObject], Callable[[], Any]]
     loop: asyncio.AbstractEventLoop | None
+    access: _LockedTool | None = None
     previous: "_Tool | None" = None
     withdrawn: bool = False
 
@@ -117,7 +120,7 @@ class _Tool:
 class _ThreadTools:
     def __init__(
         self,
-        functions: Sequence[Callable[..., object]],
+        functions: Sequence[_ToolInput],
         loop: asyncio.AbstractEventLoop | None,
     ) -> None:
         self.handlers: dict[str, _Tool] = {}
@@ -125,9 +128,11 @@ class _ThreadTools:
 
     def _bind(
         self,
-        fn: Callable[..., object],
+        entry: _ToolInput,
         loop: asyncio.AbstractEventLoop | None,
     ) -> JsonObject:
+        access = entry if isinstance(entry, _LockedTool) else None
+        fn = access.function if access else entry
         if not (inspect.isfunction(fn) or inspect.ismethod(fn)):
             raise TypeError("Tools must be Python functions or bound methods")
         name = fn.__name__
@@ -149,7 +154,7 @@ class _ThreadTools:
             # Preserve JSON validation for types such as dates and UUIDs.
             return adapter.validate_json(json.dumps(arguments, allow_nan=False), strict=True)
 
-        handler = _Tool(prepare_function, loop if is_async else None)
+        handler = _Tool(prepare_function, loop if is_async else None, access)
         if name in {"exec_command", "shell_command"}:
             raise ValueError(f"Reserved tool name: {name}")
         if name in self.handlers:
@@ -168,11 +173,15 @@ class _PendingCall:
     thread_id: str
     turn_id: str | None
     tool: _Tool | None
-    future: Future[object] | None = None
+    future: Future[Any] | None = None
+    task: asyncio.Task[Any] | None = None
 
     def cancel(self) -> None:
-        if self.future is not None:
-            self.future.cancel()
+        if (task := self.task) is not None:
+            with suppress(RuntimeError):  # The owning event loop can close concurrently.
+                task.get_loop().call_soon_threadsafe(task.cancel)
+        elif (future := self.future) is not None:
+            future.cancel()
 
 
 @dataclass
@@ -193,6 +202,9 @@ class _ToolDispatcher:
         self._workers = ThreadPoolExecutor(thread_name_prefix="codex-tool")
         # Sync callbacks can wait for an async tool on another turn.
         self._validation = ThreadPoolExecutor(thread_name_prefix="codex-tool-validation")
+        # Locked results must release their resource even if validation workers
+        # are waiting for this turn or an unrelated reply is stuck in the pipe.
+        self._snapshots = ThreadPoolExecutor(max_workers=1, thread_name_prefix="codex-tool-result")
         # A callback can be waiting for another turn whose reply must be sent.
         self._replies = ThreadPoolExecutor(max_workers=1, thread_name_prefix="codex-tool-reply")
         self._pending: dict[str | int, _PendingCall] = {}
@@ -216,13 +228,13 @@ class _ToolDispatcher:
                 if registration.thread_id is not None:
                     self._withdraw(registration.thread_id, registration.installed)
                 withdrawn = [
-                    call.future
+                    call
                     for call in self._pending.values()
-                    if call.tool is not None and call.tool.withdrawn and call.future is not None
+                    if call.tool is not None and call.tool.withdrawn
                 ]
             # Cancelling a future can immediately reenter the dispatcher.
-            for future in withdrawn:
-                future.cancel()
+            for call in withdrawn:
+                call.cancel()
             raise
         else:
             with self._lock:
@@ -303,7 +315,9 @@ class _ToolDispatcher:
                     with self._lock:
                         if self._pending.get(request_id) is not pending:
                             return None
-                        pending.future = None
+                        # A result's finalizer can reenter the dispatcher.
+                        _keep_alive = pending.future, pending.task
+                        pending.future = pending.task = None
                         pending.tool = None
                         if tool.withdrawn:
                             return {
@@ -314,15 +328,16 @@ class _ToolDispatcher:
 
                 send(claim)
 
+            self._pending[request_id] = pending
+
             def fail(message: str) -> bool:
-                self._pending[request_id] = pending
                 self._replies.submit(reply, _tool_reply(message, success=False))
                 return True
 
             if not isinstance(turn_id, str) or not isinstance(arguments, dict):
                 return fail("Invalid tool call")
 
-            def check_active() -> None:
+            def check_active(task: asyncio.Task[Any] | None = None) -> None:
                 # Resume cancellation can withdraw the handler while the server
                 # still expects a reply. Only a cancelled request suppresses it.
                 with self._lock:
@@ -332,6 +347,7 @@ class _ToolDispatcher:
                         or tool.withdrawn
                     ):
                         raise asyncio.CancelledError
+                    pending.task = task
 
             def prepare() -> Callable[[], Any]:
                 check_active()
@@ -342,50 +358,99 @@ class _ToolDispatcher:
                 check_active()
                 return call()
 
-            async def invoke_async() -> object:
+            async def invoke_async(call: Callable[[], Any]) -> object:
+                # Cancel the task itself. Cancelling the threadsafe proxy would
+                # release the lock before the coroutine finishes its cleanup.
+                check_active(asyncio.current_task())
                 try:
-                    call = await asyncio.get_running_loop().run_in_executor(
-                        self._validation, prepare
-                    )
-                    check_active()
                     return await call()
                 except (SystemExit, KeyboardInterrupt) as exc:
                     # asyncio re-raises these on the host loop even if the task has a waiter.
                     raise RuntimeError("Python tool exited") from exc
 
-            if tool.loop is None:
-                future = self._workers.submit(invoke_sync)
-            else:
-                if not tool.loop.is_running():
-                    return fail("Tool loop closed")
-                call = invoke_async()
-                try:
-                    future = asyncio.run_coroutine_threadsafe(call, tool.loop)
-                except RuntimeError:
-                    call.close()
-                    return fail("Tool loop closed")
-            pending.future = future
-            self._pending[request_id] = pending
+            # Validation and admission can finish in another caller's context.
+            context = copy_context()
+            access = tool.access
+            ticket = access.lock._enqueue(exclusive=access.exclusive) if access else None
+            pending.future = ticket
 
-        def send_result(done: Future[object]) -> None:
+        def result(done: Future[Any]) -> JsonObject:
             try:
-                result = _function_reply(done.result())
+                return _function_reply(done.result())
             except ValidationError:
-                result = _tool_reply("Invalid tool arguments", success=False)
+                return _tool_reply("Invalid tool arguments", success=False)
             except BaseException:
-                # Even a callback that exits its worker must produce a terminal reply.
-                # Exception messages and tracebacks can contain private application data.
-                result = _tool_reply("Python tool failed", success=False)
-            reply(result)
+                # Never expose application exceptions or tracebacks.
+                return _tool_reply("Python tool failed", success=False)
 
-        def complete(done: Future[object]) -> None:
-            # The callback can run on the asyncio loop or the reader. Keep blocking
-            # writes on a worker and discard results for requests the server withdrew.
+        def release() -> None:
+            nonlocal ticket
+            if access is not None and ticket is not None:
+                access.lock._release(ticket)
+                ticket = None  # Detach the admission callback and its captured arguments.
+
+        def serialized(done: Future[JsonObject]) -> None:
+            release()
             with self._lock:
                 if self._pending.get(request_id) is pending:
-                    self._replies.submit(send_result, done)
+                    self._replies.submit(reply, done.result())
 
-        future.add_done_callback(complete)
+        def complete(done: Future[Any]) -> None:
+            # Snapshot mutable results under the lock, but never hold it for I/O.
+            with self._lock:
+                if self._pending.get(request_id) is pending:
+                    if access is None:
+                        self._replies.submit(lambda: reply(result(done)))
+                        return
+                    snapshot = self._snapshots.submit(result, done)
+                else:
+                    snapshot = None
+            if snapshot is None:
+                release()
+            else:
+                snapshot.add_done_callback(serialized)
+
+        def submit(
+            on_done: Callable[[Future[Any]], None], call: Callable[[], Any] | None = None
+        ) -> None:
+            future: Future[Any] | None = None
+            with self._lock:
+                if self._pending.get(request_id) is pending:
+                    if self._retired or tool.withdrawn:
+                        fail("Python tool failed")
+                    elif tool.loop is None:
+                        future = self._workers.submit(invoke_sync)
+                    elif not tool.loop.is_running():
+                        fail("Tool loop closed")
+                    elif call is None:
+                        future = self._validation.submit(prepare)
+                    else:
+                        coro = invoke_async(call)
+                        try:
+                            future = context.run(asyncio.run_coroutine_threadsafe, coro, tool.loop)
+                        except RuntimeError:
+                            coro.close()
+                            fail("Tool loop closed")
+                    pending.future = future
+            if future is None:
+                release()
+            else:
+                future.add_done_callback(on_done)
+
+        def validated(done: Future[Any]) -> None:
+            # Validation can run application code. Wait for its worker to
+            # finish, even when the request is cancelled.
+            if done.cancelled() or done.exception() is not None:
+                complete(done)
+            else:
+                submit(complete, done.result())
+
+        next_step = complete if tool.loop is None else validated
+        if ticket is not None and access is not None:
+            ticket.add_done_callback(lambda _: submit(next_step))
+            access.lock._drain()
+        else:
+            submit(next_step)
         return True
 
     def cancel(self, request_id: str | int) -> None:
@@ -417,4 +482,5 @@ class _ToolDispatcher:
             call.cancel()
         self._workers.shutdown(wait=False, cancel_futures=True)
         self._validation.shutdown(wait=False, cancel_futures=True)
+        self._snapshots.shutdown(wait=False, cancel_futures=True)
         self._replies.shutdown(wait=False, cancel_futures=True)

@@ -25,6 +25,7 @@ from ._initialize_metadata import _split_user_agent
 from ._mcp_status import McpServerStatusPage
 from ._message_router import MessageRouter, _TurnRegistration, _TurnSubscription
 from ._runtime_requirements import CheckoutCapabilities, require_runtime_version
+from ._tool_lock import _ToolInput
 from ._tools import _ThreadTools, _tool_reply, _ToolDispatcher, _ToolRegistration
 from ._transport import AppServerTransport, TransportConnection
 from ._user_input import FEATURE as USER_INPUT_FEATURE, UserInput, enable_user_input
@@ -883,7 +884,7 @@ class CodexClient:
         method: str,
         payload: JsonObject,
         response_model: type[ThreadResponseT],
-        tools: Sequence[Callable[..., object]] | None,
+        tools: Sequence[_ToolInput] | None,
         registration: _ToolRegistration | None,
     ) -> ThreadResponseT:
         # Queued requests can outlive the submitting connection even without
@@ -932,7 +933,7 @@ class CodexClient:
         self,
         params: V2ThreadStartParams | JsonObject | None = None,
         *,
-        tools: Sequence[Callable[..., object]] | None = None,
+        tools: Sequence[_ToolInput] | None = None,
         _registration: _ToolRegistration | None = None,
     ) -> ThreadStartResponse:
         return self._request_thread(
@@ -948,7 +949,7 @@ class CodexClient:
         thread_id: str,
         params: V2ThreadResumeParams | JsonObject | None = None,
         *,
-        tools: Sequence[Callable[..., object]] | None = None,
+        tools: Sequence[_ToolInput] | None = None,
         _registration: _ToolRegistration | None = None,
     ) -> ThreadResumeResponse:
         payload = {"threadId": thread_id, **_params_dict(params)}
@@ -979,7 +980,7 @@ class CodexClient:
         thread_id: str,
         params: V2ThreadForkParams | JsonObject | None = None,
         *,
-        tools: Sequence[Callable[..., object]] | None = None,
+        tools: Sequence[_ToolInput] | None = None,
         _registration: _ToolRegistration | None = None,
     ) -> ThreadForkResponse:
         payload = {"threadId": thread_id, **_params_dict(params)}

@@ -36,6 +36,7 @@ EXPECTED_ROOT_EXPORTS = [
     "CodexConfig",
     "AgentDefinition",
     "AppServerTransport",
+    "ToolLock",
     "Codex",
     "AsyncCodex",
     "ApprovalMode",

@@ -6,6 +6,7 @@ import threading
 import weakref
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar
 from datetime import date
 from queue import Queue
 from typing import Annotated
@@ -28,7 +29,7 @@ from pydantic import (
     WithJsonSchema,
 )
 
-from openai_codex import AsyncCodex, Codex, CodexConfig
+from openai_codex import AsyncCodex, Codex, CodexConfig, ToolLock
 from openai_codex._tools import _ThreadTools, _ToolDispatcher
 from openai_codex.client import CodexClient
 
@@ -396,8 +397,11 @@ def test_async_validation_leaves_the_loop_free_and_honors_cancellation():
         finished = asyncio.Event()
         release = threading.Event()
         workers = []
+        caller = ContextVar("caller", default="other")
+        caller.set("dispatch")
 
         def slow_validate(value):
+            caller.set("validator")
             workers.append(threading.get_ident())
             loop.call_soon_threadsafe(started.set)
             try:
@@ -409,15 +413,19 @@ def test_async_validation_leaves_the_loop_free_and_honors_cancellation():
 
         async def lookup(value: Annotated[str, AfterValidator(slow_validate)]):
             assert asyncio.get_running_loop() is loop
-            calls.append(value)
+            calls.append((caller.get(), value))
             return "ok"
 
+        def ready():
+            return "available"
+
         dispatcher = _ToolDispatcher()
-        dispatcher.register("one", _ThreadTools([lookup], loop))
+        dispatcher._validation = ThreadPoolExecutor(max_workers=1)
+        dispatcher.register("one", _ThreadTools([lookup, ToolLock().read(ready)], loop))
         replies = Queue()
 
-        def send(request_id, arguments):
-            params = {"threadId": "one", "turnId": "a", "tool": "lookup", "arguments": arguments}
+        def send(request_id, arguments, tool="lookup"):
+            params = {"threadId": "one", "turnId": "a", "tool": tool, "arguments": arguments}
             assert dispatcher.dispatch({"id": request_id, "params": params}, _record(replies.put))
 
         # A busy default executor must not prevent the tool from validating its input.
@@ -432,13 +440,21 @@ def test_async_validation_leaves_the_loop_free_and_honors_cancellation():
             await busy
             await asyncio.wait_for(finished.wait(), 2)
 
+            started.clear()
+            release.clear()
             send(2, {"value": "ok"})
+            await asyncio.wait_for(started.wait(), 2)
+            # A validator can wait for another turn that needs a locked sync reply.
+            send(4, {}, tool="ready")
+            reply = await asyncio.to_thread(replies.get, timeout=2)
+            assert reply["id"] == 4 and reply["result"]["success"]
+            release.set()
             reply = await asyncio.to_thread(replies.get, timeout=2)
             assert reply["id"] == 2 and reply["result"]["success"]
             send(3, {})
             reply = await asyncio.to_thread(replies.get, timeout=2)
             assert reply["id"] == 3 and not reply["result"]["success"]
-            assert calls == ["ok"]
+            assert calls == [("dispatch", "ok")]
         finally:
             release.set()
             dispatcher.close()
