@@ -67,6 +67,9 @@ export type {
 } from "./preToolUse";
 export type { ToolConfirmationOptions, ToolConfirmationRequest } from "./toolConfirmation";
 
+export { runWithFileCheckpoint } from "./fileCheckpoint";
+export type { FileCheckpoint, FileCheckpointChange } from "./fileCheckpoint";
+
 export { getDisplayText } from "./display";
 export type { DisplayTextTransform } from "./display";
 export { watchLocalFile } from "./watchLocalFile";

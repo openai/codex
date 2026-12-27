@@ -680,6 +680,64 @@ write permissions. If the link and its target load different project settings or
 `.codex` directories, the SDK stops before starting the thread. Even an empty config file
 can sit next to command rules. Set `workingDirectory` directly to the intended project.
 
+### Preview and undo file edits
+
+Use `runWithFileCheckpoint` to keep an in-memory copy of selected files before a
+single local turn. It preserves uncommitted drafts and leaves conversation history
+and the Git index alone.
+
+```typescript
+import { Codex, runWithFileCheckpoint } from "@openai/codex-sdk";
+
+const workingDirectory = "/path/to/project";
+const thread = new Codex().startThread({ workingDirectory, sandboxMode: "workspace-write" });
+const { turn, checkpoint } = await runWithFileCheckpoint(
+  { workingDirectory, paths: ["notes.md"] },
+  () => thread.run("Use apply_patch to add a heading to notes.md.").finally(() => thread.close()),
+);
+
+console.log(turn.finalResponse, checkpoint.preview());
+// When the user chooses to undo the edit
+const { restored, conflicts } = checkpoint.restore();
+```
+
+- Give the helper and thread the same fixed, private app directory. The agent must
+  have no way to rename or replace it or its ancestors. Select only files the
+  agent may read. Exclude other writers during the turn and each operation.
+  Close the thread inside the callback to stop retained commands before the
+  final snapshot. Stop any other background tools before restoring. A process
+  holding an open file descriptor could observe in-place writes.
+- On Linux, macOS and Windows, select only direct children such as `notes.md`.
+  Nested paths such as `docs/notes.md` are rejected before the turn because
+  another process could redirect a writable subdirectory. No procfs is needed.
+  Select absent names or regular files owned by the app user, up to 8 MiB each.
+  Symlinks and hard-linked files are rejected. Use the exact file name where
+  possible. If several selected names identify one file, the checkpoint
+  reports it once under the first spelling. The helper lists the directory
+  when taking and checking snapshots. It recreates deleted files under their
+  original names and treats a change of spelling as a rename conflict.
+  After deletion the helper can no longer check every alias and may report
+  a conflict for a different Unicode spelling.
+- The helper tracks net changes reported by successful parent `file_change` items.
+  It misses shell-only and child-only changes and cannot distinguish writers on
+  the same path or recover intermediate edits. A failed turn rejects without a
+  checkpoint. Failed patches, moves and ambiguous update-then-add sequences
+  block restore.
+  On older CLIs that omit move metadata, an update to an unselected or
+  unreadable path also blocks restore because it may have moved a draft over
+  a selected file.
+- `preview()` returns copies of the before and after bytes (`null` for absence)
+  or a conflict. `restore()` rechecks each path, skips conflicts and consumes
+  restored entries. Both use synchronous local I/O. Restore updates files in
+  place and recreates deleted files exclusively. Writes are non-atomic. Write
+  failures trigger a best-effort rollback of the current file only.
+- On POSIX, restore keeps the original owner permission bits and clears group
+  and other bits. Recreated files lose any file-specific ACLs.
+  Use a directory where inherited access is private, especially on Windows
+  where Node can only change the read-only flag.
+
+See the [runnable example](samples/file_checkpoint.ts) for a disposable workspace.
+
 ### Controlling the Codex CLI environment
 
 By default, the Codex CLI inherits the Node.js process environment. Provide the optional `env` parameter when instantiating the
