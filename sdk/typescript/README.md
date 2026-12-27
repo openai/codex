@@ -297,6 +297,57 @@ The tracker never guesses a child ID, opens a child session or reads saved histo
 
 See the [streaming sample](samples/subagent_activity.ts) for handling missing results.
 
+### Customizing display text
+
+Use `getDisplayText()` with an item from `turn.items` or a streamed item event. It returns the
+agent message, reasoning summary, or error message. Other items return `null`. The optional
+transform receives the text and a copy of its metadata. Return `null` to hide a message.
+
+```typescript
+import { getDisplayText } from "@openai/codex-sdk";
+
+for (const item of turn.items) {
+  const display = getDisplayText(item, (text, context) =>
+    context.type === "reasoning" ? null : text.replaceAll(process.cwd(), "."),
+  );
+  if (display !== null) console.log(display);
+}
+```
+
+Only the returned string changes. Raw events, `turn.items`, `turn.finalResponse`, and the saved
+transcript keep their original text. Always parse structured output from the raw response.
+
+### Watching a local file
+
+Use `watchLocalFile()` to refresh a view when anyone changes a file on the Node.js host.
+Pass a trusted path. Relative paths resolve from `process.cwd()`, independently of the thread's
+working directory and sandbox. The watch reads no file contents and sends nothing to Codex.
+
+```typescript
+import { watchLocalFile } from "@openai/codex-sdk";
+
+const watch = watchLocalFile("README.md", {
+  onChange: ({ path, type }) => console.log(type, path),
+  onError: (error) => console.error("Watch stopped", error),
+});
+try {
+  await thread.run("Summarize this project");
+} finally {
+  watch.close();
+  await thread.close();
+}
+```
+
+The parent directory must exist. The watch matches one exact filename, including after a file
+replacement. Node's `fs.watch` can coalesce, duplicate, or miss notifications. Events without a
+filename are ignored. Treat `change` and `rename` as hints to refresh. A watch ends on `close()`,
+a filesystem error, or cancellation via the optional `signal`. Setup errors and already aborted
+signals throw synchronously. On Node.js versions without `events.addAbortListener`, use a
+dedicated signal if other listeners could stop abort propagation. Remote files require the
+App Server's `fs/watch` API.
+
+See [the streaming example](samples/display_and_watch.ts) for cancellation and cleanup.
+
 ### Confirming tool calls in the host app (experimental)
 
 Use `toolConfirmation` to ask the user about a proposal before a trusted `PreToolUse` hook

@@ -6,6 +6,7 @@ import { appServerSpy, observeThreadSettings } from "./appServerSpy";
 import { afterEach, describe, expect, it } from "@jest/globals";
 import type { Thread } from "../src/thread";
 
+import { getDisplayText } from "../src/index";
 import {
   assistantMessage,
   responseCompleted,
@@ -814,7 +815,11 @@ describe("Codex", () => {
     try {
       const originalThread = client.startThread();
       threads.push(originalThread);
-      await originalThread.run("first input");
+      const first = await originalThread.run("first input");
+      const message = first.items.find((item) => item.type === "agent_message")!;
+      expect(getDisplayText(message, (text) => text.toUpperCase())).toBe("FIRST RESPONSE");
+      expect(message.text).toBe("First response");
+      expect(first.finalResponse).toBe("First response");
 
       const resumedThread = client.resumeThread(originalThread.id!);
       threads.push(resumedThread);

@@ -49,3 +49,8 @@ export type {
 export type { CyberAccessProgram, TurnNotification, TurnOptions } from "./turnOptions";
 
 export type { ToolConfirmationOptions, ToolConfirmationRequest } from "./toolConfirmation";
+
+export { getDisplayText } from "./display";
+export type { DisplayTextTransform } from "./display";
+export { watchLocalFile } from "./watchLocalFile";
+export type { LocalFileEvent, LocalFileWatchOptions } from "./watchLocalFile";
