@@ -460,6 +460,7 @@ def test_idle_async_streams_leave_interrupt_and_close_available():
         loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
         codex = AsyncCodex()
         codex._initialized = True
+        router = codex._client._sync._router
         handles = [AsyncTurnHandle(codex, "thread-1", "turn-1") for _ in range(2)]
         readers = [asyncio.create_task(handle.run()) for handle in handles]
         try:
@@ -471,10 +472,10 @@ def test_idle_async_streams_leave_interrupt_and_close_available():
             with pytest.raises(asyncio.CancelledError):
                 await readers[0]
             await asyncio.wait_for(codex.close(), timeout=2)
+            with pytest.raises(TransportClosedError, match="not running"):
+                await asyncio.wait_for(readers[1], timeout=2)
         finally:
-            codex._client._sync._router.fail_all(TransportClosedError("shutdown"))
-        with pytest.raises(TransportClosedError, match="shutdown"):
-            await asyncio.wait_for(readers[1], timeout=2)
+            router.fail_all(TransportClosedError("shutdown"))
 
     asyncio.run(scenario())
 

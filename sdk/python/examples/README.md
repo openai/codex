@@ -97,3 +97,42 @@ python examples/01_quickstart_constructor/async.py
   - process an untrusted external notification within a user-authorized task
 - `17_structured_output/`
   - validate a final response with a Pydantic model and inspect the original text
+
+## Remote App Server
+
+On a trusted host, create a private capability token and start the CLI on loopback.
+
+```bash
+umask 077
+demo=$(mktemp -d)
+python -c 'import secrets; print(secrets.token_urlsafe(32))' > "$demo/token"
+echo "$demo/token"
+codex app-server --listen ws://127.0.0.1:4500 \
+  --ws-auth capability-token --ws-token-file "$demo/token"
+```
+
+Keep this tunnel open in another terminal. Replace `my-host` with the SSH host.
+
+```bash
+ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:4500:127.0.0.1:4500 my-host
+```
+
+Check the tunnel started before sending credentials. From `sdk/python`, use the
+token path printed above. For local tests skip SSH and set `CODEX_SERVER_TOKEN_FILE`
+to the original path instead of copying the file.
+
+```bash
+python -m pip install 'websockets>=15,<17'
+umask 077
+export CODEX_SERVER_TOKEN_FILE="$(mktemp)"
+scp my-host:/path/to/token "$CODEX_SERVER_TOKEN_FILE"
+python examples/remote_app_server/sync.py
+python examples/remote_app_server/async.py
+```
+
+The example gives the WebSocket three seconds to close normally. If a blocked
+send prevents the closing handshake, it shuts down the socket to release the
+sender and reader. The independently managed server keeps running.
+
+Keep plaintext WebSockets on loopback. When finished, stop the server and
+tunnel and remove both token files.

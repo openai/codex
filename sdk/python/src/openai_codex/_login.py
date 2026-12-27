@@ -8,6 +8,7 @@ from typing import Protocol
 from ._message_router import LoginCompletion
 from .async_client import AsyncCodexClient
 from .client import CodexClient
+from .errors import TransportClosedError
 from .generated.v2_all import (
     AccountLoginCompletedNotification,
     CancelLoginAccountResponse,
@@ -23,10 +24,7 @@ class _AsyncLoginOwner(Protocol):
     """Subset of AsyncCodex needed by async login handles."""
 
     _client: AsyncCodexClient
-
-    async def _ensure_initialized(self) -> None:
-        """Ensure the owning SDK client has a live Codex connection."""
-        ...
+    _generation: int
 
 
 def start_chatgpt_login(client: CodexClient) -> ChatgptLoginHandle:
@@ -140,6 +138,7 @@ class DeviceCodeLoginHandle:
 class _AsyncLoginHandle:
     _codex: _AsyncLoginOwner
     login_id: str
+    _generation: int = field(init=False, repr=False, compare=False)
     _completion: LoginCompletion = field(init=False, repr=False, compare=False)
 
     _waiter: asyncio.Future[AccountLoginCompletedNotification | BaseException] | None = field(
@@ -147,6 +146,7 @@ class _AsyncLoginHandle:
     )
 
     def __post_init__(self) -> None:
+        self._generation = self._codex._generation
         self._completion = self._codex._client._login_completion(self.login_id)
 
     async def wait(self) -> AccountLoginCompletedNotification:
@@ -161,8 +161,9 @@ class _AsyncLoginHandle:
         return result
 
     async def cancel(self) -> CancelLoginAccountResponse:
-        """Cancel this login attempt."""
-        await self._codex._ensure_initialized()
+        """Cancel this login attempt on the original connection."""
+        if self._generation != self._codex._generation:
+            raise TransportClosedError("The connection that started this login is closed")
         return await self._codex._client.account_login_cancel(self.login_id)
 
 

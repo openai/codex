@@ -33,6 +33,7 @@ except ModuleNotFoundError:
 EXPECTED_ROOT_EXPORTS = [
     "__version__",
     "CodexConfig",
+    "AppServerTransport",
     "Codex",
     "AsyncCodex",
     "ApprovalMode",

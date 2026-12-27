@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import time
+import threading
 
 import pytest
 
@@ -12,26 +12,18 @@ from openai_codex.models import Notification, UnknownNotification
 def test_async_client_allows_concurrent_transport_calls() -> None:
     """Async wrappers should offload sync calls so concurrent awaits can overlap."""
 
-    async def scenario() -> int:
-        """Run two blocking sync calls and report peak overlap."""
+    async def scenario() -> list[bool]:
         client = AsyncCodexClient()
-        active = 0
-        max_active = 0
+        both_running = threading.Barrier(2)
 
         def fake_model_list(include_hidden: bool = False) -> bool:
-            """Simulate a blocking sync transport call."""
-            nonlocal active, max_active
-            active += 1
-            max_active = max(max_active, active)
-            time.sleep(0.05)
-            active -= 1
+            both_running.wait(timeout=5)
             return include_hidden
 
         client._sync.model_list = fake_model_list  # type: ignore[method-assign]
-        await asyncio.gather(client.model_list(), client.model_list())
-        return max_active
+        return await asyncio.gather(client.model_list(), client.model_list(include_hidden=True))
 
-    assert asyncio.run(scenario()) == 2
+    assert asyncio.run(scenario()) == [False, True]
 
 
 @pytest.mark.parametrize(

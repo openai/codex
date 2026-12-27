@@ -13,6 +13,7 @@ run a turn::
 """
 
 from ._output import OutputParseError, ParsedTurnResult
+from ._transport import AppServerTransport
 from ._version import __version__
 from .api import (
     ApprovalMode,
@@ -59,6 +60,7 @@ from .retry import retry_on_overload
 __all__ = [
     "__version__",
     "CodexConfig",
+    "AppServerTransport",
     "Codex",
     "AsyncCodex",
     "ApprovalMode",

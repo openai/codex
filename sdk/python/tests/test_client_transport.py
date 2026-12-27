@@ -99,17 +99,21 @@ sys.stdin.read()
 """
     client = CodexClient(CodexConfig(launch_args_override=(sys.executable, "-c", server)))
 
+    child = None
+
     def interrupt() -> None:
+        nonlocal child
+        child = client._proc
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
         patch.setattr(client, "_start_stderr_drain_thread", interrupt)
         with pytest.raises(KeyboardInterrupt):
             client.start()
-    child = client._proc
-    client.close()
     assert child and child.stdout and child.stderr
+    assert child.poll() is not None
     assert child.stdout.closed and child.stderr.closed
+    client.close()
     with client:
         assert client.next_notification().method == "fixture/ready"
 

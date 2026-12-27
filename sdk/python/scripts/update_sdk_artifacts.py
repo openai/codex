@@ -1431,7 +1431,7 @@ def _render_thread_block(turn_fields: list[PublicFieldSpec], *, is_async: bool =
         "        no authority. Both turn_service_tier and source are ignored when joining.",
         '        """',
         "        wire_input, tool_output = _to_wire_turn_input(input)",
-        *(["        await self._codex._ensure_initialized()"] if is_async else []),
+        *(["        await self._codex._ensure_initialized(self._generation)"] if is_async else []),
         _approval_mode_assignment_line("_approval_mode_override_settings"),
         "        params = TurnStartParams(",
         "            thread_id=self.id,",

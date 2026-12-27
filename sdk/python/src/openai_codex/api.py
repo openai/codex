@@ -48,6 +48,7 @@ from ._sandbox import Sandbox as Sandbox, _sandbox_mode, _sandbox_policy
 from ._user_input import AsyncUserInputHandler, UserInput, UserInputHandler
 from .async_client import AsyncCodexClient
 from .client import CodexClient, CodexConfig, _turn_completion
+from .errors import TransportClosedError
 from .generated.v2_all import (
     ApiKeyLoginAccountParams,
     GetAccountParams,
@@ -335,6 +336,8 @@ class AsyncCodex:
     or first awaited API use.
     """
 
+    _generation = 0
+
     def __init__(
         self,
         config: CodexConfig | None = None,
@@ -342,12 +345,9 @@ class AsyncCodex:
         on_user_input: AsyncUserInputHandler | None = None,
         user_input_timeout_s: float = 120.0,
     ) -> None:
-        self._client = AsyncCodexClient(config=config)
-        if on_user_input is not None:
-            router = self._client._sync._router
-            router.user_input = UserInput(
-                router, on_user_input, user_input_timeout_s, asynchronous=True
-            )
+        self._client = AsyncCodexClient(
+            config=config, on_user_input=on_user_input, user_input_timeout_s=user_input_timeout_s
+        )
         self._init: InitializeResponse | None = None
         self._initialized = False
         self._init_lock = asyncio.Lock()
@@ -359,10 +359,22 @@ class AsyncCodex:
     async def __aexit__(self, _exc_type, _exc, _tb) -> None:
         await self.close()
 
-    async def _ensure_initialized(self) -> None:
+    async def _ensure_initialized(self, generation: int | None = None) -> None:
+        # Preserve lazy reuse of local threads only while both sessions are
+        # local. Check the actual launch, since the configuration is mutable.
+        stale = generation is not None and generation != self._generation
+        if not stale or not self._client._used_custom_transport:
+            await self._initialize()
+        if stale and self._client._used_custom_transport:
+            raise TransportClosedError("This handle belongs to a closed App Server connection")
+
+    async def _initialize(self) -> None:
         if self._initialized:
             return
+        generation = self._generation
         async with self._init_lock:
+            if generation != self._generation:
+                raise TransportClosedError("Client closed while waiting for initialization")
             if self._initialized:
                 return
             self._init = await self._client._start_and_initialize()
@@ -378,9 +390,10 @@ class AsyncCodex:
         return self._init
 
     async def close(self) -> None:
-        await self._client.close()
+        self._generation += 1
         self._init = None
         self._initialized = False
+        await self._client.close()
 
     async def login_api_key(self, api_key: str) -> None:
         """Authenticate Codex with an API key."""
@@ -760,6 +773,10 @@ class AsyncThread:
 
     _codex: AsyncCodex
     id: str
+    _generation: int = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._generation = self._codex._generation
 
     # BEGIN GENERATED: AsyncThread.flat_methods
     @overload
@@ -867,7 +884,7 @@ class AsyncThread:
         no authority. Both turn_service_tier and source are ignored when joining.
         """
         wire_input, tool_output = _to_wire_turn_input(input)
-        await self._codex._ensure_initialized()
+        await self._codex._ensure_initialized(self._generation)
         approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
         params = TurnStartParams(
             thread_id=self.id,
@@ -897,15 +914,15 @@ class AsyncThread:
 
     async def read(self, *, include_turns: bool = False) -> ThreadReadResponse:
         """Read this thread, optionally including its turn history."""
-        await self._codex._ensure_initialized()
+        await self._codex._ensure_initialized(self._generation)
         return await self._codex._client.thread_read(self.id, include_turns=include_turns)
 
     async def set_name(self, name: str) -> ThreadSetNameResponse:
-        await self._codex._ensure_initialized()
+        await self._codex._ensure_initialized(self._generation)
         return await self._codex._client.thread_set_name(self.id, name)
 
     async def compact(self) -> ThreadCompactStartResponse:
-        await self._codex._ensure_initialized()
+        await self._codex._ensure_initialized(self._generation)
         return await self._codex._client.thread_compact(self.id)
 
 
@@ -969,10 +986,12 @@ class AsyncTurnHandle:
     _codex: AsyncCodex
     thread_id: str
     id: str
+    _generation: int = field(init=False, repr=False, compare=False)
     _subscription: _TurnSubscription = field(init=False, repr=False, compare=False)
 
     def __init__(self, _codex: AsyncCodex, thread_id: str, id: str, *, _subscription=None) -> None:
         self._codex, self.thread_id, self.id = _codex, thread_id, id
+        self._generation = _codex._generation
         if _subscription is None:
             self.__post_init__()
         else:
@@ -983,7 +1002,7 @@ class AsyncTurnHandle:
 
     async def steer(self, input: Input | str) -> TurnSteerResponse:
         """Send additional user input to this active turn."""
-        await self._codex._ensure_initialized()
+        await self._codex._ensure_initialized(self._generation)
         return await self._codex._client.turn_steer(
             self.thread_id,
             self.id,
@@ -992,12 +1011,11 @@ class AsyncTurnHandle:
 
     async def interrupt(self) -> TurnInterruptResponse:
         """Request interruption of this active turn."""
-        await self._codex._ensure_initialized()
+        await self._codex._ensure_initialized(self._generation)
         return await self._codex._client.turn_interrupt(self.thread_id, self.id)
 
     async def stream(self) -> AsyncIterator[Notification]:
         """Yield only notifications routed to this async turn handle."""
-        await self._codex._ensure_initialized()
         try:
             while True:
                 event = await self._subscription.next_async()

@@ -12,6 +12,7 @@ from openai_codex import (
     Codex,
     AsyncCodex,
     CodexConfig,
+    AppServerTransport,
     ApprovalMode,
     Sandbox,
     ChatgptLoginHandle,
@@ -53,6 +54,36 @@ from openai_codex.types import (
 - Version: `openai_codex.__version__`
 - Requires Python >= 3.10
 - Public Codex protocol value and event types live in `openai_codex.types`
+
+## Connecting to a separately managed App Server
+
+By default the SDK launches the pinned CLI over stdio. A zero-argument
+`transport_factory` can launch a process or open a fresh, dedicated
+`AppServerTransport` to an existing server. Omit local launch settings
+(`codex_bin`, `launch_args_override`, `config_overrides`, `cwd`, `env`).
+Thread paths refer to the server host.
+
+Both clients accept `CodexConfig(transport_factory=open_connection, experimental_api=False)`.
+The [runnable example](../examples/README.md#remote-app-server) opens an authenticated
+WebSocket over SSH. Connect only to a trusted server and keep credentials out of
+URLs, arguments and logs.
+
+- The SDK handles `initialize` and `initialized`. Both clients use blocking methods,
+  which `AsyncCodex` runs off the event loop. Set timeouts in your factory and adapter.
+- `send(message: str)` sends one JSON object. `recv()` returns one JSON string or
+  bytes, or `None` on EOF. One reader runs concurrently with serialized writes.
+  The SDK declines command and file-change approval requests on custom connections.
+  Use a dedicated thread to avoid deciding another subscriber's approvals.
+- The SDK calls `close()` once, including on initialization failure or disconnect.
+  Unblock reads and writes and release only the resources your launcher owns.
+  Clean up partial resources yourself if the factory raises.
+- The SDK does not reconnect or replay requests. If you stop awaiting an RPC,
+  its worker can still be waiting for a response or shutdown. To interrupt
+  a turn, use `handle.interrupt()`.
+  After a send failure or disconnect, check server state with a fresh client before retrying.
+  Handles stay with their original connection. Use a new sync client after
+  closing a custom connection. Reopening an async client creates a fresh
+  session. Explicitly resume the desired thread before sending further input.
 
 ## Codex (sync)
 
@@ -224,8 +255,11 @@ Async handle methods return awaitables.
 
 Async handle methods return awaitables.
 
-`wait()` consumes only the completion notification for its matching login
-attempt. API-key login completes synchronously and does not return a handle.
+Async callers can call `wait()` again after a timeout or cancellation. All
+waiters on the same handle share the result. After reconnecting, an old
+handle can still return a completed result but cannot cancel a login on
+the new connection. API-key login completes synchronously and does not
+return a handle.
 
 ## Thread / AsyncThread
 
