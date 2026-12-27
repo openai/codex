@@ -255,9 +255,14 @@ function flattenConfigOverrides(
   }
 }
 
+function quoteTomlString(value: string): string {
+  // TOML basic strings require escaping DEL even though JSON allows it literally.
+  return JSON.stringify(value).replaceAll("\u007f", "\\u007f");
+}
+
 function toTomlValue(value: CodexConfigValue, path: string): string {
   if (typeof value === "string") {
-    return JSON.stringify(value);
+    return quoteTomlString(value);
   } else if (typeof value === "number") {
     if (!Number.isFinite(value)) {
       throw new Error(`Codex config override at ${path} must be a finite number`);
@@ -290,7 +295,7 @@ function toTomlValue(value: CodexConfigValue, path: string): string {
 
 const TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
 function formatTomlKey(key: string): string {
-  return TOML_BARE_KEY.test(key) ? key : JSON.stringify(key);
+  return TOML_BARE_KEY.test(key) ? key : quoteTomlString(key);
 }
 
 function isPlainObject(value: unknown): value is CodexConfigObject {

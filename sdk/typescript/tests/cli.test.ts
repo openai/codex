@@ -35,6 +35,21 @@ describe("CodexCli", () => {
       ],
     },
     {
+      name: "escaped DEL characters in TOML strings and inline table keys",
+      config: {
+        notify: ["node", "a\u007fb\u007fc.mjs"],
+        developer_instructions: "first\u007f\nsecond\\u007f",
+        entries: [{ "key\u007f": "value\u007f" }],
+      },
+      configOverrides: ["raw=a\u007fb"],
+      expectedOverrides: [
+        'notify=["node", "a\\u007fb\\u007fc.mjs"]',
+        'developer_instructions="first\\u007f\\nsecond\\\\u007f"',
+        'entries=[{"key\\u007f" = "value\\u007f"}]',
+        "raw=a\u007fb",
+      ],
+    },
+    {
       name: "raw inline filesystem permissions without altering literal map keys",
       configOverrides: [
         'permissions.worker.filesystem={glob_scan_max_depth=4,":root"="read",":workspace_roots"="read","/repo/.env"="deny","/repo/**/*.pem"="deny","/repo/with spaces/.env"="deny","C:\\\\repo\\\\secret.env"="deny"}',
