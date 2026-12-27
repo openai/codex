@@ -1,6 +1,6 @@
 import { runAppServerTurn } from "./appServer";
 import { AppServerSession } from "./appServerConnection";
-import { missingUsage } from "./appServerEvents";
+import { missingUsage, summaryAnswer, willRetry } from "./appServerEvents";
 import { ThreadEvent, Usage } from "./events";
 import { abortError, type CodexCli } from "./cli";
 import { TurnTools } from "./functionTools";
@@ -13,7 +13,7 @@ const emptyCatalog: TurnTools["definitions"] = [];
 /** Completed turn. */
 export type Turn = {
   items: ThreadItem[];
-  /** The last final answer, falling back to the last message without a phase or an empty string. */
+  /** The server's selected answer, or the last final answer, unphased message or empty string. */
   finalResponse: string;
   usage: Usage | null;
 };
@@ -278,24 +278,37 @@ export class Thread {
     let fallback: string | undefined;
     let blank: AgentMessageItem | undefined;
     let usage: Usage | null = null;
+    let retrying = false;
     for await (const event of generator) {
-      if (event.type === "turn.started") {
+      if (event.type === "error" && willRetry in event) retrying = true;
+      const answer =
+        event.type === "item.completed" &&
+        event.item.type === "agent_message" &&
+        (event.item.phase === "final_answer" || event.item.phase === undefined)
+          ? event.item
+          : undefined;
+      // A retry may only produce progress or compact the turn. Wait for a replacement answer.
+      if (event.type === "turn.started" || (retrying && answer)) {
+        retrying = false;
         finalAnswer = undefined;
         fallback = undefined;
         blank = undefined;
-      } else if (event.type === "item.completed") {
-        if (event.item.type === "agent_message") {
-          const { phase, text } = event.item;
-          if (phase === "final_answer" || phase === undefined) {
-            // When all candidates are blank, use the same phase precedence.
-            if (!/[\S\uFEFF]/u.test(text)) {
-              if (phase === "final_answer" || !blank?.phase) blank = event.item;
-            } else if (phase === "final_answer") finalAnswer = text;
-            else fallback = text;
-          }
+      }
+      if (event.type === "item.completed") {
+        if (answer) {
+          const { phase, text } = answer;
+          // When all candidates are blank, use the same phase precedence.
+          if (!/[\S\uFEFF]/u.test(text)) {
+            if (phase === "final_answer" || !blank?.phase) blank = answer;
+          } else if (phase === "final_answer") finalAnswer = text;
+          else fallback = text;
         }
         items.push(event.item);
-      } else if (event.type === "turn.completed" && !(missingUsage in event.usage)) {
+      } else if (event.type === "turn.completed") {
+        if (fallback && summaryAnswer in event && event[summaryAnswer] === fallback) {
+          finalAnswer = fallback;
+        }
+        if (missingUsage in event.usage) continue;
         if (usage === null) {
           usage = event.usage;
         } else {

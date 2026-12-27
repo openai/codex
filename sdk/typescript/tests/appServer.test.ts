@@ -2673,6 +2673,9 @@ it.each(["exit", "eof", "malformed"])("rejects %s before completion", async (rea
 
 it.each([
   { phases: ["final_answer", null], expected: "message 0" },
+  { phases: ["final_answer", null], itemsView: "full", expected: "message 0" },
+  // App Server can retry a dropped WebSocket silently and select the second message.
+  { phases: ["final_answer", null], itemsView: "summary", expected: "message 1" },
   { phases: ["final_answer", "final_answer"], expected: "message 1" },
   { phases: [null, null, "commentary"], expected: "message 1" },
   { phases: ["commentary", "partial_answer"], expected: "" },
@@ -2684,7 +2687,7 @@ it.each([
   { phases: ["final_answer", null], texts: [" ", "\t"], expected: " " },
   { phases: ["final_answer", null], texts: [" ", "answer"], expected: "answer" },
   { phases: [null, "final_answer"], texts: ["answer", " "], expected: "answer" },
-])("selects the final response for %j", async ({ phases, texts, expected }) => {
+])("selects the final response for %j", async ({ phases, texts, itemsView, expected }) => {
   const { thread, receive } = fakeServer();
   const result = thread.run("Hello");
   await new Promise(setImmediate);
@@ -2697,10 +2700,66 @@ it.each([
   for (const item of items) {
     receive({ method: "item/completed", params: { threadId: "thread", turnId: turn.id, item } });
   }
-  receive(completed);
+  const snapshot = itemsView === "summary" ? items.slice(-1) : itemsView === "full" ? items : [];
+  receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { ...turn, itemsView, items: snapshot } },
+  });
   await expect(result).resolves.toMatchObject({
     finalResponse: expected,
     items: items.map(({ text }) => ({ type: "agent_message", text })),
+  });
+});
+
+it.each([
+  { delivery: "live", text: '{"answer":2}' },
+  { delivery: "summary", text: '{"answer":2}' },
+  { delivery: "live", text: " " },
+  // Post-turn compaction can retry without replacing the answer.
+  { delivery: "none", text: undefined },
+])("selects the answer after a retry (%j)", async ({ delivery, text }) => {
+  const { thread, receive } = fakeServer();
+  const result = thread.run("Hello");
+  await new Promise(setImmediate);
+  const params = { threadId: "thread", turnId: turn.id };
+  const first = { type: "agentMessage", id: "a", phase: "final_answer", text: '{"answer":1}' };
+  const next = { type: "agentMessage", id: "b", phase: null, text };
+  receive({ method: "item/completed", params: { ...params, item: first } });
+  receive({ method: "error", params: { ...params, error: { message: "Retry" }, willRetry: true } });
+  if (delivery === "live") receive({ method: "item/completed", params: { ...params, item: next } });
+  receive({
+    method: "turn/completed",
+    params: {
+      threadId: "thread",
+      turn: delivery === "summary" ? { ...turn, itemsView: "summary", items: [next] } : turn,
+    },
+  });
+  await expect(result).resolves.toMatchObject({
+    finalResponse: text ?? first.text,
+    items: text === undefined ? [{ text: first.text }] : [{ text: first.text }, { text }],
+  });
+});
+
+it.each([
+  { answerPhase: "final_answer", phase: "commentary" },
+  { answerPhase: null, phase: "partial_answer" },
+])("keeps the selected answer when a retry only sends $phase", async ({ answerPhase, phase }) => {
+  const { thread, receive } = fakeServer();
+  const result = thread.run("Hello");
+  await new Promise(setImmediate);
+  const params = { threadId: "thread", turnId: turn.id };
+  const answer = { type: "agentMessage", id: "a", phase: answerPhase, text: "Answer" };
+  const progress = { type: "agentMessage", id: "b", phase, text: "Progress" };
+  receive({ method: "item/completed", params: { ...params, item: answer } });
+  receive({ method: "error", params: { ...params, error: { message: "Retry" }, willRetry: true } });
+  receive({ method: "item/completed", params: { ...params, item: progress } });
+  receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { ...turn, itemsView: "summary", items: [answer] } },
+  });
+  await expect(result).resolves.toMatchObject({
+    finalResponse: answer.text,
+    items: [{ text: answer.text }, { text: progress.text }],
   });
 });
 

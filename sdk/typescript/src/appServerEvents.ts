@@ -15,6 +15,9 @@ import type {
   TodoListItem,
 } from "./items";
 
+// Keep retry and answer selection private to run() so streamed events retain their public shape.
+export const summaryAnswer = Symbol("summaryAnswer");
+export const willRetry = Symbol("willRetry");
 // The stream always exposes counts, but run() distinguishes missing usage from zero.
 export const missingUsage = Symbol("missingUsage");
 const emptyUsage: Usage = {
@@ -129,9 +132,10 @@ export class AppServerEvents {
       }
       case "error": {
         const error = threadError(params.error);
-        // A retry reports an intermediate failure, even if the turn later fails.
-        if (!params.willRetry) this.lastError = structuredClone(error);
-        return [{ type: "error", ...error }];
+        const event: ThreadEvent = { type: "error", ...error };
+        if (params.willRetry) Object.defineProperty(event, willRetry, { value: true });
+        else this.lastError = structuredClone(error);
+        return [event];
       }
       case "turn/completed":
         return this.finish(params.threadId, params.turn);
@@ -176,7 +180,7 @@ export class AppServerEvents {
     }
     if (this.plan) events.push({ type: "item.completed", item: this.plan });
     // A final turn snapshot may supply items missing from the live stream.
-    let finalMessage: ServerItem | undefined;
+    let finalMessage: Extract<ServerItem, { type: "agentMessage" }> | undefined;
     for (const item of turn.items ?? []) {
       if (item.type === "agentMessage") finalMessage = item;
       else if (
@@ -193,7 +197,12 @@ export class AppServerEvents {
       }
       if (this.total === emptyUsage)
         Object.defineProperty(this.usage, missingUsage, { value: true });
-      events.push({ type: "turn.completed", usage: this.usage });
+      const event: ThreadEvent = { type: "turn.completed", usage: this.usage };
+      // A summary names the answer, even when App Server retried a WebSocket silently.
+      if (turn.itemsView === "summary" && finalMessage && finalMessage.phase == null) {
+        Object.defineProperty(event, summaryAnswer, { value: finalMessage.text });
+      }
+      events.push(event);
     } else if (turn.status === "failed") {
       const error = turn.error
         ? threadError(turn.error)
