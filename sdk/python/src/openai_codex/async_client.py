@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from . import _initialize_metadata, errors
 from ._goal import _GoalOperationState
-from ._message_router import _TurnRegistration, _TurnSubscription
+from ._message_router import LoginCompletion, _TurnRegistration, _TurnSubscription
 from .client import CodexClient, CodexConfig, _turn_completion, _turn_delta
 from .generated.v2_all import (
     AccountLoginCompletedNotification,
@@ -143,6 +143,9 @@ class AsyncCodexClient:
     def register_turn_notifications(self, turn_id: str) -> None:
         """Register a turn notification queue on the wrapped sync client."""
         self._sync.register_turn_notifications(turn_id)
+
+    def _login_completion(self, login_id: str) -> LoginCompletion:
+        return self._sync._router.login_completion(login_id)
 
     def register_login_notifications(self, login_id: str) -> None:
         """Register a login notification queue on the wrapped sync client."""

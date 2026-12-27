@@ -8,7 +8,7 @@ from collections import deque
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Generator
+from typing import Generator, final
 
 from ._goal import _GoalOperationState
 from ._user_input import UserInput
@@ -19,6 +19,17 @@ from .models import JsonValue, Notification, UnknownNotification
 
 ResponseQueueItem = JsonValue | BaseException
 NotificationQueueItem = Notification | BaseException
+
+
+@final
+class LoginCompletion(Future[AccountLoginCompletedNotification | BaseException]):
+    """One result for every observer of an async login, including observers that arrive late."""
+
+    def put(self, item: NotificationQueueItem) -> None:
+        if isinstance(item, BaseException):
+            self.set_result(item)
+        elif isinstance(item.payload, AccountLoginCompletedNotification):
+            self.set_result(item.payload)
 
 
 @dataclass
@@ -149,7 +160,9 @@ class MessageRouter:
         self._closed_reason: str | None = None
         self.user_input: UserInput | None = None
         self._response_waiters: dict[str, queue.Queue[ResponseQueueItem]] = {}
-        self._login_notifications: dict[str, queue.Queue[NotificationQueueItem]] = {}
+        self._login_notifications: dict[
+            str, queue.Queue[NotificationQueueItem] | LoginCompletion
+        ] = {}
         self._pending_login_notifications: dict[str, deque[Notification]] = {}
         self._turn_condition = threading.Condition(self._lock)
         self._turn_states: dict[str, _TurnState] = {}
@@ -211,6 +224,23 @@ class MessageRouter:
                 login_queue.put(TransportClosedError(self._closed_reason))
             self._login_notifications[login_id] = login_queue
 
+    def login_completion(self, login_id: str) -> LoginCompletion:
+        """Give an async handle one shared result, including any early completion."""
+        with self._lock:
+            source = self._login_notifications.get(login_id)
+            if source is None:
+                raise TransportClosedError("Login attempt is no longer active")
+            if isinstance(source, LoginCompletion):
+                return source
+            completion = LoginCompletion()
+            while not source.empty() and not completion.done():
+                completion.put(source.get_nowait())
+            if completion.done():
+                del self._login_notifications[login_id]
+            else:
+                self._login_notifications[login_id] = completion
+            return completion
+
     def unregister_login(self, login_id: str) -> None:
         """Stop routing future notifications for one login attempt."""
 
@@ -222,7 +252,7 @@ class MessageRouter:
 
         with self._lock:
             login_queue = self._login_notifications.get(login_id)
-        if login_queue is None:
+        if login_queue is None or isinstance(login_queue, LoginCompletion):
             raise RuntimeError(f"login {login_id!r} is not registered for waiting")
         return self._next_notification(login_queue)
 
@@ -411,6 +441,8 @@ class MessageRouter:
                     )
                 else:
                     login_queue.put(notification)
+                    if isinstance(login_queue, LoginCompletion) and login_queue.done():
+                        del self._login_notifications[login_id]
                 return
 
             turn_id = self._notification_turn_id(notification)
@@ -449,7 +481,11 @@ class MessageRouter:
                 self.user_input.cancel()
             response_waiters = list(self._response_waiters.values())
             self._response_waiters.clear()
-            login_queues = list(self._login_notifications.values())
+            # Fail the queue before an async caller can replace it with a shared completion.
+            for login_id, login_queue in list(self._login_notifications.items()):
+                login_queue.put(exc)
+                if isinstance(login_queue, LoginCompletion):
+                    del self._login_notifications[login_id]
             for thread_id in self._pending_turn_requests:
                 self._pending_turn_requests[thread_id] = exc
             for state in list(self._turn_states.values()):
@@ -465,8 +501,6 @@ class MessageRouter:
         # forever waiting for a response that cannot arrive.
         for waiter in response_waiters:
             waiter.put(exc)
-        for login_queue in login_queues:
-            login_queue.put(exc)
         for goal_operation in goal_operations:
             goal_operation.fail(exc)
         self._global_notifications.put(exc)

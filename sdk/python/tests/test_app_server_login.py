@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import shlex
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -16,7 +18,16 @@ from app_server_harness import (
     sse,
 )
 
-from openai_codex import ApprovalMode, Codex, CodexConfig, InvalidRequestError, Sandbox
+from openai_codex import (
+    ApprovalMode,
+    AsyncCodex,
+    Codex,
+    CodexConfig,
+    InvalidRequestError,
+    Sandbox,
+    TransportClosedError,
+)
+from openai_codex._message_router import MessageRouter
 from openai_codex.generated.v2_all import (
     AskForApprovalValue,
     ChatgptAuthTokensLoginAccountParams,
@@ -224,3 +235,95 @@ def test_chatgpt_token_login_authenticates_follow_up_model_requests(tmp_path) ->
         "final_response": "chatgpt token auth",
         "authorization": f"Bearer {access_token}",
     }
+
+
+@pytest.mark.parametrize("action", ["cancel", "close"])
+def test_async_login_waiters_share_one_completion(monkeypatch, action):
+    codex = AsyncCodex()
+    codex._initialized = True
+    client = codex._client._sync
+
+    def complete(login_id, success):
+        client._router.route_notification(
+            client._coerce_notification(
+                "account/login/completed", {"loginId": login_id, "success": success}
+            )
+        )
+
+    def request_raw(method, params, *, router):
+        assert router is client._router
+        if method == "account/login/cancel":
+            assert params == {"loginId": "browser"}
+            complete("browser", False)
+            return {"status": "canceled"}
+        assert method == "account/login/start"
+        if params["type"] == "chatgpt":
+            return {"type": "chatgpt", "loginId": "browser", "authUrl": "https://example.invalid"}
+        # Completion can arrive before the response to the login request.
+        complete("device", True)
+        return {
+            "type": "chatgptDeviceCode",
+            "loginId": "device",
+            "verificationUrl": "https://example.invalid",
+            "userCode": "test",
+        }
+
+    def close():
+        client._router.fail_all(TransportClosedError("connection closed"))
+
+    monkeypatch.setattr(client, "_request_raw", request_raw)
+    monkeypatch.setattr(client, "close", close)
+
+    async def scenario():
+        # Both the cancel RPC and close need this worker while waits are pending.
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+        browser = await codex.login_chatgpt()
+        abandoned = asyncio.create_task(browser.wait())
+        await asyncio.sleep(0)
+        abandoned.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await abandoned
+
+        try:
+            first, second, _ = await asyncio.gather(
+                browser.wait(),
+                browser.wait(),
+                browser.cancel() if action == "cancel" else codex.close(),
+                return_exceptions=True,
+            )
+            if action == "close":
+                assert isinstance(first, TransportClosedError)
+                assert isinstance(second, TransportClosedError)
+                with pytest.raises(TransportClosedError, match="connection closed") as later:
+                    await browser.wait()
+                assert first is not second
+                assert later.value is not first and later.value is not second
+                return
+
+            results = [first, second, await browser.wait()]
+            assert [(r.login_id, r.success) for r in results] == [("browser", False)] * 3
+
+            device = await codex.login_chatgpt_device_code()
+            assert (await device.wait()).success
+            assert (await device.wait()).login_id == "device"
+            assert not (await browser.wait()).success
+            assert not client._router._login_notifications
+        finally:
+            close()
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))
+
+
+def test_async_login_observes_failure_during_reader_shutdown(monkeypatch):
+    router = MessageRouter()
+    router.register_login("attempt")
+    waiter = router.create_response_waiter("pending")
+    completions = []
+    # Request shutdown can wake the caller before the login waiter receives EOF.
+    monkeypatch.setattr(
+        waiter, "put", lambda _: completions.append(router.login_completion("attempt"))
+    )
+
+    router.fail_all(TransportClosedError("stdout closed"))
+
+    assert isinstance(completions[0].result(timeout=1), TransportClosedError)
