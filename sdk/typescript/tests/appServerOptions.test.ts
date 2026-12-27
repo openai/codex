@@ -1,4 +1,4 @@
-import { mkdir, readFile, realpath, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, symlink, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 
@@ -289,13 +289,26 @@ trust_level = "trusted"
 
     // Both spellings refer to the same root inside the project, but have different parents.
     const file = path.join(project, ".codex", "config.toml");
-    await writeFile(file, 'sandbox_workspace_write.writable_roots = ["..", "../inside"]\n');
+    await copyFile(
+      "../../codex-rs/models-manager/models.json",
+      path.join(project, ".codex", "catalog.json"),
+    );
+    await writeFile(
+      file,
+      'model_catalog_json = "catalog.json"\nsandbox_workspace_write.writable_roots = ["..", "../inside"]\n',
+    );
     await expect(run(alias)).resolves.toMatchObject({ finalResponse: "ok" });
     await mkdir(path.join(project, "sibling"));
+    await writeFile(path.join(project, ".codex", "helper.toml"), 'developer_instructions = "Help"');
     await writeFile(path.join(project, "prompt"), "Use the linked project instructions.");
     await writeFile(
       file,
-      'model_instructions_file = "../prompt"\nsandbox_workspace_write.writable_roots = ["..", "../sibling"]\n',
+      `model_instructions_file = "../prompt"
+sandbox_workspace_write.writable_roots = ["..", "../sibling"]
+[agents."helper.custom"]
+description = "Helper"
+config_file = "helper.toml"
+`,
     );
     await expect(run(path.join(alias, "inside"))).resolves.toMatchObject({ finalResponse: "ok" });
     expect(proxy.requests.at(-1)?.body).toContain("Use the linked project instructions.");

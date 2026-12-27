@@ -48,6 +48,7 @@ declare const __CODEX_SDK_VERSION__: string;
 
 // Only path settings can change spelling. Compare instructions and other strings literally.
 const projectPathSettings = new Set([
+  "model_catalog_json",
   "model_instructions_file",
   "experimental_compact_prompt_file",
   "js_repl_node_path",
@@ -56,6 +57,7 @@ const projectPathSettings = new Set([
   "sqlite_home",
   "sandbox_workspace_write.writable_roots",
   "skills.config.path",
+  "agents.*.config_file",
 ]);
 
 function projectLayers({ layers }: ConfigReadResponse) {
@@ -82,14 +84,14 @@ async function sameProjectConfig(logical: ConfigReadResponse, physical: ConfigRe
       if (Array.isArray(value)) return value.map((item) => normalize(item, field));
       if (value && typeof value === "object") {
         return Object.fromEntries(
-          Object.entries(value).map(([key, item]) => [
-            key,
-            normalize(item, field ? field + "." + key : key),
-          ]),
+          Object.entries(value).map(([key, item]) => {
+            // A role name is a single key, even when it contains dots.
+            const part = field === "agents" ? "*" : key;
+            return [key, normalize(item, field ? field + "." + part : part)];
+          }),
         );
       }
-      if (!projectPathSettings.has(field) && !/^agents\.[^.]+\.config_file$/.test(field))
-        return value;
+      if (!projectPathSettings.has(field)) return value;
       if (typeof value !== "string" || path.normalize(value) !== value) return value;
       if (value === root) return resolved;
       return value.startsWith(root + path.sep)
