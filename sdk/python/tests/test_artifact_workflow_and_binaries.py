@@ -1333,9 +1333,13 @@ def test_runtime_path_dir_preserves_windows_path_key(
     assert env == {"Path": os.pathsep.join([str(path_dir), "C\\Windows"])}
 
 
-def test_explicit_codex_bin_override_takes_priority(tmp_path: Path) -> None:
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_explicit_codex_bin_override_takes_priority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: bool
+) -> None:
     from openai_codex import client as client_module
 
+    monkeypatch.chdir(tmp_path)
     explicit_binary = tmp_path / (
         "custom-codex.exe" if client_module.os.name == "nt" else "custom-codex"
     )
@@ -1344,10 +1348,11 @@ def test_explicit_codex_bin_override_takes_priority(tmp_path: Path) -> None:
         installed_codex_path=lambda: (_ for _ in ()).throw(
             AssertionError("packaged runtime should not be used")
         ),
-        path_exists=lambda path: path == explicit_binary,
+        path_exists=Path.exists,
     )
 
-    config = client_module.CodexConfig(codex_bin=str(explicit_binary))
+    override = f"./{explicit_binary.name}" if relative else str(explicit_binary)
+    config = client_module.CodexConfig(codex_bin=override, cwd=str(tmp_path / "workspace"))
     assert client_module.resolve_codex_bin(config, ops) == explicit_binary
 
 

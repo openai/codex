@@ -178,7 +178,8 @@ def _default_codex_bin_resolver_ops() -> CodexBinResolverOps:
 
 def resolve_codex_bin(config: "CodexConfig", ops: CodexBinResolverOps) -> Path:
     if config.codex_bin is not None:
-        codex_bin = Path(config.codex_bin)
+        # Launch the file we check here even if the child runs in a different directory.
+        codex_bin = Path(config.codex_bin).absolute()
         if not ops.path_exists(codex_bin):
             raise FileNotFoundError(
                 f"Codex binary not found at {codex_bin}. Set CodexConfig.codex_bin "
