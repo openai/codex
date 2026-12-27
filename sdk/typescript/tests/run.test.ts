@@ -128,6 +128,46 @@ describe("Codex", () => {
     }
   });
 
+  it("sends queued text once as part of the next user prompt", async () => {
+    const { url, requests, close } = await startResponsesTestProxy({
+      responseBodies: [
+        sse(responseStarted(), assistantMessage("First answer"), responseCompleted()),
+        sse(responseStarted(), assistantMessage("Second answer"), responseCompleted()),
+      ],
+    });
+    const { client, cleanup } = createMockClient(url);
+
+    try {
+      const thread = client.startThread();
+      thread.queueContext("We support Node 18.");
+      const { events } = await thread.runStreamed("Any alternatives?");
+      thread.queueContext("We use ESM.");
+      await thread.run("How do I load this file?");
+      for await (const _event of events) {
+        // Read the deferred stream after the buffered turn.
+      }
+
+      expect(requests.map(({ json }) => json.input.at(-1))).toEqual([
+        expect.objectContaining({
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: "We support Node 18.\n\nWe use ESM.\n\nHow do I load this file?",
+            },
+          ],
+        }),
+        expect.objectContaining({
+          role: "user",
+          content: [{ type: "input_text", text: "Any alternatives?" }],
+        }),
+      ]);
+    } finally {
+      cleanup();
+      await close();
+    }
+  });
+
   it("distinguishes missing usage from a reported zero on the first turn", async () => {
     const zero = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
     const { url, close } = await startResponsesTestProxy({

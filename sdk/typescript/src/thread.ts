@@ -42,11 +42,15 @@ export type UserInput =
 
 export type Input = string | UserInput[];
 
+// Keep pending user text out of JSON while allowing proxied Thread instances.
+const queuedContext = Symbol("queuedContext");
+
 /** Represent a thread of conversation with the agent. One thread can have multiple consecutive turns. */
 export class Thread {
   private readonly _cli: CodexCli;
   private readonly _session: AppServerSession;
   private _threadOptions: ThreadOptions;
+  private [queuedContext]: UserInput[] = [];
 
   /** Returns the ID of the thread. Populated after the first turn starts. */
   public get id(): string | null {
@@ -58,6 +62,15 @@ export class Thread {
     this._cli = cli;
     this._session = new AppServerSession(id, cli);
     this._threadOptions = threadOptions;
+  }
+
+  /**
+   * Prepend text to the next prompt on this instance as ordinary user input.
+   * The first run() or first read of a stream claims all queued text in order,
+   * unless already aborted. Later failure or cancellation does not restore it.
+   */
+  queueContext(text: string): void {
+    this[queuedContext].push({ type: "text", text });
   }
 
   /** Release a command left running between turns. The saved thread can still be resumed. */
@@ -74,6 +87,13 @@ export class Thread {
     input: Input,
     turnOptions: TurnOptions = {},
   ): AsyncGenerator<ThreadEvent> {
+    // Claim before setup so later calls cannot take this turn's context, even if setup fails.
+    if (this[queuedContext].length > 0 && !turnOptions.signal?.aborted) {
+      const context = this[queuedContext];
+      this[queuedContext] = [];
+      input = context.concat(typeof input === "string" ? { type: "text", text: input } : input);
+    }
+
     // Another run can start a different thread while this one waits for a reply.
     const resumeId = this.id;
     const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
