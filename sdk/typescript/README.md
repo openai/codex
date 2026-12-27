@@ -127,10 +127,10 @@ Depending on the model's tool settings, Codex can call `quantity` directly or ru
 `text(2 * Number(await tools.quantity({ item: "bolts" })))` in Code Mode. The script receives the
 string before it continues. A callback can also return a promise for a string.
 
-For saved threads, App Server stores the tool names, descriptions and schemas. Start a new thread
-to change them. On each later turn, including after `resumeThread()`, pass the definitions and callbacks
-you want to enable again. App Server restores the original definitions by name. It can still show an
-omitted tool to the model, but a call to that tool fails without running a previous callback.
+For saved threads, App Server stores tool names, namespaces, descriptions, schemas and loading
+settings. Start a new thread to change them. On each later turn, including after `resumeThread()`,
+pass the definitions and callbacks you want to enable again. Codex can still show an omitted tool
+to the model, but a call to that tool fails without running a previous callback.
 
 When resuming a thread, the SDK asks App Server to route the functions you supply to the current
 connection. If the server reports that it cannot grant a requested function, the SDK rejects
@@ -149,6 +149,44 @@ Callbacks run in your Node process with your application's permissions. Validate
 authorize side effects. Several calls can run concurrently. Use the second argument,
 `{ callId, signal }`, to identify a call and cancel pending work. If a callback throws, the model
 receives a generic tool failure and can continue the turn.
+
+#### Discovering functions on demand
+
+Codex loads functions eagerly by default. If you have many functions, set `deferLoading: true`
+on the ones you want Codex to find on demand. Deferred functions require a namespace. Include
+terms users might search for in the namespace and function descriptions.
+
+For example, register the `quantity` function above on a new thread.
+
+```typescript
+const warehouse = { name: "warehouse", description: "Check inventory and stock levels." };
+const stock = { ...quantity, namespace: warehouse, deferLoading: true };
+const inventory = codex.startThread();
+try {
+  const result = await inventory.run("How many bolts are in stock?", { tools: [stock] });
+  console.log(result.finalResponse);
+} finally {
+  await inventory.close();
+}
+```
+
+You can mix eager and deferred functions in one namespace. Use the same namespace description
+for all of them. Function names must be unique within each namespace. Another namespace or a
+top-level function can use the same name. The SDK matches each call by namespace and name.
+When present, `tool_call.tool` and `function_call_output.name` use `warehouse.quantity` for the
+example above and `quantity` for the top-level function.
+
+The model and its tool settings determine how Codex discovers functions. Descriptions give
+search hints without guaranteeing a match or ranking. Deferring a function does not restrict
+access to it. Jobs with `isolatedDynamicTools` accept only eager, top-level functions.
+
+To run the [example](samples/deferred_tools.ts) from `sdk/typescript`, sign in to the Codex CLI
+and use Node.js 24.
+
+```bash
+pnpm build
+CODEX_EXECUTABLE="$(command -v codex)" node samples/deferred_tools.ts
+```
 
 #### Share reads and serialize writes
 

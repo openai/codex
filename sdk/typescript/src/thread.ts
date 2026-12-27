@@ -200,20 +200,7 @@ export class Thread {
         stream ? undefined : this.userInputHandler(turnOptions),
       );
     const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
-    let suppliedTools = options.tools;
-    if (this._isolation) {
-      // Register the same tools we validate, even if the caller uses array accessors.
-      suppliedTools = [...(suppliedTools ?? [])];
-      for (const tool of suppliedTools) {
-        if (
-          ("namespace" in tool && tool.namespace !== undefined) ||
-          ("deferLoading" in tool && tool.deferLoading)
-        ) {
-          throw new Error("isolatedDynamicTools does not support namespaces or deferred functions");
-        }
-      }
-    }
-    const tools = new TurnTools(suppliedTools, known, this._cli.toolCallQueue);
+    const tools = new TurnTools(options.tools, known, this._cli.toolCallQueue, !!this._isolation);
     const events = runAppServerTurn(
       this._cli,
       this._session,

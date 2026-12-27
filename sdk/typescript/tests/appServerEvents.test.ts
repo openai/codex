@@ -16,6 +16,7 @@ function events(...notifications: ServerNotification[]) {
   return notifications.flatMap((message) => adapter.handle(message));
 }
 
+const raw = (item: object) => notification("rawResponseItem/completed", { item });
 const started = notification("turn/started", { turn: { id: "turn" } });
 const completed = notification("turn/completed", {
   turn: { id: "turn", status: "completed", items: [] },
@@ -75,7 +76,6 @@ it("preserves cumulative usage on resume and accounts for compaction resets", ()
 });
 
 it("exposes the outer exec and one typed tool call without leaking arguments or raw output", () => {
-  const raw = (item: object) => notification("rawResponseItem/completed", { item });
   const item = {
     id: "nested",
     type: "dynamicToolCall",
@@ -98,6 +98,29 @@ it("exposes the outer exec and one typed tool call without leaking arguments or 
     { type: "item.started", item: nested },
     { type: "item.completed", item: nested },
     { type: "item.completed", item: outer },
+  ]);
+});
+
+it.each([
+  ["ab", "c", "ab.c"],
+  ["a", "bc", "a.bc"],
+  ["functions", "abc", "abc"],
+  ["mcp__store__", "lookup", "mcp__store__lookup"],
+])("names raw calls and named outputs for %s and %s", (namespace, name, expected) => {
+  expect(
+    events(
+      raw({ type: "function_call", namespace, name, call_id: "call", arguments: "{}" }),
+      raw({ type: "function_call_output", call_id: "call", output: "private" }),
+      notification("item/completed", {
+        item: { type: "functionCallOutput", id: "result", namespace, name, output: "private" },
+      }),
+    ),
+  ).toEqual([
+    { type: "item.completed", item: { id: "item_0", type: "tool_call", tool: expected } },
+    {
+      type: "item.completed",
+      item: { id: "item_1", type: "function_call_output", name: expected },
+    },
   ]);
 });
 

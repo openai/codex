@@ -2779,6 +2779,11 @@ const waitCases = [
   "resumed interrupted",
   "resumed omitted",
   "resumed disabled at origin",
+  "namespaced",
+  "resumed namespaced",
+  "resumed namespaced buffered",
+  "resumed namespace collision",
+  "namespace mismatch",
 ] as const;
 it.each(waitCases)(
   "routes a yielded cell's host call to the current handler (%s)",
@@ -2792,6 +2797,9 @@ it.each(waitCases)(
     const original = jest.fn(() => "old");
     const current = jest.fn(() => "new");
     const tool = { name: "lookup", description: "Lookup", inputSchema: { type: "object" } };
+    const scoped = { ...tool, namespace: { name: "lookup", description: "Lookups" } };
+    const namespaced = mode.includes("namespaced") || mode === "namespace mismatch";
+    const tools = namespaced ? [tool, scoped] : [tool];
     delayTurnReply();
     function raw(turnId: string, item: object) {
       if (resumed) return; // thread/resume omits raw calls and outputs.
@@ -2805,11 +2813,11 @@ it.each(waitCases)(
     }
     for (const cell of ["1", "2"]) {
       const id = "turn-" + cell;
+      let enabled = tools;
+      if (cell === "1" && mode === "resumed disabled at origin") enabled = [];
+      if (cell === "1" && mode === "resumed namespace collision") enabled = [scoped];
       const options = {
-        tools:
-          mode === "resumed disabled at origin" && cell === "1"
-            ? []
-            : [{ ...tool, execute: original }],
+        tools: enabled.map((t) => ({ ...t, execute: original })),
       };
       const buffered =
         cell === "1" && (mode.endsWith("buffered") || mode === "resumed interrupted");
@@ -2854,15 +2862,20 @@ it.each(waitCases)(
     }
 
     const next = thread.run("Wait", {
-      tools: mode.endsWith("omitted") ? [] : [{ ...tool, execute: current }],
+      tools: mode.endsWith("omitted") ? [] : tools.map((t) => ({ ...t, execute: current })),
     });
     await new Promise(setImmediate);
     receive({ id: "turn/start", result: { turn: { ...turn, id: "next" } } });
     function call(id: number, startTurn = "turn-1", sentId = id, origin = "turn-1") {
       const callId = "exec-00000000-0000-4000-8000-" + String(id).padStart(12, "0");
       const params = { threadId, turnId: startTurn };
-      const fields = { tool: "lookup", arguments: { id }, namespace: null };
+      const fields = {
+        tool: "lookup",
+        arguments: { id },
+        namespace: namespaced ? scoped.namespace.name : null,
+      };
       const item = { type: "dynamicToolCall", id: callId, status: "inProgress", ...fields };
+      if (mode === "namespace mismatch") item.namespace = null;
       if (startTurn) receive({ method: "item/started", params: { ...params, item } });
       receive({
         id,
@@ -3004,6 +3017,7 @@ it.each(waitCases)(
     const accepted =
       mode === "wait" ||
       mode === "resumed" ||
+      mode.endsWith("namespaced") ||
       mode.startsWith("functions.") ||
       mode.endsWith("buffered");
     expect(current).toHaveBeenCalledTimes(accepted ? 1 : 0);
@@ -3093,9 +3107,14 @@ function toolCall(tool: string, callId: string) {
 
 it("admits consecutive readers together but never skips a queued writer", async () => {
   const { thread, receive, requests, started, pending, read, write } = queuedToolServer();
-  const { events } = await thread.runStreamed("Update", { tools: [read, write] });
+  const namespace = { name: "stock", description: "Inventory" };
+  const scoped = { ...read, name: write.name, namespace, deferLoading: true };
+  const { events } = await thread.runStreamed("Update", { tools: [read, write, scoped] });
   await events.next();
-  receive(toolCall("read", "one"));
+  const start = requests.find((r) => r.method === "thread/start");
+  expect(JSON.stringify(start?.params)).not.toContain("readOnly");
+  const one = toolCall(scoped.name, "one");
+  receive({ ...one, params: { ...one.params, namespace: namespace.name } });
   receive(toolCall("read", "two"));
   receive(toolCall("write", "failure"));
   receive(toolCall("write", "update"));
@@ -3607,6 +3626,38 @@ it("registers a newly enabled tool on the server holding a resumed command", asy
   expect(requests.filter((r) => !r.method)).toEqual([
     { id: 1, result: { success: true, contentItems: [{ type: "inputText", text: "current" }] } },
   ]);
+  await thread.close();
+});
+
+it("checks grants per namespace member before reusing a resumed command", async () => {
+  const server = fakeServer("thread");
+  const { thread, requests, receive, resume } = server;
+  resume.dynamicToolRegistrations = [];
+  await leaveCommandRunning(server);
+
+  const namespace = { name: "north", description: "Northern warehouse." };
+  const tools = ["lookup", "count"].map((name) =>
+    Object.assign(new Lookup(name), { name, namespace, deferLoading: true }),
+  );
+  const grants = tools.map(({ name }) => ({ namespace: namespace.name, name }));
+  resume.dynamicToolRegistrations = [
+    grants[0],
+    { name: "count" },
+    { namespace: "south", name: "count" },
+    { ...grants[1], unavailableOnThread: true },
+  ];
+  const denied = await thread.runStreamed("Use both", { tools });
+  await expect(denied.events.next()).rejects.toThrow('App Server did not grant tool "north.count"');
+  expect(requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+
+  resume.dynamicToolRegistrations = grants;
+  const next = thread.run("Use both", { tools });
+  await new Promise(setImmediate);
+  receive(completed);
+  await next;
+  const claims = requests.filter((r) => r.method === "thread/resume");
+  expect(claims[2]?.params).toMatchObject({ dynamicToolRegistrations: grants });
+  expect(server.start).toHaveBeenCalledTimes(1);
   await thread.close();
 });
 

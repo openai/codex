@@ -2,9 +2,15 @@ import { isDeepStrictEqual, toUSVString } from "node:util";
 import type { DynamicToolCallParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/DynamicToolCallParams";
 import type { DynamicToolCallResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/DynamicToolCallResponse";
 
+type ToolNamespace = { name: string; description: string };
+
 export type FunctionTool = {
   name: string;
   description: string;
+  /** Functions in the same namespace must share its description. */
+  namespace?: ToolNamespace;
+  /** Ask Codex to discover this function on demand. Requires a namespace. Defaults to false. */
+  deferLoading?: boolean;
   /** JSON Schema for the argument object sent by the model. */
   inputSchema: Record<string, unknown>;
   /** With toolConcurrency: "read-write", only callbacks marked true can share access. */
@@ -16,50 +22,99 @@ export type FunctionTool = {
   ) => string | Promise<string>;
 };
 
-type Definition = Omit<FunctionTool, "execute" | "readOnly"> & {
+type FunctionDefinition = Pick<FunctionTool, "name" | "description" | "inputSchema"> & {
   type: "function";
-  deferLoading: false;
+  deferLoading: boolean;
 };
+type NamespaceDefinition = ToolNamespace & { type: "namespace"; tools: FunctionDefinition[] };
+type Definition = FunctionDefinition | NamespaceDefinition;
+
+export function toolKey(namespace: string | null | undefined, name: string) {
+  return JSON.stringify([namespace ?? null, name]);
+}
 
 /** Keep the serializable catalog separate from the per-turn callbacks. */
 export class TurnTools {
   readonly definitions: Definition[] = [];
+  // Start groups definitions by namespace. Resume registers individual functions.
+  readonly registrations: { name: string; namespace?: string }[] = [];
   private readonly handlers = new Map<string, FunctionTool["execute"]>();
 
   constructor(
     tools: readonly FunctionTool[] = [],
     public registered?: readonly Definition[],
     queue?: ToolCallQueue,
+    isolated = false,
   ) {
+    const namespaces = new Map<string, NamespaceDefinition>();
     for (const tool of tools) {
+      const { namespace: scope, deferLoading = false } = tool;
+      if (isolated && (scope !== undefined || deferLoading)) {
+        throw new Error("isolatedDynamicTools does not support namespaces or deferred functions");
+      }
       const { name, description, inputSchema } = tool;
-      if (this.handlers.has(name)) throw new Error(`Duplicate tool name: ${name}`);
-      const definition = {
+      const namespace = scope && { name: scope.name, description: scope.description };
+      if ((deferLoading || namespace !== undefined) && !namespace?.name) {
+        throw new Error(`Tool "${name}" requires a namespace with a name.`);
+      }
+      const key = toolKey(namespace?.name, name);
+      const label = namespace ? `${namespace.name}.${name}` : name;
+      if (this.handlers.has(key)) throw new Error(`Duplicate tool name: ${label}`);
+      const definition: FunctionDefinition = {
         type: "function",
         name,
         description,
         inputSchema: structuredClone(inputSchema),
-        deferLoading: false,
-      } as const;
-      this.definitions.push(definition);
+        deferLoading,
+      };
+      if (namespace) {
+        let group = namespaces.get(namespace.name);
+        if (!group) {
+          group = { type: "namespace", ...namespace, tools: [] };
+          namespaces.set(namespace.name, group);
+          this.definitions.push(group);
+        } else if (group.description !== namespace.description) {
+          throw new Error(`Conflicting descriptions for tool namespace "${namespace.name}".`);
+        }
+        group.tools.push(definition);
+      } else {
+        this.definitions.push(definition);
+      }
+      this.registrations.push({ name, namespace: namespace?.name });
       const execute = tool.execute.bind(tool);
-      this.handlers.set(name, queue ? queue.wrap(tool.readOnly === true, execute) : execute);
+      this.handlers.set(key, queue ? queue.wrap(tool.readOnly === true, execute) : execute);
     }
     if (registered) this.checkDefinitions(registered);
   }
 
   checkDefinitions(registered: readonly Definition[]) {
-    for (const definition of this.definitions) {
-      if (!registered.some((spec) => isDeepStrictEqual(spec, definition))) {
-        throw new Error(
-          `Tool "${definition.name}" differs from this thread's initial tools. Start a new thread to change tool definitions.`,
+    for (const spec of this.definitions) {
+      const initial = registered.find((item) => item.type === spec.type && item.name === spec.name);
+      let label = spec.name;
+      if (spec.type === "namespace") {
+        // A later turn can enable just one member of a registered namespace.
+        const members =
+          initial?.type === "namespace" && initial.description === spec.description
+            ? initial.tools
+            : [];
+        const changed = spec.tools.find(
+          (tool) => !members.some((member) => isDeepStrictEqual(member, tool)),
         );
-      }
+        if (!changed) continue;
+        label += `.${changed.name}`;
+      } else if (isDeepStrictEqual(initial, spec)) continue;
+      throw new Error(
+        `Tool "${label}" differs from this thread's initial tools. Start a new thread to change tool definitions.`,
+      );
     }
   }
 
+  keys() {
+    return [...this.handlers.keys()];
+  }
+
   async call(params: DynamicToolCallParams, signal: AbortSignal): Promise<DynamicToolCallResponse> {
-    const execute = !params.namespace && this.handlers.get(params.tool);
+    const execute = this.handlers.get(toolKey(params.namespace, params.tool));
     if (execute && !signal.aborted) {
       try {
         const text = await execute(params.arguments, { callId: params.callId, signal });

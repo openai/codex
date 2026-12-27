@@ -36,7 +36,9 @@ function threadError({ message, additionalDetails, codexErrorInfo }: TurnError):
 }
 
 function toolName(namespace: string | null | undefined, name: string): string {
-  return namespace && namespace !== "functions" ? namespace + name : name;
+  if (!namespace || namespace === "functions") return name;
+  // App Server reserves the legacy mcp__ prefix and disallows dots in dynamic tool identifiers.
+  return namespace.startsWith("mcp__") ? namespace + name : `${namespace}.${name}`;
 }
 
 function inProgressEvent(type: "item.started" | "item.updated", item: ThreadItem): ThreadEvent {

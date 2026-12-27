@@ -3,8 +3,9 @@ import type { FunctionCallOutputBody } from "../../../codex-rs/app-server-protoc
 import type { ResponseItem } from "../../../codex-rs/app-server-protocol/schema/typescript/ResponseItem";
 import type { DynamicToolCallParams } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/DynamicToolCallParams";
 import type { ThreadItem } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem";
+import { toolKey } from "./functionTools";
 
-// The connection keeps only cell ownership and tool names, never a previous turn's handlers.
+// The connection keeps only cell ownership and tool keys, never a previous turn's handlers.
 export type CellHistory = {
   yielded: Map<string, { turnId: string; tools: string[] }>;
   resumedTurns?: Map<string, string[]>;
@@ -128,19 +129,22 @@ export class AppServerCells {
   track(item: ThreadItem, turnId: string, started: boolean) {
     if (
       item.type !== "dynamicToolCall" ||
-      item.namespace ||
       !/^exec-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(item.id)
     )
       return;
-    const starts = this.starts(turnId, item.tool, item.id);
+    const starts = this.starts(turnId, toolKey(item.namespace, item.tool), item.id);
     if (started && item.status === "inProgress") starts?.set(item.id, item);
     else starts?.delete(item.id);
   }
 
   accept(params: DynamicToolCallParams) {
-    const starts = this.starts(params.turnId, params.tool, params.callId);
+    const key = toolKey(params.namespace, params.tool);
+    const starts = this.starts(params.turnId, key, params.callId);
     const item = starts?.get(params.callId);
-    const match = item?.tool === params.tool && isDeepStrictEqual(item.arguments, params.arguments);
+    const match =
+      item !== undefined &&
+      toolKey(item.namespace, item.tool) === key &&
+      isDeepStrictEqual(item.arguments, params.arguments);
     if (match && !this.history.resumedTurns && this.early.has(params.turnId)) return "pending";
     starts?.delete(params.callId);
     return match;

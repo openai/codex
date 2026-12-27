@@ -461,10 +461,7 @@ async function* runConnection(
   let brokenRules: string | undefined;
   const rulesError = "Error loading rules. Fix the custom command rules before running a turn.";
   const adapter = new AppServerEvents();
-  const cells = new AppServerCells(
-    connection.cells,
-    tools.definitions.map((tool) => tool.name),
-  );
+  const cells = new AppServerCells(connection.cells, tools.keys());
   const callbacks = new Map<string, { turnId: string; controller: AbortController }>();
   type ToolCall = Extract<ServerRequest, { method: "item/tool/call" }>;
   const beforeWait: ToolCall[] = [];
@@ -656,7 +653,7 @@ async function* runConnection(
       threadId,
       excludeTurns: true,
       // Even an empty list lets us tell whether a retained server requires later claims.
-      dynamicToolRegistrations: tools.definitions.map(({ name }) => ({ name })),
+      dynamicToolRegistrations: tools.registrations,
     };
   }
 
@@ -1070,16 +1067,21 @@ async function* runConnection(
     const grants = result.dynamicToolRegistrations;
     const missing =
       grants &&
-      tools.definitions.find(
-        ({ name }) =>
+      tools.registrations.find(
+        ({ name, namespace }) =>
           !grants.some(
-            (grant) => grant.name === name && grant.namespace == null && !grant.unavailableOnThread,
+            (grant) =>
+              grant.name === name &&
+              (grant.namespace ?? undefined) === namespace &&
+              !grant.unavailableOnThread,
           ),
       );
-    if (missing && !cached)
+    if (missing && !cached) {
+      const label = missing.namespace ? `${missing.namespace}.${missing.name}` : missing.name;
       return rejectRegistration(
-        new Error(`App Server did not grant tool "${missing.name}" on this thread.`),
+        new Error(`App Server did not grant tool "${label}" on this thread.`),
       );
+    }
     // Named profiles ignore legacy writable_roots, including on a fresh resume.
     const replacementRoots =
       writableRoots && !result.activePermissionProfile ? [result.cwd, ...writableRoots] : undefined;

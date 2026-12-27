@@ -27,20 +27,213 @@ const lookup = {
   },
 };
 
-const direct = sse(
-  responseStarted("r1"),
-  {
+function lookupCall(callId: string, namespace?: string) {
+  return {
     type: "response.output_item.done",
     item: {
       type: "function_call",
       name: "lookup",
-      call_id: "direct",
+      namespace,
+      call_id: callId,
       arguments: JSON.stringify({ key: "first" }),
     },
-  },
-  responseCompleted("r1"),
-);
+  };
+}
+
+const direct = sse(responseStarted("r1"), lookupCall("direct"), responseCompleted("r1"));
 const done = sse(responseStarted("done"), assistantMessage("Done"), responseCompleted("done"));
+
+it("discovers a deferred function by description alongside an eager namespace member", async () => {
+  const search = sse(
+    responseStarted("search"),
+    {
+      type: "response.output_item.done",
+      item: {
+        type: "tool_search_call",
+        call_id: "search",
+        execution: "client",
+        arguments: { query: "grommets" },
+      },
+    },
+    responseCompleted("search"),
+  );
+  const namespace = { name: "hardware", description: "Check warehouse stock." };
+  const deferred = {
+    ...lookup,
+    namespace,
+    description: "Look up inventory for rubber grommets.",
+    deferLoading: true,
+    execute: () => "21",
+  };
+  const call = (id: string) =>
+    sse(responseStarted(id), lookupCall(id, namespace.name), responseCompleted(id));
+  const proxy = await startResponsesTestProxy({
+    responseBodies: [search, call("stock"), done, call("again"), done],
+  });
+  const { client, cleanup } = createTestClient({
+    baseUrl: proxy.url,
+    config: { model_catalog_json: await modelCatalog() },
+  });
+  let thread = client.startThread({ model: "code_mode-direct" });
+  try {
+    const signal = AbortSignal.timeout(20000);
+    const result = await thread.run("Check stock", {
+      signal,
+      tools: [deferred, { ...lookup, namespace, name: "count", execute: () => "0" }],
+    });
+    expect(result.finalResponse).toBe("Done");
+    const [initial, afterSearch, afterCall] = proxy.requests;
+    expect(initial!.json).toMatchObject({
+      tools: expect.arrayContaining([
+        expect.objectContaining({ type: "tool_search" }),
+        expect.objectContaining({
+          type: "namespace",
+          ...namespace,
+          tools: [expect.objectContaining({ name: "count" })],
+        }),
+      ]),
+    });
+    expect(afterSearch!.json.input).toContainEqual(
+      expect.objectContaining({
+        type: "tool_search_output",
+        call_id: "search",
+        tools: expect.arrayContaining([
+          expect.objectContaining({
+            name: namespace.name,
+            tools: expect.arrayContaining([
+              expect.objectContaining({ name: lookup.name, description: deferred.description }),
+            ]),
+          }),
+        ]),
+      }),
+    );
+    expect(afterCall!.json.input).toContainEqual(
+      expect.objectContaining({ type: "function_call_output", call_id: "stock", output: "21" }),
+    );
+    for (const [id, change] of [
+      [thread.id!, { deferLoading: false }],
+      ["Check stock", { namespace: { ...namespace, description: "Different stock." } }],
+      [thread.id!, { namespace: { ...namespace, name: "other" } }],
+    ] as const) {
+      await expect(
+        client.resumeThread(id).run("Change", { tools: [{ ...deferred, ...change }], signal }),
+      ).rejects.toThrow("Start a new thread");
+    }
+    expect(proxy.requests).toHaveLength(3);
+
+    // Rebind only the deferred member of the saved namespace.
+    thread = client.resumeThread(thread.id!);
+    await thread.run("Check again", { tools: [{ ...deferred, execute: () => "22" }], signal });
+    expect(proxy.requests.at(-1)!.json.input).toContainEqual(
+      expect.objectContaining({ type: "function_call_output", call_id: "again", output: "22" }),
+    );
+  } finally {
+    await thread.close();
+    cleanup();
+    await proxy.close();
+  }
+}, 25000);
+
+it("dispatches by namespace and name without falling back to another callback on resume", async () => {
+  const north = { name: "north", description: "Northern warehouse." };
+  const south = { name: "south", description: "Southern warehouse." };
+  const calls = (turn: string) =>
+    sse(
+      responseStarted(turn),
+      lookupCall(`${turn}-flat`),
+      lookupCall(`${turn}-north`, north.name),
+      lookupCall(`${turn}-south`, south.name),
+      responseCompleted(turn),
+    );
+  const proxy = await startResponsesTestProxy({
+    responseBodies: [calls("first"), done, calls("next"), done],
+  });
+  const { client, cleanup } = createTestClient({ baseUrl: proxy.url });
+  const spy = appServerSpy();
+  const flat = { ...lookup, execute: () => "flat" };
+  const first = { ...lookup, namespace: north, execute: () => "north" };
+  const second = { ...lookup, namespace: south, deferLoading: false, execute: () => "south" };
+  let thread = client.startThread({ model: "fixture" });
+  try {
+    const signal = AbortSignal.timeout(20000);
+    const result = await thread.run("Check both", { tools: [first, flat, second], signal });
+    const expectedTools = ["lookup", "north.lookup", "south.lookup"];
+    const returned = result.items.flatMap((item) => (item.type === "tool_call" ? [item.tool] : []));
+    expect(returned.sort()).toEqual(expectedTools);
+
+    await thread.close();
+    thread = client.resumeThread(thread.id!);
+    const { events } = await thread.runStreamed("Check again", {
+      tools: [flat, { ...second, execute: () => "updated" }],
+      signal,
+    });
+    const streamed = [];
+    for await (const event of events) {
+      if (event.type === "item.started" && event.item.type === "tool_call") {
+        streamed.push(event.item.tool);
+      }
+    }
+    expect(streamed.sort()).toEqual(expectedTools);
+    expect(spy.params("thread/resume").map((r) => r.dynamicToolRegistrations)).toEqual([
+      [{ name: "lookup" }, { namespace: "south", name: "lookup" }],
+    ]);
+
+    const expected = {
+      "first-flat": "flat",
+      "first-north": "north",
+      "first-south": "south",
+      "next-flat": "flat",
+      "next-north": "Tool failed",
+      "next-south": "updated",
+    };
+    for (const [callId, output] of Object.entries(expected)) {
+      expect(proxy.requests.at(-1)!.json.input).toContainEqual(
+        expect.objectContaining({ type: "function_call_output", call_id: callId, output }),
+      );
+    }
+  } finally {
+    await thread.close();
+    spy.restore();
+    cleanup();
+    await proxy.close();
+  }
+}, 25000);
+
+it("rejects ambiguous registrations and deferred functions without a namespace", async () => {
+  const proxy = await startResponsesTestProxy({ responseBodies: [done] });
+  const { client, cleanup } = createTestClient({ baseUrl: proxy.url });
+  const thread = client.startThread({ model: "fixture" });
+  const namespace = { name: "store", description: "Store inventory." };
+  const tool = { ...lookup, namespace, execute: () => "unused" };
+  try {
+    await expect(thread.run("Duplicate", { tools: [tool, tool] })).rejects.toThrow(
+      "Duplicate tool name",
+    );
+    await expect(
+      thread.run("Conflict", {
+        tools: [
+          tool,
+          { ...tool, name: "count", namespace: { ...namespace, description: "Other." } },
+        ],
+      }),
+    ).rejects.toThrow("Conflicting descriptions");
+    await expect(
+      thread.run("No namespace", {
+        tools: [{ ...tool, namespace: undefined, deferLoading: true }],
+      }),
+    ).rejects.toThrow("requires a namespace");
+    await expect(
+      thread.run("Empty namespace", {
+        tools: [{ ...tool, namespace: { ...namespace, name: "" } }],
+      }),
+    ).rejects.toThrow("requires a namespace");
+    expect(thread.id).toBeNull();
+    expect(proxy.requests).toHaveLength(0);
+  } finally {
+    cleanup();
+    await proxy.close();
+  }
+});
 
 const instructions = {
   baseInstructions: "Look up the requested value.",
@@ -63,7 +256,17 @@ it("runs only the app tool with explicit instructions in a fresh temporary threa
     const thread = client.startThread(options);
     options.isolatedDynamicTools.baseInstructions = "Changed";
     const signal = AbortSignal.timeout(30000);
-    const tools = [{ ...lookup, execute: () => "42" }];
+    // Registration must use the same namespace value that passed the isolation check.
+    const namespaces = [undefined, { name: "other", description: "Changed" }];
+    const tools = [
+      {
+        ...lookup,
+        get namespace() {
+          return namespaces.shift();
+        },
+        execute: () => "42",
+      },
+    ];
     const pending = thread.run("Look up first", { tools, signal });
     await expect(thread.run("Concurrent run", { tools })).rejects.toThrow("Start a new thread");
     expect((await pending).finalResponse).toBe("Done");
@@ -171,6 +374,7 @@ function testModels() {
     support_verbosity: false,
     truncation_policy: { mode: "tokens", limit: 10000 },
     experimental_supported_tools: [],
+    supports_search_tool: mode === "direct",
     tool_mode: mode,
   }));
 }
