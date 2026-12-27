@@ -109,12 +109,14 @@ def map_jsonrpc_error(code: int, message: str, data: Any = None) -> JsonRpcError
         return InternalRpcError(code, message, data)
 
     if -32099 <= code <= -32000:
-        if _is_server_overloaded(data):
-            if _contains_retry_limit_text(message):
-                return RetryLimitExceededError(code, message, data)
-            return ServerBusyError(code, message, data)
         if _contains_retry_limit_text(message):
             return RetryLimitExceededError(code, message, data)
+        # The app-server rejects requests before enqueueing them. Other RPCs share this code.
+        queue_full = (
+            code == -32001 and message == "Server overloaded; retry later." and data is None
+        )
+        if queue_full or _is_server_overloaded(data):
+            return ServerBusyError(code, message, data)
         return CodexRpcError(code, message, data)
 
     return JsonRpcError(code, message, data)

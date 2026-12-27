@@ -64,7 +64,7 @@ from .models import (
     Notification,
     UnknownNotification,
 )
-from .retry import retry_on_overload
+from .retry import _retry_on_overload
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 ApprovalHandler = Callable[[str, JsonObject | None], JsonObject]
@@ -829,6 +829,36 @@ class CodexClient:
         initial_delay_s: float = 0.25,
         max_delay_s: float = 2.0,
     ) -> ModelT:
+        return self._request_with_retry_on_overload(
+            method,
+            params,
+            response_model=response_model,
+            max_attempts=max_attempts,
+            initial_delay_s=initial_delay_s,
+            max_delay_s=max_delay_s,
+            cancelled=None,
+        )
+
+    def _request_with_retry_on_overload(
+        self,
+        method: str,
+        params: JsonObject | None,
+        *,
+        response_model: type[ModelT],
+        max_attempts: int,
+        initial_delay_s: float,
+        max_delay_s: float,
+        cancelled: threading.Event | None,
+    ) -> ModelT:
+        proc = self._proc
+
+        def check_connection() -> None:
+            if self._proc is not proc:
+                raise TransportClosedError("Codex process changed during retry backoff")
+
+        retry_on_overload = partial(
+            _retry_on_overload, cancelled=cancelled, before_retry=check_connection
+        )
         return retry_on_overload(
             partial(self._request, self._router, method, params, response_model=response_model),
             max_attempts=max_attempts,

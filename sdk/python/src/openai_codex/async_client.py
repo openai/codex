@@ -346,16 +346,22 @@ class AsyncCodexClient:
         initial_delay_s: float = 0.25,
         max_delay_s: float = 2.0,
     ) -> ModelT:
-        """Send a typed request with the sync client's overload retry policy."""
-        return await self._call_sync(
-            self._sync.request_with_retry_on_overload,
-            method,
-            params,
-            response_model=response_model,
-            max_attempts=max_attempts,
-            initial_delay_s=initial_delay_s,
-            max_delay_s=max_delay_s,
-        )
+        """Stop the worker before its next attempt if the caller cancels."""
+        cancelled = threading.Event()
+        try:
+            return await self._call_sync(
+                self._sync._request_with_retry_on_overload,
+                method,
+                params,
+                response_model=response_model,
+                max_attempts=max_attempts,
+                initial_delay_s=initial_delay_s,
+                max_delay_s=max_delay_s,
+                cancelled=cancelled,
+            )
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
 
     async def next_notification(self) -> Notification:
         """Wait for the next global notification without blocking the event loop."""
