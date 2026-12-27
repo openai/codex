@@ -1,6 +1,7 @@
 """Pydantic structured output for collected turns."""
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import Any, Generic, NoReturn, TypeVar
 
@@ -29,10 +30,51 @@ class OutputParseError(CodexError):
         message: str,
         result: TurnResult,
         validation_error: ValueError | RecursionError | None = None,
+        *,
+        output_type: type[BaseModel] | None = None,
+        repair_error: Exception | None = None,
     ) -> None:
         super().__init__(message)
         self.result = result
         self.validation_error = validation_error
+        self.repair_error = repair_error
+        self._output_type = output_type
+        self._repair_attempted = False
+
+    def repair(
+        self,
+        output_type: type[OutputT],
+        callback: Callable[[str, ValueError | RecursionError], str],
+    ) -> ParsedTurnResult[OutputT]:
+        """Validate one replacement JSON string without running another turn.
+
+        Pass the same model class as run(). The callback receives the original
+        text and validation error. Missing or interrupted output cannot be repaired.
+        """
+        text = self.result.final_response
+        if self._output_type is None or self.validation_error is None or text is None:
+            raise self from None
+        if output_type is not self._output_type:
+            raise ValueError("Repair requires the same output_type passed to run()")
+        if self._repair_attempted:
+            raise OutputParseError(
+                "Output repair exhausted after one attempt", self.result, self.validation_error
+            ) from None
+
+        # Consume the attempt before calling user code, including on reentry.
+        self._repair_attempted = True
+        try:
+            replacement = callback(text, self.validation_error)
+            if not isinstance(replacement, str):
+                raise TypeError("The repair callback must return a JSON string")
+            return _parse_response(self.result, output_type, replacement)
+        except Exception as exc:
+            raise OutputParseError(
+                "Output repair exhausted after one attempt",
+                self.result,
+                self.validation_error,
+                repair_error=exc,
+            ) from None
 
     def __reduce__(
         self,
@@ -120,16 +162,23 @@ def parse_turn_result(result: TurnResult, output_type: type[OutputT]) -> ParsedT
         raise OutputParseError("Turn completed without a final response", result)
 
     try:
-        # Pydantic accepts nonstandard numeric literals even in strict mode.
-        # Check JSON syntax first, then retain JSON-mode validation for dates, etc.
-        json.loads(result.final_response, parse_constant=_reject_non_json_number)
-        parsed = output_type.model_validate_json(
-            result.final_response, strict=True, extra="forbid", by_alias=False, by_name=True
-        )
+        return _parse_response(result, output_type, result.final_response)
     except (ValueError, RecursionError) as exc:
         # ValidationError can include sensitive response text in its traceback.
-        raise OutputParseError("Final response did not match output_type", result, exc) from None
+        raise OutputParseError(
+            "Final response did not match output_type", result, exc, output_type=output_type
+        ) from None
 
+
+def _parse_response(
+    result: TurnResult, output_type: type[OutputT], text: str
+) -> ParsedTurnResult[OutputT]:
+    # Pydantic accepts nonstandard numeric literals even in strict mode.
+    # Check JSON syntax first, then retain JSON-mode validation for dates, etc.
+    json.loads(text, parse_constant=_reject_non_json_number)
+    parsed = output_type.model_validate_json(
+        text, strict=True, extra="forbid", by_alias=False, by_name=True
+    )
     return ParsedTurnResult(
         **{field.name: getattr(result, field.name) for field in fields(TurnResult)},
         parsed=parsed,

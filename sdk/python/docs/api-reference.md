@@ -476,6 +476,45 @@ Omit `output_type` to keep receiving a plain `TurnResult`. You can still pass
 `output_schema` to `run()` or `turn()` to supply your own JSON Schema without
 local parsing. Passing both options raises `ValueError` before the turn starts.
 
+#### Repair invalid output once
+
+If you know how to correct a formatting error, catch `OutputParseError` and
+call `repair()` with the same model class you passed to `run()`. For example,
+a reply might contain a valid review inside a Markdown code fence.
+
+````python
+def unwrap_json(text: str, _error: ValueError | RecursionError) -> str:
+    if not (text.startswith("```json\n") and text.endswith("\n```")):
+        raise ValueError("Expected a fenced JSON block")
+    return text.removeprefix("```json\n").removesuffix("\n```")
+
+
+try:
+    result = await thread.run("Review the current diff.", output_type=Review)
+except OutputParseError as exc:
+    result = exc.repair(Review, unwrap_json)
+
+print(result.parsed.summary)
+````
+
+Both clients call the callback synchronously with the original text and
+validation error. Return a JSON string. The SDK applies the same strict
+validation and returns a `ParsedTurnResult[Review]`. Only `parsed` reflects
+the correction. The original `final_response`, items, usage and thread history
+stay intact. The SDK makes no model request and reruns no tools. Keep the
+callback free of side effects.
+
+Each invalid response allows one attempt. If the callback raises or returns
+invalid output, `repair()` raises `OutputParseError` with the original
+`result` and `validation_error`. Its `repair_error` holds the callback or
+validation exception, which may contain sensitive text. For a missing reply
+or interrupted turn, `repair()` raises the original error without calling
+the callback.
+
+In a process pool, call `repair()` in the worker that ran the turn. Pickling
+omits the model class and `repair_error`. Calling `repair()` on the unpickled
+error raises it again without calling the callback.
+
 ### Turn options
 
 These options have the same behavior on sync and async `run(...)` and `turn(...)`:

@@ -96,7 +96,7 @@ python examples/01_quickstart_constructor/async.py
 - `16_external_message/`
   - process an untrusted external notification within a user-authorized task
 - `17_structured_output/`
-  - validate a final response with a Pydantic model and inspect the original text
+  - validate a Pydantic result, remove a Markdown code fence on failure, and keep the original text
 
 ## Remote App Server
 

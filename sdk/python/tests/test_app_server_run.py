@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 
 import pytest
 from app_server_harness import (
@@ -9,6 +10,7 @@ from app_server_harness import (
     ev_completed,
     ev_completed_with_usage,
     ev_failed,
+    ev_function_call,
     ev_response_created,
     sse,
 )
@@ -16,9 +18,19 @@ from app_server_helpers import (
     agent_message_texts_from_items,
     assistant_message_with_phase,
 )
+from pydantic import BaseModel
 
-from openai_codex import AsyncCodex, Codex, Sandbox, TurnFailedError, is_retryable_error
+from openai_codex import (
+    ApprovalMode,
+    AsyncCodex,
+    Codex,
+    OutputParseError,
+    Sandbox,
+    TurnFailedError,
+    is_retryable_error,
+)
 from openai_codex.generated.v2_all import ErrorNotification, MessagePhase, TurnCompletedNotification
+from openai_codex.types import JsonObject
 
 
 def test_sync_thread_run_uses_mock_responses(
@@ -50,6 +62,51 @@ def test_sync_thread_run_uses_mock_responses(
         "request_stream": True,
         "request_user_texts": ["hello"],
     }
+
+
+def test_repair_keeps_one_turn_and_one_tool_call(tmp_path, mcp_conformance_directory) -> None:
+    class Review(BaseModel):
+        issues: list[str]
+
+    raw = '```json\n{"issues":[]}\n```'
+    with AppServerHarness(tmp_path) as harness:
+        harness.responses.enqueue_sse(
+            sse(
+                [
+                    ev_response_created("tool"),
+                    ev_function_call("call", "echo", '{"text":"once"}', namespace="mcp__audit"),
+                    ev_completed("tool"),
+                ]
+            )
+        )
+        harness.responses.enqueue_assistant_message(raw, response_id="answer")
+        config = harness.app_server_config()
+        config.experimental_api = False
+        server: JsonObject = {
+            "command": sys.executable,
+            "args": [str(mcp_conformance_directory / "server.py"), "--mode", "2025-06-18"],
+        }
+        with Codex(config=config) as codex:
+            thread = codex.thread_start(
+                approval_mode=ApprovalMode.deny_all,
+                sandbox=Sandbox.read_only,
+                config={"mcp_servers": {"audit": server}},
+            )
+            with pytest.raises(OutputParseError) as caught:
+                thread.run("Echo once and review the result.", output_type=Review)
+            result = caught.value.repair(Review, lambda text, _: text.splitlines()[1])
+            history = thread.read(include_turns=True).thread.turns
+
+        assert len(harness.responses.requests()) == 2
+    assert result.parsed == Review(issues=[])
+    assert result.final_response == raw
+    assert result.usage is caught.value.result.usage
+    assert [turn.id for turn in history] == [result.id]
+    assert agent_message_texts_from_items(history[0].items) == [raw]
+    items = [item.root for item in history[0].items]
+    assert [
+        (item.server, item.tool, item.status.value) for item in items if item.type == "mcpToolCall"
+    ] == [("audit", "echo", "completed")]
 
 
 def test_checkout_supports_new_options_and_history_selection(tmp_path) -> None:
