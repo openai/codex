@@ -335,6 +335,32 @@ The tracker never guesses a child ID, opens a child session or reads saved histo
 
 See the [streaming sample](samples/subagent_activity.ts) for handling missing results.
 
+### Estimating token costs
+
+Use `estimateCost` with usage and your own prices in USD per million tokens. For a new thread where you know which model handled the run, pass `run().usage` or the usage from `turn.completed`:
+
+```typescript
+import { Codex, estimateCost } from "@openai/codex-sdk";
+
+const model = "gpt-5.4";
+const thread = new Codex().startThread({ model });
+const turn = await thread.run("Summarize the project");
+const estimate = estimateCost({
+  thread: { source: "turn", threadId: thread.id!, model, before: "new", after: turn.usage },
+  // Illustrative prices. Return undefined for an unknown rate.
+  rates: () => ({ input: 5, cachedInput: 0.5, cacheWriteInput: 5, output: 20 }),
+});
+console.log(estimate.estimatedUsd, estimate.warnings);
+```
+
+CLI 0.179.0 can include earlier turns in usage on resume. Pass the previous cumulative usage as `before` for the same thread. Use `"new"` only for fresh threads or independently measured deltas, and `null` for unknown baselines or models. Use a single completion per run with this approach. Cached reads and writes are priced separately from regular input. Reasoning is already included in output.
+
+For multiple models, pass `source: "account"` with the `threadUsage` snapshots from App Server `account/usage/read` for each thread ID. The SDK makes no requests. It matches groups by model, speed and reasoning effort. These counters do not separate cache writes, so use an input rate appropriate to all uncached input. The `snapshot_lag` warning means delayed updates or concurrent work may fall inside the interval. These estimates cannot establish exact per-turn charges.
+
+Supply known child IDs and their counters in `subagents`. Set `disjoint: true` only if the usage excludes the other supplied threads. Duplicate IDs and potential overlaps are skipped. See the [offline example](samples/cost.ts).
+
+`estimatedUsd`, `byModel` and `byThread` cover only priced usage you supplied. The total is `null` if nothing could be priced. Check `warnings` for missing prices, unavailable or unchanged usage, and inconsistent snapshots. The helper cannot discover missing children.
+
 ### Customizing display text
 
 Use `getDisplayText()` with an item from `turn.items` or a streamed item event. It returns the

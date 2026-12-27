@@ -34,6 +34,15 @@ export { Thread } from "./thread";
 export type { RunResult, RunStreamedResult, Input, UserInput } from "./thread";
 export type { UserInputHandler, UserInputRequest } from "./userInput";
 
+export { estimateCost } from "./cost";
+export type {
+  CostEstimate,
+  CostEstimateOptions,
+  CostUsage,
+  ModelRates,
+  ThreadUsageSnapshot,
+} from "./cost";
+
 export type { FunctionTool } from "./functionTools";
 export { Codex } from "./codex";
 
