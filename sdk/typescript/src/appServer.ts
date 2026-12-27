@@ -1580,10 +1580,10 @@ async function* runConnection(
       enqueue(event);
       // Like exec's nonzero exit, reject only after the reader receives turn.failed.
       if (event.type === "turn.failed") {
-        // The server ended this turn. A provider error leaves earlier commands available.
+        // A completion handler can retry before the stream yields turn.failed.
         if (retain) {
           started = false;
-          finalEvent = event;
+          finalEvent = onNotification && message.method === "turn/completed" ? message : event;
         }
         return finish(new TurnFailedError(event.error));
       }

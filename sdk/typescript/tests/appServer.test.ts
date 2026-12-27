@@ -1961,6 +1961,31 @@ it.each(["server event", "notification handler"])(
   },
 );
 
+it("reuses the writer for a retry inside a failed turn's completion notification", async () => {
+  const server = fakeServer();
+  await leaveCommandRunning(server);
+  const { thread, receive, start, requests } = server;
+  const { events } = await thread.runStreamed("Continue", {
+    async onNotification({ method }) {
+      if (method === "turn/completed") await thread.run("Read the output");
+    },
+  });
+  await events.next();
+  const error = { message: "Provider rejected request" };
+  receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { ...turn, status: "failed", error } },
+  });
+  const failed = events.next();
+  await new Promise(setImmediate);
+  expect(requests.filter((r) => r.method === "turn/start")).toHaveLength(3);
+  expect(start).toHaveBeenCalledTimes(1);
+  receive(completed);
+  expect((await failed).value).toEqual({ type: "turn.failed", error });
+  await expect(events.next()).rejects.toThrow(error.message);
+  await thread.close();
+});
+
 it("finishes early iterator cleanup even if an extra descriptor prevents close", async () => {
   const { child, thread } = fakeServer();
   child.stdin.removeAllListeners("finish");
