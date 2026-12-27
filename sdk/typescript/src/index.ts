@@ -58,6 +58,8 @@ export type {
 } from "./threadOptions";
 export type { CyberAccessProgram, TurnNotification, TurnOptions } from "./turnOptions";
 
+export { ManagedMcpServer } from "./managedMcpServer";
+
 export { PreToolUseHookReviewError, runPreToolUseHook } from "./preToolUse";
 export type {
   PreToolUseEvent,

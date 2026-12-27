@@ -869,6 +869,59 @@ const codex = new Codex({
 Raw overrides are applied after structured `config` overrides and take precedence over them. SDK-managed settings, such as
 `baseUrl`, and thread-specific options are applied afterward and take precedence.
 
+### Reconnect or disable one MCP server
+
+If your app already hosts an MCP tool relay, use one `ManagedMcpServer` per upstream connection.
+Keep the relay URL and tool list stable so an active turn can use a replacement connection.
+The app owns the relay, authentication and tool registration. Create a separate relay and controller
+for each session that needs isolation.
+
+Use a trusted HTTPS endpoint for an HTTP relay. Check the CLI's proxy settings, including
+`CODEX_HOME/.env`, before sending credentials or tool arguments. Even loopback HTTP requests
+can pass through a configured proxy. The controller does not change network routing.
+
+```typescript
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import { Codex, ManagedMcpServer } from "@openai/codex-sdk";
+
+// Each call to connectInventory returns a fresh, connected MCP client.
+const inventory = new ManagedMcpServer(connectInventory);
+relay.registerTool("stock", {}, async () => {
+  try {
+    return CallToolResultSchema.parse(await inventory.callTool({ name: "stock" }));
+  } catch {
+    return { isError: true, content: [{ type: "text", text: "Inventory unavailable" }] };
+  }
+});
+
+const codex = new Codex({
+  config: { mcp_servers: { inventory: { url: relayUrl } } },
+});
+
+await inventory.enable();
+try {
+  const thread = codex.startThread();
+  await thread.run("Check stock");
+  await inventory.reconnect();
+  await thread.run("Check again");
+} finally {
+  await inventory.disable();
+}
+```
+
+The controller starts disabled. `enable()` and `disable()` are idempotent. `reconnect()` requires an enabled
+connection. Disabling or reconnecting rejects new calls immediately, waits for accepted calls to settle,
+then closes the client. Calls are never replayed. Set timeouts on the upstream client and initiate changes
+outside its calls to avoid waiting indefinitely. Overlapping lifecycle changes reject.
+
+If connecting fails, retry with `enable()`. If closing fails, retry `disable()` before enabling again.
+Disabled tools may still appear in Codex, but the controller rejects calls to them. Other servers and
+connections are untouched.
+
+To run the [offline example](samples/managed_mcp_server.ts), use the repository's Node.js 24 runtime
+to execute TypeScript directly. From `sdk/typescript`, run `pnpm build` followed by
+`node samples/managed_mcp_server.ts`.
+
 ### Blocking or rewriting a tool call
 
 Export a `PreToolUseHook` callback from a trusted module. For example, compile this policy to
