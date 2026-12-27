@@ -746,6 +746,46 @@ await thread.run("Implement the fix");
 
 Save `thread.id` after the first turn. A title can become ambiguous after a rename.
 
+### Browsing and renaming saved threads
+
+Use Codex CLI 0.179.0 or later to find saved threads and inspect them without starting a turn.
+
+```typescript
+const { data } = await codex.listThreads({ cwd: process.cwd(), limit: 10 });
+for (const thread of data) {
+  console.log(thread.id, thread.name ?? thread.preview);
+}
+
+const id = process.env.CODEX_THREAD_ID;
+if (id) {
+  const thread = await codex.readThread(id);
+  const page = await codex.listThreadTurns(id, { limit: 5 });
+  console.log(thread.cwd, page.data);
+  await codex.renameThread(id, "Investigate flaky tests");
+}
+```
+
+Both lists return the newest entries first. Pass `nextCursor` as `cursor` with the same filters and
+sort direction until it is `null`. A thread's name, title or preview can match `searchTerm`, so a
+search for the original prompt can still find a renamed thread. Turn pages count turns and include
+user and assistant text in message order. They omit attachments, tool calls, reasoning and hidden
+or moderated answers.
+See [the runnable sample](samples/saved_threads.ts) to page through a conversation. Run it without
+arguments to list recent threads, with a thread ID to read messages, or with an ID and a quoted
+new title to rename it.
+
+Each call starts a local App Server with the same CLI, environment, configuration and credentials
+as a turn. The SDK checks the current account's non-archived history across providers before
+reading or renaming a thread. It includes the `cli`, `vscode`, `exec` and `appServer` sources.
+Older threads and those without creator IDs can be shared across accounts. API-key logins see
+all local history. Use a separate `CODEX_HOME` for each security boundary. The `cwd` and
+`searchTerm` options only filter results.
+
+Sign in first if the configured provider requires OpenAI authentication, even for offline reads.
+The SDK checks the saved login before using an inherited `CODEX_API_KEY`, just as it does for a
+turn. Pass `apiKey` explicitly to use a separate in-memory login. The SDK rejects forced workspace
+configurations because the account API cannot verify the selected workspace ID.
+
 ### Archiving and restoring a thread
 
 After a turn finishes, use the UUID from `thread.id` to archive a saved thread. Archiving keeps the conversation history. Codex can include spawned subagent threads when archiving and restoring their parent.

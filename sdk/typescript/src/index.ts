@@ -52,6 +52,16 @@ export type {
 export { Codex } from "./codex";
 export { legacyMcpSse } from "./legacyMcpSse";
 
+export type {
+  ListThreadsOptions,
+  ListThreadTurnsOptions,
+  ThreadPage,
+  ThreadSummary,
+  ThreadTurnPage,
+  ThreadTurn,
+  ThreadMessage,
+} from "./threadHistory";
+
 export type { CodexLauncher, CodexOptions, CodexProcess } from "./codexOptions";
 
 export type {

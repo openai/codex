@@ -6,6 +6,14 @@ import { savedThreadId } from "./appServerResume";
 import { CodexOptions } from "./codexOptions";
 import { CodexCli } from "./cli";
 import { Thread } from "./thread";
+import { listThreads, readThread, listThreadTurns, renameThread } from "./threadHistory";
+import type {
+  ListThreadsOptions,
+  ListThreadTurnsOptions,
+  ThreadPage,
+  ThreadSummary,
+  ThreadTurnPage,
+} from "./threadHistory";
 import { StartThreadOptions, ThreadOptions } from "./threadOptions";
 
 /**
@@ -40,6 +48,26 @@ export class Codex {
       throw new Error("isolatedDynamicTools cannot be used with resumeThread()");
     }
     return new Thread(this.cli, options, id);
+  }
+
+  /** Lists a page of visible, non-archived local threads. */
+  async listThreads(options: ListThreadsOptions = {}): Promise<ThreadPage> {
+    return listThreads(this.cli, options);
+  }
+
+  /** Reads saved metadata without loading any turns. */
+  async readThread(id: string): Promise<ThreadSummary> {
+    return readThread(this.cli, id);
+  }
+
+  /** Reads a page of saved turns with user and assistant messages. */
+  async listThreadTurns(id: string, options: ListThreadTurnsOptions = {}): Promise<ThreadTurnPage> {
+    return listThreadTurns(this.cli, id, options);
+  }
+
+  /** Sets the title of a saved thread without resuming it. */
+  async renameThread(id: string, name: string): Promise<void> {
+    return renameThread(this.cli, id, name);
   }
 
   /** Archive a saved thread by UUID, retaining its history for later use. */

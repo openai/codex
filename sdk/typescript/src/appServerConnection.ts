@@ -8,7 +8,7 @@ import type { ToolConfirmation } from "./toolConfirmation";
 export type Message =
   | ServerRequest
   | ServerNotification
-  | { id: string; error: { message: string } }
+  | { id: string; error: { code?: number; message: string } }
   | { id: string; result: unknown };
 
 export type ThreadResponse = {

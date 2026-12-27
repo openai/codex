@@ -25,6 +25,7 @@ import {
   requireEphemeralStore,
   needsEnvironmentLogin,
   providerNeedsEnvironmentKey,
+  providerUsesAccountAuth,
   workspaceLoginError,
 } from "./appServerAuth";
 import { AppServerCells } from "./appServerCells";
@@ -57,6 +58,10 @@ import { answerUserInput } from "./userInput";
 
 // Replaced by the npm release build. Source checkouts have no published version.
 declare const __CODEX_SDK_VERSION__: string;
+export const appServerClientInfo = () => ({
+  name: "codex_sdk_ts",
+  version: typeof __CODEX_SDK_VERSION__ === "string" ? __CODEX_SDK_VERSION__ : "0.0.0",
+});
 const invalidConfig = "Invalid configuration. Check config.toml and CLI overrides.";
 
 // Only path settings can change spelling. Compare instructions and other strings literally.
@@ -134,7 +139,7 @@ async function sameProjectConfig(logical: ConfigReadResponse, physical: ConfigRe
 }
 
 // serde_json drops a whole line without replying on invalid Unicode or excessive nesting.
-function serializeRequest(message: unknown) {
+export function serializeRequest(message: unknown) {
   const depths = new WeakMap<object, number>();
   const unpaired = /[\uD800-\uDFFF]/u;
   return JSON.stringify(message, function (this: object, key: string, value: unknown) {
@@ -222,10 +227,7 @@ function appServerRequests(
 
   async function initialize() {
     const result = (await request("initialize", {
-      clientInfo: {
-        name: "codex_sdk_ts",
-        version: typeof __CODEX_SDK_VERSION__ === "string" ? __CODEX_SDK_VERSION__ : "0.0.0",
-      },
+      clientInfo: appServerClientInfo(),
       capabilities: { experimentalApi: true },
     })) as InitializeResponse;
     connection.stderr = "";
@@ -243,7 +245,7 @@ function isInvalidConfigWarning(message: ServerNotification) {
   );
 }
 
-function launchError(error: unknown) {
+export function launchError(error: unknown) {
   // Spawn errors can include credentials from the command line.
   const reason = (error as NodeJS.ErrnoException)?.code;
   return new Error(`Failed to start App Server${reason ? ` (${reason})` : ""}`);
@@ -982,11 +984,7 @@ async function* runConnection(
               read: cli.mcpServerLookup(launch, apiKey, directory, lookupSignal),
             },
           );
-        } else if (
-          provider?.requires_openai_auth !== false &&
-          typeof provider?.env_key !== "string" &&
-          typeof provider?.experimental_bearer_token !== "string"
-        ) {
+        } else if (providerUsesAccountAuth(provider)) {
           needsKey = await needsEnvironmentLogin(request, codexHome, cwd, directory, worktree);
           if (
             !needsKey &&

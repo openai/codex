@@ -67,6 +67,14 @@ async function confirmedSignedOut(
   return true;
 }
 
+export function providerUsesAccountAuth(provider: ReturnType<typeof configuredProvider>) {
+  return (
+    provider?.requires_openai_auth !== false &&
+    typeof provider?.env_key !== "string" &&
+    typeof provider?.experimental_bearer_token !== "string"
+  );
+}
+
 export async function needsEnvironmentLogin(
   request: Request,
   codexHome: string,

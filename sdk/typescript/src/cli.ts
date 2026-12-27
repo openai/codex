@@ -256,12 +256,13 @@ export class CodexCli {
   }
 
   startAppServer(
-    launch: ReturnType<CodexCli["prepareAppServer"]>,
+    launch: ReturnType<CodexCli["prepareAppServer"]> & { strictConfig?: boolean },
     apiKey?: string,
     keySource?: "login" | "environment",
     checkEnv?: (env: Record<string, string>) => void,
   ) {
     const { executable, args, options } = this.appServerCommand(launch, apiKey, keySource);
+    if (launch.strictConfig) args.unshift("--strict-config");
     checkEnv?.(options.env);
     const argv = ["app-server", "--listen", "stdio://", ...args];
     if (typeof executable === "string") return spawn(executable, argv, options);
