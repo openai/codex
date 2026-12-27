@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 import uuid
 from _thread import LockType
 from collections import deque
@@ -423,6 +424,7 @@ class CodexClient:
                 opening.set_result(None)
         except BaseException as exc:
             stderr_thread = reader_thread = None
+            writer = None
             with self._lifecycle_lock:
                 if self._opening is opening:
                     self._opening = None
@@ -430,6 +432,8 @@ class CodexClient:
                     self._checkout_capabilities = None
                     if self._proc is not None:
                         proc, self._proc = self._proc, None
+                        # A caller can write as soon as the new router is visible.
+                        writer, self._lock = self._lock, threading.Lock()
                         agent_dir, self._agent_dir = self._agent_dir, None
                         stderr_thread, reader_thread = self._stderr_thread, self._reader_thread
                         self._router.fail_all(
@@ -440,7 +444,7 @@ class CodexClient:
                 connection.close(exc)
             with agent_dir if agent_dir is not None else nullcontext():
                 if proc is not None:
-                    self._stop_process(proc, stderr_thread, reader_thread)
+                    self._stop_process(proc, stderr_thread, reader_thread, writer)
             raise
 
     @staticmethod
@@ -542,29 +546,40 @@ class CodexClient:
         proc: subprocess.Popen[str],
         stderr_thread: threading.Thread | None,
         reader_thread: threading.Thread | None,
-        writer: "threading.Lock | None" = None,
+        writer: LockType | None,
     ) -> None:
-        # Stopping the child first releases writers blocked on a full stdin pipe.
-        proc.terminate()
-        try:
-            proc.wait(timeout=2)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-
         def close_stdin() -> None:
             if proc.stdin is not None:
                 with suppress(OSError):
                     proc.stdin.close()
 
+        # A launcher may need EOF to exit. After detachment no new writes can
+        # reach this pipe. If a write is in flight, signal the child first and
+        # share the shutdown deadline between the write and the child.
+        timeout = 2.0
+        closer = None
         if writer is not None and writer.locked():
-            # A descendant can retain the pipe after the child exits. Don't
-            # let the writer or the buffered stream lock block the next start.
-            closer = threading.Thread(target=close_stdin, daemon=True)
-            closer.start()
-            closer.join(timeout=0.5)
+            proc.terminate()
+            deadline = time.monotonic() + timeout
+            if writer.acquire(timeout=timeout):
+                writer.release()
+                close_stdin()
+            else:
+                # A descendant can retain the pipe even after the child exits.
+                # Don't block a new session on the buffered stream lock.
+                closer = threading.Thread(target=close_stdin, daemon=True)
+                closer.start()
+            timeout = max(0.0, deadline - time.monotonic())
         else:
             close_stdin()
+            proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        if closer is not None:
+            closer.join(timeout=0.5)
         for thread, pipe in (
             (stderr_thread, proc.stderr),
             (reader_thread, proc.stdout),

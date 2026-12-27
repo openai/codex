@@ -263,6 +263,137 @@ def test_concurrent_starts_do_not_leave_an_extra_child(monkeypatch: pytest.Monke
                 child.wait()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="The launcher uses POSIX shell traps.")
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_close_allows_launcher_cleanup_on_stdin_eof(tmp_path: Path, asynchronous: bool) -> None:
+    # A supervisor can wait for its foreground process to receive EOF before handling TERM.
+    launcher = tmp_path / "codex"
+    launcher.write_text("""#!/bin/sh
+trap '' TERM
+trap 'echo closed > cleanup' EXIT
+echo '{"method":"fixture/ready","params":{}}'
+while read -r line; do :; done
+""")
+    launcher.chmod(0o700)
+    config = CodexConfig(codex_bin=str(launcher), cwd=str(tmp_path))
+
+    async def run_async() -> None:
+        async with AsyncCodexClient(config) as client:
+            assert (await client.next_notification()).method == "fixture/ready"
+
+    if asynchronous:
+        asyncio.run(run_async())
+    else:
+        with CodexClient(config) as client:
+            assert client.next_notification().method == "fixture/ready"
+
+    assert (tmp_path / "cleanup").is_file()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The child waits for POSIX SIGTERM.")
+def test_close_sends_eof_when_a_blocked_write_finishes() -> None:
+    # Fill the pipe before shutdown. On TERM the child drains it and waits for EOF.
+    server = """
+import signal
+import sys
+stop = {signal.SIGTERM}
+signal.pthread_sigmask(signal.SIG_BLOCK, stop)
+sys.stdin.buffer.read(1)
+print('{"method":"fixture/reading","params":{}}', flush=True)
+signal.sigwait(stop)
+sys.stdin.buffer.read()
+"""
+    client = CodexClient(CodexConfig(launch_args_override=(sys.executable, "-c", server)))
+    with ThreadPoolExecutor(max_workers=2) as executor, client:
+        child = client._proc
+        assert child is not None
+        writer = executor.submit(client.notify, "fixture/large", {"text": "x" * 2_000_000})
+        try:
+            assert client.next_notification().method == "fixture/reading"
+            executor.submit(client.close).result(timeout=10)
+            writer.result(timeout=5)
+            assert child.returncode == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The test uses POSIX pipe inheritance.")
+def test_close_returns_when_a_descendant_keeps_the_input_pipe(tmp_path: Path) -> None:
+    release = tmp_path / "release"
+    descendant = """
+import sys, time
+from pathlib import Path
+stop = Path(sys.argv[1])
+limit = time.monotonic() + 15
+while not stop.exists() and time.monotonic() < limit:
+    time.sleep(0.01)
+"""
+    server = """
+import subprocess, sys, time
+subprocess.Popen([sys.executable, "-c", *sys.argv[1:]], stdin=sys.stdin,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+sys.stdin.buffer.read(1)
+print('{"method":"fixture/reading","params":{}}', flush=True)
+time.sleep(30)
+"""
+    config = CodexConfig(
+        launch_args_override=(sys.executable, "-c", server, descendant, str(release))
+    )
+    with ThreadPoolExecutor(max_workers=2) as executor, CodexClient(config) as client:
+        child = client._proc
+        assert child is not None
+        writer = executor.submit(client.notify, "fixture/large", {"text": "x" * 2_000_000})
+        try:
+            ready = executor.submit(client.next_notification).result(timeout=5)
+            assert ready.method == "fixture/reading"
+            executor.submit(client.close).result(timeout=5)
+            assert child.poll() is not None
+            assert not writer.done()
+        finally:
+            release.touch()
+        with pytest.raises(TransportClosedError):
+            writer.result(timeout=5)
+
+
+def test_failed_reader_start_reaps_a_child_with_a_blocked_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server = """
+import sys, time
+sys.stdin.buffer.read(1)
+print('reading', flush=True)
+time.sleep(30)
+"""
+    client = CodexClient(CodexConfig(launch_args_override=(sys.executable, "-c", server)))
+    published = threading.Barrier(2, timeout=5)
+
+    def fail_reader_start() -> None:
+        assert client._proc is not None and client._proc.stdout is not None
+        published.wait()
+        assert client._proc.stdout.readline() == "reading\n"
+        raise RuntimeError("reader failed to start")
+
+    monkeypatch.setattr(client, "_start_reader_thread", fail_reader_start)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        startup = executor.submit(client.start)
+        published.wait()
+        child = client._proc
+        assert child is not None
+        try:
+            writer = executor.submit(client.notify, "fixture/large", {"text": "x" * 2_000_000})
+            with pytest.raises(RuntimeError, match="reader failed to start"):
+                startup.result(timeout=5)
+            assert child.poll() is not None
+            with pytest.raises(TransportClosedError):
+                writer.result(timeout=5)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
 @pytest.mark.parametrize("write_after_close", [False, True])
 def test_close_reaps_child_and_closes_pipes_during_a_blocked_write(
     monkeypatch: pytest.MonkeyPatch, write_after_close: bool
@@ -294,6 +425,13 @@ threading.Event().wait()
         try:
             assert writing.wait(timeout=5)
             executor.submit(client.close).result(timeout=10)
+            if write_after_close:
+                # A new session can send while the old writer is still unwinding.
+                echo = "import sys; print(sys.stdin.readline(), end='', flush=True)"
+                client.config.launch_args_override = (sys.executable, "-c", echo)
+                client.start()
+                executor.submit(client.notify, "fixture/restarted", None).result(timeout=5)
+                assert client.next_notification().method == "fixture/restarted"
             closed.set()
             with pytest.raises(TransportClosedError):
                 writer.result(timeout=5)
