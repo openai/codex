@@ -1,5 +1,6 @@
 import asyncio
 import gc
+import multiprocessing
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from itertools import chain
@@ -7,6 +8,7 @@ from itertools import chain
 import pytest
 
 from openai_codex import AsyncCodex
+from openai_codex._message_router import MessageRouter
 from openai_codex._run import _collect_turn_result
 from openai_codex.api import AsyncThread, AsyncTurnHandle, Thread, TurnHandle
 from openai_codex.async_client import AsyncCodexClient
@@ -421,6 +423,124 @@ def test_abandoned_handle_releases_completed_history():
         del handle
         gc.collect()
     assert client._router._turn_states == {}
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="requires fork")
+def test_async_text_stream_starts_after_fork():
+    from test_custom_transport import MemoryTransport
+
+    class Server(MemoryTransport):
+        def send(self, message):
+            super().send(message)
+            if not self.outgoing.empty():
+                request = self.next_message()
+                assert request["method"] == "turn/start"
+                turn = {"id": "turn-1", "items": [], "status": "completed"}
+                self.respond(id=request["id"], result={"turn": turn})
+                self.respond(method="turn/completed", params={"threadId": "thread-1", "turn": turn})
+
+    async def scenario():
+        async with AsyncCodexClient(Server().config()) as client:
+            await client.initialize()
+            assert [delta async for delta in client.stream_text("thread-1", "hello")] == []
+
+    def run_turn():
+        asyncio.run(scenario())
+
+    run_turn()  # Start a worker in the parent before forking.
+    child = multiprocessing.get_context("fork").Process(target=run_turn)
+    child.start()
+    try:
+        child.join(timeout=5)
+        assert child.exitcode == 0
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join()
+
+
+def test_async_text_stream_stays_on_its_original_connection(monkeypatch):
+    async def scenario():
+        client = AsyncCodexClient()
+        sync = client._sync
+
+        def delta(text):
+            return sync._coerce_notification(
+                "item/agentMessage/delta",
+                {"threadId": "thread-1", "turnId": "turn-1", "itemId": "item", "delta": text},
+            )
+
+        def start(method, params, *, router):
+            assert method == "turn/start"
+            router.route_notification(delta("original"))
+            return {"turn": {"id": "turn-1", "items": [], "status": "inProgress"}}
+
+        monkeypatch.setattr(sync, "_request_raw", start)
+        stream = client.stream_text("thread-1", "hello")
+        assert (await anext(stream)).delta == "original"
+
+        sync._router.fail_all(TransportClosedError("disconnected"))
+        sync._router = MessageRouter()
+        client.register_turn_notifications("turn-1")
+        fresh = delta("fresh")
+        sync._router.route_notification(fresh)
+        with pytest.raises(TransportClosedError, match="disconnected"):
+            await anext(stream)
+        assert await client.next_turn_notification("turn-1") == fresh
+        client.unregister_turn_notifications("turn-1")
+
+    asyncio.run(scenario())
+
+
+def test_async_turn_leaves_a_worker_available_for_tool_callbacks():
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        codex = AsyncCodex()
+        codex._initialized = True
+        client = codex._client._sync
+        turn = AsyncTurnHandle(codex, "thread-1", "turn-1")
+        waiting = asyncio.create_task(turn.run())
+        await asyncio.sleep(0)  # Let run() start waiting for the first event.
+
+        def finish_turn():
+            for event in turn_events(client):
+                client._router.route_notification(event)
+
+        try:
+            await asyncio.wait_for(asyncio.to_thread(finish_turn), timeout=2)
+            result = await asyncio.wait_for(waiting, timeout=2)
+            assert result.final_response == "done"
+            assert result.usage is not None
+            assert result.usage.total.total_tokens == 5
+        finally:
+            if not waiting.done():
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_cancelled_completion_wait_releases_only_its_own_subscription(registered):
+    async def scenario():
+        client = AsyncCodexClient()
+        router = client._sync._router
+        if registered:
+            client.register_turn_notifications("turn-1")
+        wait = asyncio.create_task(client.wait_for_turn_completed("turn-1"))
+        await asyncio.sleep(0)
+        wait.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await wait
+        if registered:
+            completed = turn_events(client._sync)[-1]
+            router.route_notification(completed)
+            assert await client.next_turn_notification("turn-1") == completed
+            client.unregister_turn_notifications("turn-1")
+        assert not router._turn_states
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("interactive", [False, True])

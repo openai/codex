@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import threading
 from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -56,11 +57,23 @@ ModelT = TypeVar("ModelT", bound=BaseModel)
 ParamsT = ParamSpec("ParamsT")
 ReturnT = TypeVar("ReturnT")
 
-# Bound workers while allowing cancellation cleanup to outlive an asyncio waiter.
-_TURN_START_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-turn-start")
-# A blocked factory or pending request must never consume shutdown capacity.
-_START_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-start")
-_CLOSE_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-close")
+_START_EXECUTOR: ThreadPoolExecutor
+_CLOSE_EXECUTOR: ThreadPoolExecutor
+_TURN_START_EXECUTOR: ThreadPoolExecutor
+
+
+def _reset_executors() -> None:
+    global _START_EXECUTOR, _CLOSE_EXECUTOR, _TURN_START_EXECUTOR
+    # A blocked factory or pending turn must never consume shutdown capacity.
+    _START_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-start")
+    _CLOSE_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-close")
+    _TURN_START_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-turn-start")
+
+
+_reset_executors()
+if hasattr(os, "register_at_fork"):
+    # A fork copies the pools but leaves their worker threads in the parent.
+    os.register_at_fork(after_in_child=_reset_executors)
 
 
 async def _finish_startup_worker(worker: asyncio.Future[ReturnT]) -> None:

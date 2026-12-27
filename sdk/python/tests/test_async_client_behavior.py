@@ -8,6 +8,7 @@ import pytest
 
 from openai_codex import TransportClosedError
 from openai_codex.async_client import AsyncCodexClient
+from openai_codex.generated.v2_all import TurnCompletedNotification
 from openai_codex.models import Notification, UnknownNotification
 
 
@@ -195,5 +196,37 @@ def test_cancelled_wait_releases_its_implicit_registration():
                 await asyncio.wait_for(client.next_turn_notification("turn-1"), timeout=2)
         finally:
             client.unregister_turn_notifications("turn-1")
+
+    asyncio.run(scenario())
+
+
+def test_async_turn_waits_share_the_registered_cursor_and_leave_workers_available() -> None:
+    async def scenario() -> None:
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
+        client = AsyncCodexClient()
+        router = client._sync._router
+        event = Notification(
+            method="unknown/direct",
+            payload=UnknownNotification(params={"turnId": "turn-1"}),
+        )
+        completed = TurnCompletedNotification.model_validate(
+            {
+                "threadId": "thread-1",
+                "turn": {"id": "turn-1", "items": [], "status": "completed"},
+            }
+        )
+        client.register_turn_notifications("turn-1")
+        router.route_notification(event)
+        assert await client.next_turn_notification("turn-1") == event
+
+        waiting = asyncio.create_task(client.wait_for_turn_completed("turn-1"))
+        await asyncio.sleep(0)  # Let the waiter enter the empty subscription.
+        try:
+            # A tool may need the only worker for a nested SDK call before the turn can finish.
+            await asyncio.wait_for(asyncio.to_thread(lambda: None), timeout=2)
+        finally:
+            router.route_notification(Notification(method="turn/completed", payload=completed))
+        assert await waiting == completed
+        assert not router._turn_states
 
     asyncio.run(scenario())
