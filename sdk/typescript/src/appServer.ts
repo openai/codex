@@ -42,6 +42,7 @@ import { abortError, appServerOverrides, type CodexCli, readCliOutput } from "./
 import { envKey } from "./env";
 import { type ThreadEvent, TurnFailedError } from "./events";
 import type { TurnTools } from "./functionTools";
+import { answerElicitation, cancelElicitation, parseElicitation } from "./mcpElicitation";
 import { checkPreToolUseHook } from "./preToolUse";
 import type { Input } from "./thread";
 import type { StartThreadOptions, ThreadOptions } from "./threadOptions";
@@ -52,7 +53,7 @@ import {
   type ServerTurnNotification,
   type TurnOptions,
 } from "./turnOptions";
-import { answerUserInput, type UserInputHandler } from "./userInput";
+import { answerUserInput } from "./userInput";
 
 // Replaced by the npm release build. Source checkouts have no published version.
 declare const __CODEX_SDK_VERSION__: string;
@@ -575,7 +576,12 @@ async function* runConnection(
     requiredHook,
     streamClosed,
   } = context;
-  const { signal, onUserInput } = turn;
+  const { signal, onUserInput, onMcpElicitation } = turn;
+  // Closing the stream or losing the turn server must also stop its lookups.
+  const lookupController =
+    streamClosed || options.linkedCheckout ? new AbortController() : undefined;
+  const lookupSignal = lookupController?.signal ?? signal;
+  let lookupClosed: Promise<void> | undefined;
   const { cwd, startParams, resumeParams, turnParams, onNotification } = options;
   let retry: Restart | AppServerConnection | undefined;
   const { child, lines, closed, confirmation } = connection;
@@ -602,9 +608,12 @@ async function* runConnection(
   const callbacks = new Map<string, { turnId: string; controller: AbortController }>();
   type ToolCall = Extract<ServerRequest, { method: "item/tool/call" }>;
   const beforeWait: ToolCall[] = [];
-  type InputRequest = Extract<ServerRequest, { method: "item/tool/requestUserInput" }>;
+  type Prompt = Extract<
+    ServerRequest,
+    { method: "item/tool/requestUserInput" | "mcpServer/elicitation/request" }
+  >;
   const pendingRequests = new Map<ServerRequest["id"], AbortController>();
-  const beforeTurnReply: (ServerNotification | ToolCall | InputRequest)[] = [];
+  const beforeTurnReply: (ServerNotification | ToolCall | Prompt)[] = [];
   let threadId: string | null = null;
   let writableRoots: string[] | undefined;
   let turnId: string | undefined;
@@ -712,6 +721,7 @@ async function* runConnection(
     }
     cancelCallbacks();
     finished = true;
+    lookupController?.abort();
     goals?.close();
     reject(error ?? new Error("App Server closed"));
     // Destroying a Readable drops unread items. Only the caller can discard
@@ -869,11 +879,13 @@ async function* runConnection(
           const startup = sessionFlags((await readConfig(launch.cwd)).layers);
           flags = { ...flags, sqlite_home: startup?.sqlite_home, log_dir: startup?.log_dir };
         }
-        const lookup = await cli.worktreeLookup(launch, flags, signal);
+        const lookup = await cli.worktreeLookup(launch, flags, lookupSignal);
         if (signal?.aborted) throw abortError(signal);
         if (finished || streamClosed?.aborted) return;
         worktree = new Map();
-        await runConnection(context, context.connect(lookup, apiKey), {
+        const reader = context.connect(lookup, apiKey);
+        lookupClosed = reader.closed;
+        await runConnection({ ...context, streamClosed: lookupSignal }, reader, {
           lookup: { codexHome, configs: worktree },
         }).next();
         if (finished) return;
@@ -967,7 +979,7 @@ async function* runConnection(
             options.serverCwd,
             {
               codexHome,
-              read: cli.mcpServerLookup(launch, apiKey, directory, signal),
+              read: cli.mcpServerLookup(launch, apiKey, directory, lookupSignal),
             },
           );
         } else if (
@@ -1108,11 +1120,12 @@ async function* runConnection(
     if (!model || finished) return;
     if (catalogFile) {
       // An explicit model mode takes precedence over both feature flags.
-      resumedCodeMode = codeMode(await fileCatalog(catalogFile, signal), model) ?? resumedCodeMode;
+      resumedCodeMode =
+        codeMode(await fileCatalog(catalogFile, lookupSignal), model) ?? resumedCodeMode;
     } else if (catalogHome) {
       const remote = await fileCatalog(
         path.join(catalogHome, "models_cache.json"),
-        signal,
+        lookupSignal,
         startedAt,
         remoteCatalog,
       );
@@ -1124,7 +1137,13 @@ async function* runConnection(
         resumedCodeMode = true;
         return;
       }
-      const bundled = await bundledCatalog(cli, connection.settings, launch, catalogHome, signal);
+      const bundled = await bundledCatalog(
+        cli,
+        connection.settings,
+        launch,
+        catalogHome,
+        lookupSignal,
+      );
       resumedCodeMode = !bundled || codeMode(bundled, model) === true;
     }
   }
@@ -1293,23 +1312,48 @@ async function* runConnection(
       .catch(fail);
   }
 
-  function dispatchUserInput({ id, params }: InputRequest, handler: UserInputHandler) {
+  function unsupportedRequest(id: ServerRequest["id"]) {
+    send({ id, error: { code: -32601, message: "Unsupported request" } });
+  }
+
+  function dispatchPrompt(message: Prompt) {
+    const { id, params } = message;
     if ((typeof id !== "string" && !Number.isSafeInteger(id)) || pendingRequests.has(id)) return;
-    if (
-      !started ||
-      !turnId ||
-      goals?.waiting ||
-      params?.threadId !== threadId ||
-      params.turnId !== turnId
-    ) {
-      send({ id, result: { answers: {} } });
+    // Both methods share request IDs. Replay even unhandled prompts in order
+    // so a default reply cannot answer another prompt that is still pending.
+    if (started && !turnId && (onUserInput || onMcpElicitation)) {
+      beforeTurnReply.push(message);
       return;
     }
+
+    const active =
+      started &&
+      turnId &&
+      !goals?.waiting &&
+      params?.threadId === threadId &&
+      params.turnId === turnId;
+    let answer: (signal: AbortSignal) => Promise<unknown>;
+    if (message.method === "mcpServer/elicitation/request") {
+      const request = active && onMcpElicitation && parseElicitation(message.params);
+      if (!request || !onMcpElicitation) {
+        send({ id, result: cancelElicitation(message.params) });
+        return;
+      }
+      answer = (signal) => answerElicitation(request, onMcpElicitation, signal);
+    } else {
+      if (!onUserInput) return unsupportedRequest(id);
+      if (!active) {
+        send({ id, result: { answers: {} } });
+        return;
+      }
+      answer = (signal) => answerUserInput(message.params, onUserInput, signal);
+    }
+
     const callback = new AbortController();
     pendingRequests.set(id, callback);
     // A resolution notification can follow the request in the same batch.
     void Promise.resolve()
-      .then(() => answerUserInput(params, handler, callback.signal))
+      .then(() => answer(callback.signal))
       .then((result) => {
         if (pendingRequests.get(id) !== callback) return;
         pendingRequests.delete(id);
@@ -1390,30 +1434,13 @@ async function* runConnection(
         if (started && !turnId && message.params.threadId === threadId)
           beforeTurnReply.push(message);
         else dispatchTool(message);
-      } else if (message.method === "item/tool/requestUserInput" && onUserInput) {
-        if (started && !turnId && message.params?.threadId === threadId)
-          beforeTurnReply.push(message);
-        else dispatchUserInput(message, onUserInput);
-      } else if (message.method === "mcpServer/elicitation/request") {
-        // Preserve exec's distinction between unavailable approval and a user's cancellation.
-        const { mode, _meta } = message.params;
-        const toolApproval =
-          mode === "form" &&
-          _meta !== null &&
-          typeof _meta === "object" &&
-          !Array.isArray(_meta) &&
-          _meta.codex_approval_kind === "mcp_tool_call";
-        send({
-          id: message.id,
-          result: {
-            action: "cancel",
-            content: null,
-            _meta: toolApproval ? { codex_approval_cancellation_reason: "non_interactive" } : null,
-          },
-        });
+      } else if (
+        message.method === "item/tool/requestUserInput" ||
+        message.method === "mcpServer/elicitation/request"
+      ) {
+        dispatchPrompt(message);
       } else {
-        // Preserve the non-interactive default for unhandled requests.
-        send({ id: message.id, error: { code: -32601, message: "Unsupported request" } });
+        unsupportedRequest(message.id);
       }
       return;
     }
@@ -1663,6 +1690,7 @@ async function* runConnection(
     // The server may have finished while the reader was still on turn.started.
     if (!released && (!started || finalEvent)) release();
     if (!released) await connection.close();
+    if (lookupClosed) await lookupClosed;
   }
   return retry;
 }
@@ -1676,6 +1704,7 @@ async function waitForNotification(
   if (!signal && !streamClosed) return handler;
   let onAbort: () => void;
   const aborted = new Promise<void>((resolve, reject) => {
+    // Returning the stream ends a pending read normally. A caller abort rejects it.
     onAbort = () => (signal?.aborted ? reject(abortError(signal)) : resolve());
     if (signal?.aborted || streamClosed?.aborted) onAbort();
     else {

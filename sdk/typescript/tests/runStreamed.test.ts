@@ -87,9 +87,9 @@ describe("Codex", () => {
       ],
     });
     const { client, cleanup } = createMockClient(url);
+    const thread = client.startThread();
 
     try {
-      const thread = client.startThread();
       const first = await thread.runStreamed("first input");
       await drainEvents(first.events);
 
@@ -111,6 +111,7 @@ describe("Codex", () => {
       )?.text;
       expect(assistantText).toBe("First response");
     } finally {
+      await thread.close();
       cleanup();
       await close();
     }

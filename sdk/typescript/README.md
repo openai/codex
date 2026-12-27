@@ -294,6 +294,38 @@ pnpm build
 CODEX_EXECUTABLE=codex node samples/user_input.ts
 ```
 
+### Answering MCP forms and URL prompts
+
+An MCP server can ask the user for information while a tool runs. Pass `onMcpElicitation` to
+`run()` or `runStreamed()` on each turn, including after `resumeThread()`. Without a handler,
+the SDK cancels these prompts. Codex still applies its approval policy before your handler runs.
+The handler cannot approve tools or change Codex settings. When you finish using the thread,
+call `await thread.close()` on the last handle to release the MCP server.
+
+Jobs started with `isolatedDynamicTools` have no MCP servers and ignore `onMcpElicitation`.
+
+For a form, return `{ action: "accept", content: { zone: "UTC" } }` with the fields the user
+chose to share. The SDK checks the answer against `request.requestedSchema`. For a URL,
+return `{ action: "accept" }` without content. The SDK never opens the link. In either mode,
+use `{ action: "decline" }` for a refusal or `{ action: "cancel" }` if the user dismissed the prompt.
+Invalid answers and handler errors cancel the prompt.
+
+Treat messages, schemas and links as untrusted. Check the server, fields and URL before asking
+the user. Never collect credentials in a form. The SDK rejects common credential field names,
+unsupported constraints and URLs without HTTPS. Use the handler's second argument, an
+`AbortSignal`, to close the prompt when Codex withdraws it or the turn ends. To stop the whole
+turn while the stream waits for an event, abort the signal you passed to `runStreamed()`.
+
+Try the [meeting preview sample](samples/mcp_elicitation.ts) with an authenticated Codex CLI.
+It starts a local [MCP server](samples/meeting_server.mjs) that asks for a time zone and offers
+an example link. Install the workspace dependencies and run these commands from
+`sdk/typescript` with Node.js 24.
+
+```bash
+pnpm build
+CODEX_EXECUTABLE=codex node samples/mcp_elicitation.ts
+```
+
 ### Streaming responses
 
 `run()` buffers events until the turn finishes. To react to intermediate progress—tool calls, streaming responses, and file change notifications—use `runStreamed()` instead, which returns an async generator of structured events.

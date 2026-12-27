@@ -44,6 +44,11 @@ export type {
 } from "./cost";
 
 export type { FunctionTool } from "./functionTools";
+export type {
+  McpElicitationHandler,
+  McpElicitationRequest,
+  McpElicitationResponse,
+} from "./mcpElicitation";
 export { Codex } from "./codex";
 export { legacyMcpSse } from "./legacyMcpSse";
 

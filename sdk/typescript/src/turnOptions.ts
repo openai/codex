@@ -2,6 +2,7 @@ import type { ServerNotification } from "../../../codex-rs/app-server-protocol/s
 import type { ThreadItem as ServerItem } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ThreadItem";
 import type { ToolConfirmationOptions } from "./toolConfirmation";
 import type { FunctionTool } from "./functionTools";
+import type { McpElicitationHandler } from "./mcpElicitation";
 import type { UserInputHandler } from "./userInput";
 
 export type CyberAccessProgram = "standard" | "daybreak_blue" | "daybreak_red";
@@ -96,6 +97,8 @@ export type TurnOptions = {
   tools?: readonly FunctionTool[];
   /** Experimental. Answer agent questions during this run, including on resumed threads. */
   onUserInput?: UserInputHandler;
+  /** Answer standard MCP forms and URL prompts for this turn. Omit to cancel them. */
+  onMcpElicitation?: McpElicitationHandler;
   /**
    * Experimental Linux-only confirmation for a new read-only thread with a trusted PreToolUse hook.
    * Incompatible with tools and isolatedDynamicTools.

@@ -57,7 +57,7 @@ function snapshotOptions(
   options: TurnOptions,
   signal: AbortSignal | undefined,
   toolConfirmation: TurnOptions["toolConfirmation"],
-  onUserInput: TurnOptions["onUserInput"],
+  prompts: Pick<TurnOptions, "onUserInput" | "onMcpElicitation"> | undefined,
 ): TurnOptions {
   const { onNotification, cyberAccessProgram, outputSchema, preserveInputOrder, tools } = options;
   return {
@@ -66,7 +66,8 @@ function snapshotOptions(
     outputSchema,
     preserveInputOrder,
     tools,
-    onUserInput,
+    onUserInput: prompts?.onUserInput,
+    onMcpElicitation: prompts?.onMcpElicitation,
     toolConfirmation:
       toolConfirmation === undefined
         ? undefined
@@ -128,9 +129,12 @@ export class Thread {
     await this._session.close();
   }
 
-  private userInputHandler(options: TurnOptions) {
-    // Isolated jobs allow only app functions, even when callers reuse turn options.
-    return this._isolation ? undefined : options.onUserInput;
+  private promptHandlers(options: TurnOptions) {
+    // Isolated jobs allow only app functions. Don't even read prompt getters.
+    if (this._isolation) return;
+    const { onUserInput, onMcpElicitation } = options;
+    if (onUserInput !== undefined || onMcpElicitation !== undefined)
+      return { onUserInput, onMcpElicitation };
   }
 
   /** Provides the input to the agent and streams events as they are produced during the turn. */
@@ -138,21 +142,30 @@ export class Thread {
     let options: TurnOptions | undefined;
     try {
       const { toolConfirmation } = turnOptions;
-      const onUserInput = this.userInputHandler(turnOptions);
-      if (toolConfirmation === undefined && onUserInput === undefined)
-        return { events: this.runStreamedInternal(input, turnOptions, {}) };
-
-      // Pin the signal even if a later getter throws. Never retry a failed getter.
-      options = {};
-      options.signal = turnOptions.signal;
-      options = snapshotOptions(turnOptions, options.signal, toolConfirmation, onUserInput);
+      const prompts = this.promptHandlers(turnOptions);
+      if (toolConfirmation !== undefined || prompts) {
+        // Pin the signal even if a later getter throws. Never retry a failed getter.
+        options = {};
+        options.signal = turnOptions.signal;
+        options = snapshotOptions(turnOptions, options.signal, toolConfirmation, prompts);
+      }
     } catch (error) {
+      if (!options) {
+        // A handler getter failed before we read the signal. Reusing the caller's
+        // options could make a failed turn look pre-aborted and replay its queue.
+        options = {};
+        try {
+          options.signal = turnOptions.signal;
+        } catch {
+          // Preserve the first setup error without retrying either getter.
+        }
+      }
       // Only the first read claims the queue and any isolated job attempt.
-      return { events: this.runStreamedInternal(input, options ?? turnOptions, { error }) };
+      return { events: this.runStreamedInternal(input, options, { error }) };
     }
 
-    // Async generators queue return/throw behind a pending next(). Revoke a
-    // live prompt immediately, even when the next event depends on it.
+    // Async generators queue return/throw behind a pending next(). Interrupt
+    // the read even when it is waiting for a server event or a notification handler.
     const closed = new AbortController();
     const events = this.runStreamedInternal(input, turnOptions, {
       options,
@@ -200,7 +213,7 @@ export class Thread {
       input = context.concat(typeof input === "string" ? { type: "text", text: input } : input);
     }
 
-    // Streams already captured both callbacks. Keep ordinary streams lazy
+    // Streams already checked the prompt handlers. Keep ordinary streams lazy
     // and take the queue before reading any setup options for run().
     const options =
       stream?.options ??
@@ -208,7 +221,7 @@ export class Thread {
         turnOptions,
         signal,
         stream ? undefined : turnOptions.toolConfirmation,
-        stream ? undefined : this.userInputHandler(turnOptions),
+        stream ? undefined : this.promptHandlers(turnOptions),
       );
     const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
     const tools = new TurnTools(options.tools, known, this._cli.toolCallQueue, !!this._isolation);

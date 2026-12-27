@@ -89,6 +89,29 @@ describe("Thread.queueContext", () => {
     expect(inputs).toEqual([[text("other handle")], [text("pending\n\nnext")]]);
   });
 
+  it.each([false, true])(
+    "uses the original signal when the MCP handler getter fails (pre-aborted: %s)",
+    async (aborted) => {
+      const { client, inputs } = recordingClient();
+      const thread = client.startThread({ skipGitRepoCheck: true });
+      thread.queueContext("private");
+      const live = new AbortController().signal;
+      const options = {
+        toolConfirmation: { confirm: () => false },
+        signal: aborted ? AbortSignal.abort() : live,
+        get onMcpElicitation(): never {
+          throw new Error("Handler unavailable");
+        },
+      };
+      const { events } = await thread.runStreamed("invalid", options);
+      options.signal = aborted ? live : AbortSignal.abort();
+      if (aborted) await expect(events.next()).rejects.toMatchObject({ name: "AbortError" });
+      else await expect(events.next()).rejects.toThrow("Handler unavailable");
+      await thread.run("next");
+      expect(inputs).toEqual([[text(aborted ? "private\n\nnext" : "next")]]);
+    },
+  );
+
   it.each(["run", "runStreamed"])(
     "claims queued text before reading %s setup options",
     async (method) => {
