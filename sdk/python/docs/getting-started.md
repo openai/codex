@@ -1,28 +1,46 @@
-# Getting Started
+# Get started with the Codex Python SDK
 
-This guide gets a published OpenAI Codex Python SDK installation running
-with a multi-turn thread.
+Ask Codex about a Python function, follow up in the same conversation, and
+resume it from a second script. You'll need Python 3.10 or later and access
+to Codex through ChatGPT or an OpenAI API key.
 
-## 1. Install
+## 1. Install the SDK
 
-Install the SDK:
+Use the same virtual environment for the installation and the scripts.
+If you need a new environment, open a terminal in your project directory.
+On macOS or Linux, run these commands.
 
 ```bash
-pip install openai-codex
+python3 -m venv .venv
+source .venv/bin/activate
 ```
 
-Requirements:
+On Windows, use PowerShell.
 
-- Python `>=3.10`
-- An existing Codex account session, or one of the login flows below
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
 
-The SDK installs its matching `openai-codex-cli-bin` runtime dependency
-automatically. Stable SDK releases track the corresponding stable Codex CLI release.
+Install the package in the active environment. The SDK installs a matching
+Codex runtime, so you don't need a separate CLI.
 
-## 2. Authenticate When Needed
+```bash
+python -m pip install openai-codex
+```
 
-Existing Codex authentication is reused automatically. For ChatGPT browser
-login:
+## 2. Sign in
+
+If you've already signed in to Codex on this machine, the SDK can reuse your
+credentials. Skip to [your first conversation](#3-run-two-turns).
+
+Otherwise, choose one of the methods below. Save the code as `login.py` and
+run `python login.py`. Codex saves your login for later runs.
+
+### ChatGPT in a browser
+
+Open the printed URL, finish signing in, and return to the terminal.
+`login.wait()` waits for that login attempt to finish.
 
 ```python
 from openai_codex import Codex
@@ -30,142 +48,158 @@ from openai_codex import Codex
 with Codex() as codex:
     login = codex.login_chatgpt()
     print(login.auth_url)
-    print(login.wait().success)
+    completed = login.wait()
+    if not completed.success:
+        raise RuntimeError(completed.error or "Login failed")
+    print("Signed in")
 ```
 
-For device-code login:
+### ChatGPT with a device code
 
-```python
-with Codex() as codex:
-    login = codex.login_chatgpt_device_code()
-    print(login.verification_url, login.user_code)
-    print(login.wait().success)
-```
-
-For API-key login:
-
-```python
-with Codex() as codex:
-    codex.login_api_key("sk-...")
-    print(codex.account().account)
-```
-
-## 3. Run A Turn
-
-```python
-from openai_codex import Codex, Sandbox
-
-with Codex() as codex:
-    thread = codex.thread_start(sandbox=Sandbox.workspace_write)
-    result = thread.run("Say hello in one sentence.")
-
-    print("Thread:", thread.id)
-    print("Text:", result.final_response)
-    print("Items:", len(result.items))
-```
-
-`Thread.run(...)` starts a turn, waits for completion, and returns
-`TurnResult`. Plain strings are shorthand for `TextInput(...)`.
-
-Use `Thread.turn(...)` when you need a `TurnHandle` for streaming, steering,
-or interrupting an active turn.
-
-For **untrusted content** from another agent, tool, or application, pass an
-[`ExternalMessage`](api-reference.md#externalmessage). It retains tool-level
-authority and does not establish user authorization or approval. Plain strings
-and `TextInput` represent user input.
-
-## 4. Choose Sandbox Access
-
-Use one enum for the initial thread and later turn overrides:
-
-```python
-from openai_codex import Codex, Sandbox
-
-with Codex() as codex:
-    thread = codex.thread_start(sandbox=Sandbox.workspace_write)
-    thread.run("Make the requested changes.")
-    review = thread.run("Review the diff only.", sandbox=Sandbox.read_only)
-```
-
-Available presets:
-
-- `Sandbox.read_only`: read files without allowing writes.
-- `Sandbox.workspace_write`: read files and write inside the workspace and
-  configured writable roots; this is the normal default for workspace work.
-- `Sandbox.full_access`: run without filesystem access restrictions.
-
-When `sandbox=` is omitted, Codex uses its configured default. A turn override
-also applies to subsequent turns on that thread.
-
-## 5. Continue A Thread
+On a machine without a browser, use device login. Open the verification
+URL on another device and enter the code. Keep the code private.
 
 ```python
 from openai_codex import Codex
 
 with Codex() as codex:
-    thread = codex.thread_start()
-    thread.run("Summarize Rust ownership in two bullets.")
-    result = thread.run("Now explain it to a Python developer.")
+    login = codex.login_chatgpt_device_code()
+    print(login.verification_url, login.user_code)
+    completed = login.wait()
+    if not completed.success:
+        raise RuntimeError(completed.error or "Login failed")
+    print("Signed in")
+```
+
+### OpenAI API key
+
+Set `OPENAI_API_KEY` in your environment. The script reads the key from
+there and saves it in Codex's credential store. Keep it out of source code.
+
+```python
+import os
+
+from openai_codex import Codex
+
+with Codex() as codex:
+    codex.login_api_key(os.environ["OPENAI_API_KEY"])
+    print("Signed in")
+```
+
+## 3. Run two turns
+
+Save this script as `ask.py`. A **thread** holds the conversation. Each
+`thread.run()` below sends a prompt and waits for Codex to finish a **turn**.
+The second prompt can refer to the function in the first one.
+
+```python
+from openai_codex import ApprovalMode, Codex, Sandbox
+
+with Codex() as codex:
+    thread = codex.thread_start(
+        sandbox=Sandbox.read_only,
+        approval_mode=ApprovalMode.deny_all,
+    )
+    print("Thread:", thread.id)
+    first = thread.run("What does this Python function do? def first(items): return items[0]")
+    print(first.final_response)
+    second = thread.run("Which exception does it raise for an empty list?")
+    print(second.final_response)
+```
+
+Run the script in a directory Codex can read. The read-only sandbox blocks
+writes, and `deny_all` prevents requests for more access. These prompts
+count toward your usage.
+
+```bash
+python ask.py
+```
+
+You should see a thread ID and two replies. The first should explain that
+the function returns the first item. The second should name `IndexError`.
+Save the thread ID for the next step.
+
+`with Codex()` closes the client when the block ends. Each `run()` returns
+a `TurnResult`. If `final_response` is `None`, [check the turn status and
+items](faq.md#why-is-final_response-none).
+
+## 4. Resume the conversation
+
+Save this as `resume.py` and run `python resume.py` in the same environment.
+If you set `CODEX_HOME`, keep its value so Codex can find the saved thread.
+Paste the ID from `ask.py` at the prompt.
+
+```python
+from openai_codex import Codex
+
+thread_id = input("Thread ID: ").strip()
+with Codex() as codex:
+    thread = codex.thread_resume(thread_id)
+    result = thread.run("Rewrite that function to return None for an empty list.")
     print(result.final_response)
 ```
 
-To resume a stored thread later:
+Codex can now suggest a change without you repeating the function.
+To try a different solution in a separate conversation, use
+[`thread_fork()`](faq.md#when-should-i-start-resume-or-fork-a-thread).
 
-```python
-with Codex() as codex:
-    thread = codex.thread_resume("thr_123")
-    print(thread.run("Continue where we left off.").final_response)
-```
+## Stream progress in an async app
 
-## 6. Use The Async Client
+Use `await thread.run(...)` if you only need the result. To display text as it
+arrives, use `await thread.turn(...)` and iterate over the handle's stream.
+Save this standalone example as `stream.py` and run `python stream.py`.
 
 ```python
 import asyncio
 
-from openai_codex import AsyncCodex, Sandbox
+from openai_codex import ApprovalMode, AsyncCodex, Sandbox
 
 
 async def main() -> None:
     async with AsyncCodex() as codex:
-        thread = await codex.thread_start(sandbox=Sandbox.workspace_write)
-        result = await thread.run("Continue where we left off.")
-        print(result.final_response)
+        thread = await codex.thread_start(
+            sandbox=Sandbox.read_only,
+            approval_mode=ApprovalMode.deny_all,
+        )
+        turn = await thread.turn("Explain Python list indexing in two sentences.")
+        async for event in turn.stream():
+            if event.method == "item/agentMessage/delta":
+                print(event.payload.delta, end="", flush=True)
+            elif event.method == "turn/completed":
+                print("\nStatus:", event.payload.turn.status.value)
+                if event.payload.turn.error:
+                    print(event.payload.turn.error.message)
 
 
 asyncio.run(main())
 ```
 
-## 7. Get Help
+The text can arrive in several pieces. Keep reading until `turn/completed`
+to see whether the turn completed, failed, or was interrupted.
 
-Python's built-in documentation tools cover the curated SDK surface:
+## Developing from this repository
 
-```python
-import openai_codex
-from openai_codex import Codex, CodexConfig
-
-help(openai_codex)
-help(Codex)
-help(CodexConfig)
-```
-
-```bash
-python -m pydoc openai_codex
-```
-
-## Developing From This Repository
-
-Contributors working from a checkout can install development dependencies from
-the repository:
+To use the SDK from source, install [uv](https://docs.astral.sh/uv/).
+Run these commands from the repository root.
 
 ```bash
 cd sdk/python
 uv sync --group dev
-source .venv/bin/activate
 ```
 
-## Next Stops
+When a guide says `python script.py`, run `uv run python script.py` from
+`sdk/python` to use the SDK in this checkout. Replace `script.py` with
+the path to your script. You can also [run an example](../examples/README.md#run-an-example)
+from the repository.
 
-- [API reference](https://github.com/openai/codex/blob/main/sdk/python/docs/api-reference.md)
-- [FAQ](https://github.com/openai/codex/blob/main/sdk/python/docs/faq.md)
-- [Runnable examples](https://github.com/openai/codex/blob/main/sdk/python/examples/README.md)
+## Choose your next task
+
+- [Configure a project and choose a model](configuration.md).
+- [Manage saved threads](threads.md) or [steer and stop a turn](turns.md).
+- [Send images and untrusted notifications](inputs.md).
+- [Validate a structured reply](structured-output.md) and
+  [test your app without calling a model](testing.md).
+- [Find a runnable example](../examples/README.md) for your task or
+  [work through the notebook](../notebooks/sdk_walkthrough.ipynb).
+- Check the [API reference](api-reference.md) or run
+  `python -m pydoc openai_codex` for help with your installed version.

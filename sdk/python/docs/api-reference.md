@@ -1,6 +1,16 @@
 # OpenAI Codex Python SDK - API Reference
 
-Public surface of `openai_codex` for Codex workflows.
+This reference describes `openai_codex` in this checkout. See
+[Getting started](getting-started.md) to run the published package or
+[check your installed version](faq.md#which-version-am-i-using).
+The [guides](README.md) show complete scripts for common tasks.
+
+If you use `openai-codex==0.180.0`, [run the SDK from source](getting-started.md#developing-from-this-repository)
+to use `transport_factory`, `on_user_input`, `TurnResult.diff`, or `TurnFailedError`.
+
+Jump to [client configuration](#codexconfig), [threads](#thread--asyncthread),
+[turn options](#turn-options), [inputs](#inputs), [structured output](#structured-output),
+or [errors](#retry--errors).
 
 Turn streams are routed by turn ID so one client can consume multiple active turns concurrently.
 Thread starts default to `ApprovalMode.auto_review`; turn starts accept an optional `approval_mode` override.
@@ -140,9 +150,14 @@ URLs, arguments and logs.
 
 ## Codex (sync)
 
-```python
+```text
 Codex(config: CodexConfig | None = None, *, on_user_input=None, user_input_timeout_s=120.0)
 ```
+
+`Codex()` starts the runtime immediately. Use [`CodexConfig`](#codexconfig)
+to configure the runtime or [`on_user_input`](#answering-agent-questions-experimental)
+to answer questions during a turn. The method lists below show common options.
+See [thread settings and filters](#thread-settings-and-filters) for additional keywords.
 
 Properties/methods:
 
@@ -155,7 +170,7 @@ Properties/methods:
 - `logout() -> None`
 - [`with_tools(*, tools)`](#python-tools) binds functions to threads you start, resume or fork through the returned view.
 - `thread_start(*, approval_mode=ApprovalMode.auto_review, base_instructions=None, config=None, cwd=None, developer_instructions=None, ephemeral=None, model=None, model_provider=None, personality=None, sandbox: Sandbox | None = None) -> Thread`
-- `thread_list(*, archived=None, cursor=None, cwd=None, limit=None, model_providers=None, sort_key=None, source_kinds=None) -> ThreadListResponse`
+- `thread_list(*, archived=None, cursor=None, cwd=None, limit=None, model_providers=None, search_term=None, section_id=None, sort_direction=None, sort_key=None, source_kinds=None, use_state_db_only=None) -> ThreadListResponse`
 - `thread_resume(thread_id: str, *, approval_mode=None, base_instructions=None, config=None, cwd=None, developer_instructions=None, include_turns: bool | None = None, model=None, model_provider=None, personality=None, sandbox: Sandbox | None = None, service_tier=None) -> Thread`
 - `thread_fork(thread_id: str, *, approval_mode=None, base_instructions=None, config=None, cwd=None, developer_instructions=None, ephemeral=None, include_turns: bool | None = None, model=None, model_provider=None, sandbox: Sandbox | None = None, service_tier=None) -> Thread`
 - `thread_archive(thread_id: str) -> ThreadArchiveResponse`
@@ -165,11 +180,14 @@ Properties/methods:
 - `models(*, include_hidden: bool = False) -> ModelListResponse`
 - `mcp_server_status(*, thread_id=None, cursor=None, limit=None) -> McpServerStatusPage`
 
-Context manager:
+Use a context manager to close the client when your script finishes.
+This prints the runtime version without starting a turn.
 
 ```python
+from openai_codex import Codex
+
 with Codex() as codex:
-    ...
+    print(codex.metadata.serverInfo.version)
 ```
 
 `thread_resume(...)` and `thread_fork(...)` accept `include_turns` to control
@@ -178,6 +196,53 @@ work; `True` requests it. Omitting the option, or passing `None`, preserves the
 server's default behavior. This does not remove history from the model's
 context. Both methods return a thread handle; use `thread.read(include_turns=True)`
 to retrieve its history.
+
+### CodexConfig
+
+Pass `CodexConfig` to `Codex` or `AsyncCodex` to choose how the client
+connects to the App Server. By default, the SDK launches the bundled
+runtime with the current process environment.
+
+| Option                                          | Effect                                                                                                                                 |
+| ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `cwd`                                           | Sets the runtime process's working directory. To choose a project per thread, set [`thread_start(cwd=...)`](configuration.md) instead. |
+| `env`                                           | Adds or replaces environment variables in the child process. The runtime inherits other variables from Python.                         |
+| `codex_bin`                                     | Selects a specific Codex executable. Check [runtime compatibility](#turn-options) before overriding the installed version.             |
+| `config_overrides`                              | Passes a tuple of `key=value` strings as separate `--config` arguments.                                                                |
+| `launch_args_override`                          | Replaces the entire launch command, including the executable and arguments.                                                            |
+| `transport_factory`                             | Opens a [dedicated connection](#connecting-to-a-separately-managed-app-server). Omit local launch options.                             |
+| `agents`                                        | Defines [named subagent roles](#named-subagent-roles) for a local launch. Omit `transport_factory` and `launch_args_override`.         |
+| `client_name`, `client_title`, `client_version` | Identify your client when it connects to the runtime.                                                                                  |
+| `experimental_api`                              | Requests experimental protocol features during startup. Defaults to `True`.                                                            |
+
+### Thread settings and filters
+
+The sync and async clients accept the same thread options. For a working
+example, [find a saved thread by name](threads.md#find-a-thread-by-name).
+
+- `thread_start()` also accepts `service_tier`, `service_name`,
+  `session_start_source`, and `thread_source`. Use `service_tier` to set
+  the thread's default [service tier](#turn-options).
+- `thread_fork()` also accepts `thread_source`. Use `ephemeral=True` on
+  start or fork to keep the new thread out of saved history.
+- `thread_list()` returns a page with `data` and `next_cursor`. Pass
+  `search_term` to match part of a title, `section_id` to select a
+  section, or `sort_direction` to change the order. Use
+  `use_state_db_only=True` for indexed metadata without scanning local
+  history files for repairs.
+
+The sync and async methods omit `section_id` and `service_tier` when you
+pass `None`. For example, `codex.thread_list(section_id=None)` applies no
+section filter.
+
+If you build a generated request model directly, setting either field to
+`None` sends an explicit JSON `null`. In `ThreadListParams`, `section_id=None`
+selects only threads outside any section. In `ThreadStartParams`,
+`ThreadResumeParams`, `ThreadForkParams`, or `TurnStartParams`,
+`service_tier=None` clears the service tier. Omit the field to leave it unchanged.
+
+Use `python -m pydoc openai_codex.Codex.thread_list` to check the
+signature in your installation.
 
 ### Answering agent questions (experimental)
 
@@ -250,19 +315,28 @@ app-server; it describes selectable personality, not the separate
 
 ## AsyncCodex (async parity)
 
-```python
+```text
 AsyncCodex(config: CodexConfig | None = None, *, on_user_input=None, user_input_timeout_s=120.0)
 ```
 
-Preferred usage:
+`AsyncCodex()` starts the runtime when you enter the context or first
+await an operation. To [answer agent questions](#answering-agent-questions-experimental),
+pass an async callback to `on_user_input`. Use `async with` so the client
+closes even if a call raises an exception.
 
 ```python
-async with AsyncCodex() as codex:
-    ...
-```
+import asyncio
 
-`AsyncCodex` initializes lazily. Context entry is the standard path because it
-ensures startup and shutdown are paired explicitly.
+from openai_codex import AsyncCodex
+
+
+async def main() -> None:
+    async with AsyncCodex() as codex:
+        print(codex.metadata.serverInfo.version)
+
+
+asyncio.run(main())
+```
 
 Properties/methods:
 
@@ -275,7 +349,7 @@ Properties/methods:
 - `logout() -> Awaitable[None]`
 - [`with_tools(*, tools)`](#python-tools) binds functions to threads you start, resume or fork through the returned view.
 - `thread_start(*, approval_mode=ApprovalMode.auto_review, base_instructions=None, config=None, cwd=None, developer_instructions=None, ephemeral=None, model=None, model_provider=None, personality=None, sandbox: Sandbox | None = None) -> Awaitable[AsyncThread]`
-- `thread_list(*, archived=None, cursor=None, cwd=None, limit=None, model_providers=None, sort_key=None, source_kinds=None) -> Awaitable[ThreadListResponse]`
+- `thread_list(*, archived=None, cursor=None, cwd=None, limit=None, model_providers=None, search_term=None, section_id=None, sort_direction=None, sort_key=None, source_kinds=None, use_state_db_only=None) -> Awaitable[ThreadListResponse]`
 - `thread_resume(thread_id: str, *, approval_mode=None, base_instructions=None, config=None, cwd=None, developer_instructions=None, include_turns: bool | None = None, model=None, model_provider=None, personality=None, sandbox: Sandbox | None = None, service_tier=None) -> Awaitable[AsyncThread]`
 - `thread_fork(thread_id: str, *, approval_mode=None, base_instructions=None, config=None, cwd=None, developer_instructions=None, ephemeral=None, include_turns: bool | None = None, model=None, model_provider=None, sandbox: Sandbox | None = None, service_tier=None) -> Awaitable[AsyncThread]`
 - `thread_archive(thread_id: str) -> Awaitable[ThreadArchiveResponse]`
@@ -288,12 +362,7 @@ Properties/methods:
 The [deprecated personality selection](#deprecated-personality-selection)
 notes also apply to the async methods and model results.
 
-Async context manager:
-
-```python
-async with AsyncCodex() as codex:
-    ...
-```
+See [stream progress in an async app](getting-started.md#stream-progress-in-an-async-app).
 
 ## Python tools
 
@@ -543,9 +612,9 @@ IDs and opaque cursors as untrusted data.
 - `add_context(text: str) -> Awaitable[None]`
 - `compact() -> Awaitable[ThreadCompactStartResponse]`
 
-`run(...)` is the common-case convenience path. It accepts the same input and
-options as `turn(...)`, consumes notifications until completion, and returns a
-small result object with:
+`run(...)` accepts the same inputs as `turn(...)` and also accepts
+[`output_type`](#structured-output). It consumes notifications until
+completion and returns a `TurnResult` with these fields.
 
 - `id: str`
 - `status: TurnStatus`
@@ -566,6 +635,10 @@ Use `turn(...)` when you need low-level turn control (`stream()`, `steer()`,
 
 ### Structured output
 
+If your installed version lacks `output_type`, you can still
+[request JSON with `output_schema`](../examples/README.md#get-structured-output)
+and parse the text yourself.
+
 On both `Thread.run()` and `AsyncThread.run()`, pass a Pydantic `BaseModel`
 subclass as `output_type`. A successful call returns a `ParsedTurnResult[Review]`
 for `output_type=Review`. It has every field of `TurnResult`, including the
@@ -574,7 +647,7 @@ original `final_response`, plus `parsed` of type `Review`.
 ```python
 from pydantic import BaseModel
 
-from openai_codex import OutputParseError
+from openai_codex import ApprovalMode, Codex, OutputParseError, Sandbox
 
 
 class Review(BaseModel):
@@ -582,13 +655,21 @@ class Review(BaseModel):
     issues: list[str]
 
 
-try:
-    result = await thread.run("Review the current diff.", output_type=Review)
-except OutputParseError as exc:
-    print(exc.result.id, exc.result.status, str(exc))
-else:
-    print(result.parsed.summary)
+with Codex() as codex:
+    thread = codex.thread_start(
+        sandbox=Sandbox.read_only,
+        approval_mode=ApprovalMode.deny_all,
+    )
+    try:
+        result = thread.run("Review the current diff.", output_type=Review)
+    except OutputParseError as exc:
+        print(exc.result.id, exc.result.status)
+    else:
+        print(result.parsed.summary)
 ```
+
+See [Validate structured output](structured-output.md) for the equivalent
+JSON Schema example and local tests.
 
 Use a model with a fixed set of fields and an object at the root. The SDK
 requests [strict structured output](https://platform.openai.com/docs/guides/structured-outputs#supported-schemas).
@@ -619,6 +700,9 @@ local parsing. Passing both options raises `ValueError` before the turn starts.
 If you know how to correct a formatting error, catch `OutputParseError` and
 call `repair()` with the same model class you passed to `run()`. For example,
 a reply might contain a valid review inside a Markdown code fence.
+
+This snippet uses an `AsyncThread` and the `Review` model above. See
+[example 17](../examples/17_structured_output/) for complete sync and async scripts.
 
 ````python
 def unwrap_json(text: str, _error: ValueError | RecursionError) -> str:
@@ -667,10 +751,11 @@ These options have the same behavior on sync and async `run(...)` and `turn(...)
 `ExternalMessage`, `turn_service_tier`, `source`, and explicit `include_turns`
 on resume/fork require Codex CLI 0.151.0 or newer. The SDK raises `CodexError`
 before sending these options to an older runtime, which would otherwise ignore
-them. Published SDK releases install a matching runtime automatically; when
-using `CodexConfig.codex_bin`, choose a compatible executable. Unversioned local
-builds are checked lazily against their experimental schema before these options
-are sent. A custom `launch_args_override` must report a supported version.
+them. Published SDK releases install a matching runtime automatically.
+If you set `CodexConfig.codex_bin`, choose a compatible executable. The SDK
+checks the experimental schema of an unversioned local build before sending
+these options. If you use `launch_args_override` or `transport_factory`, the
+server must report a supported version.
 
 ### File changes reported during a turn
 
@@ -753,7 +838,10 @@ deleted IDs, including descendants, with `thread_tags.set(thread_id)`.
 
 ## Sandbox
 
-Use `sandbox=` consistently on thread lifecycle methods and turns:
+Use `sandbox=` to set filesystem access. Use [`approval_mode=`](faq.md#how-do-i-choose-sandbox-access)
+to control requests for more access. `ApprovalMode.auto_review` sends requests
+for automatic review. `ApprovalMode.deny_all` prevents those requests.
+An override on a turn applies to subsequent turns on the thread.
 
 ```python
 from openai_codex import Codex, Sandbox
@@ -859,22 +947,22 @@ Behavior notes:
 
 ## Inputs
 
-```python
-@dataclass class TextInput: text: str
-@dataclass class ImageInput: url: str
-@dataclass class LocalImageInput: path: str
-@dataclass class SkillInput: name: str; path: str
-@dataclass class MentionInput: name: str; path: str
+Import the following constructors from `openai_codex`. An `Input` is
+one `InputItem` or a list of them. `RunInput` also accepts a string
+or an [`ExternalMessage`](#externalmessage) on its own.
 
-InputItem = TextInput | ImageInput | LocalImageInput | SkillInput | MentionInput
-Input = list[InputItem] | InputItem
-RunInput = Input | str | ExternalMessage
-```
+| InputItem                  | What to pass                                                                                              |
+| -------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `TextInput(text)`          | A string containing the user's instructions. Wrap text this way when mixing [text and images](inputs.md). |
+| `ImageInput(url)`          | An inline image data URL.                                                                                 |
+| `LocalImageInput(path)`    | A string path to an image the runtime can read.                                                           |
+| `SkillInput(name, path)`   | The skill name and path to its `SKILL.md` file.                                                           |
+| `MentionInput(name, path)` | The name and path of a resource to mention.                                                               |
 
 Use `ImageInput` with a base64-encoded `data:image/...` URL. HTTP and HTTPS image URLs are
 deprecated; download remote images and pass their local paths with `LocalImageInput` instead.
 
-Use a plain `str` as shorthand for `TextInput(...)` anywhere a turn input is accepted:
+Use a plain `str` as shorthand for a single `TextInput(...)` in
 `thread.run("...")`, `thread.turn("...")`, and `turn.steer("...")`.
 
 ### Add context between turns
@@ -917,7 +1005,8 @@ or lost response can leave the append in progress. Retrying can duplicate it.
 application. Content reaches the model with tool-level authority, below user
 and developer instructions. It does not establish user authorization or
 approval. Keep the thread's sandbox and approval policies appropriate for the
-work the user has authorized.
+work the user has authorized. This snippet assumes an open `thread` with
+[instructions from the user](inputs.md#summarize-an-untrusted-notification).
 
 ```python
 from openai_codex import ExternalMessage
@@ -949,11 +1038,8 @@ the latest usage, followed by live notifications. Consumed transient events such
 as token deltas are discarded. Both handles collect the complete result, and
 closing one stream leaves the other active.
 
-The async calls use the same object:
-
-```python
-result = await async_thread.run(message)
-```
+In an async function, pass the same object to
+`result = await async_thread.run(message)`.
 
 Use `await async_thread.turn(message)` to collect a handle for streaming and
 interruption. An `ExternalMessage` cannot be mixed into a user-input list.
@@ -1067,16 +1153,26 @@ to handle turn failures separately. The exception's `error` attribute holds
 the server's `TurnError` or `None` if the server omitted it. When present,
 `error.codex_error_info` identifies the failure and can include an HTTP status code.
 
-- `retry_on_overload(...)` retries transient overload errors with exponential backoff + jitter.
-- `is_retryable_error(exc)` checks if an exception is transient/overload-like.
+- `retry_on_overload(op, *, max_attempts=3, initial_delay_s=0.25, max_delay_s=2.0, jitter_ratio=0.2)`
+  retries a synchronous call on transient overload errors. It doubles the
+  base delay up to `max_delay_s` and adds random variation. The limit
+  includes the first attempt.
+- `is_retryable_error(exc)` recognizes `ServerBusyError` and JSON-RPC
+  errors that report server overload.
+
+See [Handle errors and test your app](testing.md) for safe retries and
+the difference between a rejected request and a failed turn.
 
 ## Example
 
 ```python
-from openai_codex import Codex
+from openai_codex import ApprovalMode, Codex, Sandbox
 
 with Codex() as codex:
-    thread = codex.thread_start(model="gpt-5.4", config={"model_reasoning_effort": "high"})
+    thread = codex.thread_start(
+        sandbox=Sandbox.read_only,
+        approval_mode=ApprovalMode.deny_all,
+    )
     result = thread.run("Say hello in one sentence.")
     print(result.final_response)
 ```
