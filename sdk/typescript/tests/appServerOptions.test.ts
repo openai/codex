@@ -492,9 +492,13 @@ it.each([
         skipGitRepoCheck: true,
       });
       await thread.run("first");
-      await second.client.resumeThread(thread.id!, { sandboxMode: resumeMode }).run("second");
+      const resumed = second.client.resumeThread(thread.id!, { sandboxMode: resumeMode });
+      await resumed.run("second");
+      await resumed.close();
       // Root changes apply at turn/start. Reopen without overrides to check the saved result.
-      await reopened.client.resumeThread(thread.id!).run("reopen");
+      const saved = reopened.client.resumeThread(thread.id!);
+      await saved.run("reopen");
+      await saved.close();
       const type = sandboxMode === "workspace-write" ? "workspaceWrite" : "readOnly";
       const sandbox = (writableRoots: string[]) =>
         type === "workspaceWrite" ? { type, writableRoots } : { type };
@@ -535,7 +539,9 @@ it.each([
     try {
       const thread = client.startThread({ sandboxMode: savedMode });
       await thread.run("first");
-      await client.resumeThread(thread.id!, { networkAccessEnabled: false }).run("second");
+      const resumed = client.resumeThread(thread.id!, { networkAccessEnabled: false });
+      await resumed.run("second");
+      await resumed.close();
       const type = savedMode === "workspace-write" ? "workspaceWrite" : "readOnly";
       expect(replies).toMatchObject([
         { sandbox: { type, networkAccess: savedMode === "workspace-write" } },

@@ -12,6 +12,7 @@ export type Message =
 
 export type ThreadResponse = {
   thread: { id: string };
+  model?: string;
   dynamicToolRegistrations?: {
     name: string;
     namespace?: string | null;

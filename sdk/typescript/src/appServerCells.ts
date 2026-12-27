@@ -75,12 +75,14 @@ export class AppServerCells {
     } else if (item.type === "function_call" && item.name === "wait") {
       try {
         const args = parseWait(item.arguments);
-        if (!args || !this.history.yielded.has(args.cell_id)) return;
+        if (!args) return;
+        const cell = this.history.yielded.get(args.cell_id);
+        if (!cell) return;
         this.waits.set(item.call_id, {
           cellId: args.cell_id,
-          starts: args.terminate ? undefined : (this.early.get(args.cell_id) ?? new Map()),
+          starts: args.terminate ? undefined : (this.early.get(cell.turnId) ?? new Map()),
         });
-        this.early.clear();
+        this.early.delete(cell.turnId);
         return true;
       } catch {
         // Invalid model arguments cannot authorize a callback.
@@ -100,7 +102,7 @@ export class AppServerCells {
     return this.early.get(id);
   }
 
-  private starts(turnId: string, tool: string) {
+  private starts(turnId: string, tool: string, callId: string) {
     // thread/resume omits raw exec and wait events. Match the live start and RPC
     // only for tools enabled on both turns on this connection.
     if (this.history.resumedTurns) {
@@ -115,9 +117,11 @@ export class AppServerCells {
     if (matches.length !== 1) return;
     const [id, cell] = matches[0]!;
     if (!cell.tools.includes(tool)) return;
-    // The server can deliver a yielded cell's request before reporting the wait.
-    // Keep its start separate until the first wait confirms which cell is active.
-    if (!this.waits.size) return this.pendingStarts(id);
+    // Parallel cells can both request a tool before either wait arrives. While
+    // another wait is active, keep only calls we already saw for this cell.
+    if (!this.waits.size) return this.pendingStarts(turnId);
+    const early = this.early.get(turnId);
+    if (early?.has(callId)) return early;
     return [...this.waits.values()].find((wait) => wait.cellId === id)?.starts;
   }
 
@@ -128,16 +132,16 @@ export class AppServerCells {
       !/^exec-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(item.id)
     )
       return;
-    const starts = this.starts(turnId, item.tool);
+    const starts = this.starts(turnId, item.tool, item.id);
     if (started && item.status === "inProgress") starts?.set(item.id, item);
     else starts?.delete(item.id);
   }
 
   accept(params: DynamicToolCallParams) {
-    const starts = this.starts(params.turnId, params.tool);
+    const starts = this.starts(params.turnId, params.tool, params.callId);
     const item = starts?.get(params.callId);
     const match = item?.tool === params.tool && isDeepStrictEqual(item.arguments, params.arguments);
-    if (match && !this.history.resumedTurns && !this.waits.size) return "pending";
+    if (match && !this.history.resumedTurns && this.early.has(params.turnId)) return "pending";
     starts?.delete(params.callId);
     return match;
   }

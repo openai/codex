@@ -60,9 +60,12 @@ open for later input or unread output. Use the same `Thread` or resume its ID on
 the final `turn.completed` event. A new client or a change to the launch settings starts a
 new server and cannot restore the process.
 
-Call `close()` on the last handle you used. Dropping a handle can leave its server running
-while the client is alive. Closing the handle stops remaining commands and releases the
-server even if the command has already exited. You can still resume the saved conversation.
+A resumed thread can also keep its server open to preserve Code Mode values, even after
+a text-only turn. Before you switch clients, call `close()` on the last handle you used.
+The new client can resume the saved conversation but cannot recover values stored in memory.
+
+Dropping a handle can leave its server running while the client is alive. Closing the handle
+stops remaining commands and releases the server even if the command has already exited.
 To cancel an active turn, pass an `AbortSignal` to `run()` or `runStreamed()` and abort it.
 
 ```typescript

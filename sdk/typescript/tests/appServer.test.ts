@@ -1961,6 +1961,8 @@ const waitCases = [
   "functions.exec",
   "functions.wait",
   "early",
+  "early parallel",
+  "early parallel cancelled",
   "early terminated",
   "early cancelled",
   "early failure",
@@ -2076,6 +2078,37 @@ it.each(waitCases)(
       });
     const finish = (call_id: string, output: string) =>
       raw("next", { type: "function_call_output", call_id, output });
+    if (mode === "early parallel" || mode === "early parallel cancelled") {
+      const cancel = call(7);
+      call(8, "turn-2", 8, "turn-2");
+      wait("2");
+      // A malformed wait for the other cell must leave its request pending.
+      raw("next", {
+        type: "function_call",
+        name: "wait",
+        call_id: "bad",
+        arguments: '{"cell_id":"1","yield_time_ms":-1}',
+      });
+      await new Promise(setImmediate);
+      expect(current).toHaveBeenCalledTimes(1);
+      finish("bad", "failed to parse function arguments");
+      expect(current).toHaveBeenCalledWith({ id: 8 }, expect.anything());
+      if (mode === "early parallel cancelled") cancel();
+      wait("1");
+      await new Promise(setImmediate);
+      complete("next");
+      await next;
+      await thread.close();
+      expect(original).not.toHaveBeenCalled();
+      expect(current).toHaveBeenCalledTimes(mode === "early parallel" ? 2 : 1);
+      expect(requests.slice(-2)).toMatchObject([
+        { id: 8, result: { success: true } },
+        mode === "early parallel"
+          ? { id: 7, result: { success: true } }
+          : { id: 7, error: { code: -32602 } },
+      ]);
+      return;
+    }
     if (mode.startsWith("early") || mode === "no wait") {
       const cancel = call(7);
       if (mode === "early cancelled") cancel();

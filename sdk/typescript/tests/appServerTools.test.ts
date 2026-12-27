@@ -1,7 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { randomInt } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 
 import { expect, it } from "@jest/globals";
 
+import type { CodexConfigObject } from "../src/codexOptions";
 import { appServerSpy, observeThreadSettings } from "./appServerSpy";
 import {
   assistantMessage,
@@ -10,7 +14,7 @@ import {
   sse,
   startResponsesTestProxy,
 } from "./responsesProxy";
-import { createTestClient } from "./testCodex";
+import { codexExecPath, createTestClient } from "./testCodex";
 
 const lookup = {
   name: "lookup",
@@ -37,6 +41,124 @@ const direct = sse(
   responseCompleted("r1"),
 );
 const done = sse(responseStarted("done"), assistantMessage("Done"), responseCompleted("done"));
+
+function testModels() {
+  return ["code_mode", "code_mode_only", "direct"].map((mode) => ({
+    slug: mode === "direct" ? "code_mode-direct" : mode,
+    display_name: mode,
+    base_instructions: "Answer the user.",
+    supported_reasoning_levels: [],
+    shell_type: "shell_command",
+    visibility: "list",
+    supported_in_api: true,
+    priority: 1,
+    support_verbosity: false,
+    truncation_policy: { mode: "tokens", limit: 10000 },
+    experimental_supported_tools: [],
+    tool_mode: mode,
+  }));
+}
+
+async function modelCatalog() {
+  const catalog = path.join(process.env.CODEX_HOME!, "catalog.json");
+  await writeFile(catalog, JSON.stringify({ models: testModels() }));
+  return catalog;
+}
+
+it.each(["feature", "code_mode", "code_mode_only", "vendor/code_mode-v2", "remote", "bundled"])(
+  "keeps a value stored after a text-only turn with Code Mode selected by %s",
+  async (mode) => {
+    const cell = (id: string, input: string) =>
+      sse(
+        responseStarted(id),
+        {
+          type: "response.output_item.done",
+          item: { type: "custom_tool_call", call_id: id, name: "exec", input },
+        },
+        responseCompleted(id),
+      );
+    const store = cell("save", 'store("key", "violet")');
+    const read = cell("read", 'text("got=" + load("key"))');
+    let model = mode;
+    if (mode === "bundled") {
+      const catalog = execFileSync(codexExecPath, ["debug", "models", "--bundled"], {
+        encoding: "utf8",
+        maxBuffer: 8 * 1024 * 1024,
+      });
+      const selected = JSON.parse(catalog).models.find(
+        ({ tool_mode }: { tool_mode?: string }) =>
+          tool_mode === "code_mode_only" || tool_mode === "code_mode",
+      );
+      if (!selected) throw new Error("Expected a CLI with a bundled Code Mode model");
+      model = selected.slug;
+      // A stale remote entry must not override the bundled model.
+      await writeFile(
+        path.join(process.env.CODEX_HOME!, "models_cache.json"),
+        JSON.stringify({ fetched_at: new Date(), models: [{ slug: model, tool_mode: "direct" }] }),
+      );
+    }
+    const proxy = await startResponsesTestProxy({
+      responseBodies: [done, store, done, read, done],
+      models: mode === "remote" ? [{ ...testModels()[0], slug: model }] : undefined,
+    });
+    const config: CodexConfigObject = {};
+    if (mode === "remote") config["model_providers.mock.model_catalog_url"] = proxy.url + "/models";
+    else if (mode === "feature") config.features = { code_mode_only: true };
+    else if (mode !== "bundled") config.model_catalog_json = await modelCatalog();
+    const { client, cleanup } = createTestClient({ baseUrl: proxy.url, config });
+    const thread = client.startThread({ model });
+    try {
+      await thread.run("Hello");
+      await thread.run("Save the value");
+      await thread.run("Read it back");
+      expect(proxy.requests.at(-1)!.json.input).toContainEqual(
+        expect.objectContaining({
+          call_id: "read",
+          output: expect.arrayContaining([{ type: "input_text", text: "got=violet" }]),
+        }),
+      );
+    } finally {
+      await thread.close();
+      cleanup();
+      await proxy.close();
+    }
+  },
+  15000,
+);
+
+it.each(["direct override", "expired cache"])(
+  "closes a resumed server using direct tools (%s)",
+  async (source) => {
+    const model = "code_mode-direct-v2";
+    if (source === "expired cache") {
+      await writeFile(
+        path.join(process.env.CODEX_HOME!, "models_cache.json"),
+        JSON.stringify({ fetched_at: new Date(0), models: [{ ...testModels()[1], slug: model }] }),
+      );
+    }
+    const proxy = await startResponsesTestProxy({ responseBodies: [done, done] });
+    const { client, cleanup } = createTestClient({
+      baseUrl: proxy.url,
+      config:
+        source === "direct override"
+          ? { model_catalog_json: await modelCatalog(), features: { code_mode_only: true } }
+          : {},
+    });
+    const spy = appServerSpy();
+    const thread = client.startThread({ model });
+    try {
+      await thread.run("Hello");
+      await thread.run("Continue");
+      expect(spy.children).toHaveLength(2);
+      expect(spy.children[1]!.stdin!.writableEnded).toBe(true);
+    } finally {
+      await thread.close();
+      spy.restore();
+      cleanup();
+      await proxy.close();
+    }
+  },
+);
 
 it("returns a host function's result directly and keeps Code Mode state across turns", async () => {
   const nested = sse(

@@ -1,8 +1,9 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { isDeepStrictEqual, types } from "node:util";
+import { isDeepStrictEqual, promisify, types } from "node:util";
 
 import type { InitializeResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/InitializeResponse";
 import type { ServerNotification } from "../../../codex-rs/app-server-protocol/schema/typescript/ServerNotification";
@@ -31,6 +32,7 @@ import { AppServerGoals } from "./appServerGoals";
 import { appServerOptions, resumeOverrides } from "./appServerOptions";
 import { canonicalThreadId, resolveThreadId } from "./appServerResume";
 import { abortError, type CodexCli } from "./cli";
+import { envKey } from "./env";
 import { type ThreadEvent, TurnFailedError } from "./events";
 import type { TurnTools } from "./functionTools";
 import type { Input } from "./thread";
@@ -173,7 +175,17 @@ export async function* runAppServerTurn(
       ]),
     )
     .digest("hex");
-  const context = { cli, session, generation, requestedThread, thread, turn, tools, options };
+  const context = {
+    cli,
+    session,
+    generation,
+    requestedThread,
+    thread,
+    turn,
+    tools,
+    options,
+    launch,
+  };
   const idle = session.find(
     requestedThread && (canonicalThreadId(requestedThread) ?? requestedThread),
   );
@@ -208,10 +220,72 @@ export async function* runAppServerTurn(
   });
 }
 
+type CatalogMode = { slug: string; tool_mode?: string };
+
+function catalogModes(json: string, freshSince?: number): CatalogMode[] {
+  const { models, fetched_at }: { models: CatalogMode[]; fetched_at?: string } = JSON.parse(json);
+  if (freshSince !== undefined && !(Date.parse(fetched_at ?? "") >= freshSince)) return [];
+  return models
+    .map(({ slug, tool_mode }) => ({ slug, tool_mode }))
+    .sort((a, b) => b.slug.length - a.slug.length);
+}
+
+function codeMode(models: CatalogMode[] | undefined, model: string) {
+  // Match models-manager's longest prefix, retrying a single provider namespace.
+  const match = (name?: string) => models?.find(({ slug }) => name?.startsWith(slug));
+  const suffix = /^[\w-]+\/([^/]+)$/.exec(model)?.[1];
+  const mode = (match(model) ?? match(suffix))?.tool_mode;
+  if (mode === "direct") return false;
+  if (mode === "code_mode" || mode === "code_mode_only") return true;
+}
+
+async function fileCatalog(file: string, signal?: AbortSignal, freshSince?: number) {
+  try {
+    if (path.isAbsolute(file) && (await stat(file)).isFile()) {
+      return catalogModes(await readFile(file, { encoding: "utf8", signal }), freshSince);
+    }
+  } catch {
+    // App Server owns catalog errors and may already have loaded a replaced file.
+  }
+}
+
+const bundled = new WeakMap<CodexCli, { settings: string; modes: CatalogMode[] }>();
+
+// model/list omits tool_mode. Ask the same CLI for its offline catalog without
+// forwarding the caller's credentials, config overrides or startup scripts.
+async function bundledCatalog(
+  cli: CodexCli,
+  settings: string,
+  { executable, env, cwd }: TurnContext["launch"],
+  codexHome: string,
+  signal?: AbortSignal,
+) {
+  const cached = bundled.get(cli);
+  if (cached?.settings === settings) return cached.modes;
+  try {
+    const task = promisify(execFile)(executable, ["debug", "models", "--bundled"], {
+      cwd,
+      env: { CODEX_HOME: codexHome, PATH: env[envKey(env, "PATH")] },
+      windowsHide: true,
+      signal,
+      timeout: 2000,
+      killSignal: "SIGKILL",
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    task.child.stdin?.end();
+    const modes = catalogModes((await task).stdout);
+    bundled.set(cli, { settings, modes });
+    return modes;
+  } catch {
+    // Older launchers may not support this optional diagnostic.
+  }
+}
+
 type TurnContext = {
   session: AppServerSession;
   generation: number;
   cli: CodexCli;
+  launch: ReturnType<CodexCli["prepareAppServer"]>;
   requestedThread: string | null;
   thread: ThreadOptions;
   turn: TurnOptions;
@@ -222,7 +296,7 @@ type TurnContext = {
 type Restart = { resumeId: string | null; directory: string; deferLogin: boolean };
 
 async function* runConnection(
-  { cli, session, generation, requestedThread, thread, turn, tools, options }: TurnContext,
+  { cli, session, generation, requestedThread, thread, turn, tools, options, launch }: TurnContext,
   connection: AppServerConnection,
   {
     apiKey,
@@ -271,6 +345,11 @@ async function* runConnection(
   let retain = reusing;
   let resumedCodeMode = false;
   let resumedTools = false;
+  let catalogHome: string | undefined;
+  let catalogFile: string | undefined;
+  // The CLI rejects disk entries older than five minutes, even offline. A
+  // snapshot loaded at startup can remain active while a slow resume completes.
+  const freshSince = Date.now() - 300_000;
   // An idle writer stays with its previous handle until the new prompt passes validation.
   let released = reusing;
   let restoreIdle: (() => boolean) | undefined;
@@ -494,13 +573,16 @@ async function* runConnection(
         if (resumeId) {
           overrides = resolved.params;
           // Resumes omit raw exec calls, so the first cell can run without a notification.
-          const features = settings.config.features;
-          if (features && typeof features === "object" && "code_mode" in features) {
-            const mode = features.code_mode;
-            resumedCodeMode =
-              mode === true ||
-              (!!mode && typeof mode === "object" && "enabled" in mode && mode.enabled === true);
+          const { features, model_catalog_json: catalog } = settings.config;
+          if (features && typeof features === "object" && !Array.isArray(features)) {
+            resumedCodeMode = [features.code_mode, features.code_mode_only].some(
+              (mode) =>
+                mode === true ||
+                (mode && typeof mode === "object" && "enabled" in mode && mode.enabled === true),
+            );
           }
+          if (typeof catalog === "string") catalogFile = catalog;
+          else if (!resumedCodeMode && !tools.definitions.length) catalogHome = codexHome;
           // Repeating the provider, model or effort can reset other saved settings.
           if (overrides.modelProvider === savedProvider) delete overrides.modelProvider;
           if (overrides.model === savedModel) delete overrides.model;
@@ -625,12 +707,36 @@ async function* runConnection(
   // Keep normal startup synchronous. The next line in the same stdout chunk
   // can already contain a notification belonging to the new thread.
   function startTurn(result: ThreadResponse) {
-    if (brokenRules) {
-      void checkRuleSource(brokenRules, result.cwd)
+    if (brokenRules || (result.model && (catalogHome || catalogFile))) {
+      void checkTurnSettings(result)
         .then(() => sendTurn(result))
         .catch(fail);
     } else {
       sendTurn(result);
+    }
+  }
+
+  async function checkTurnSettings({ cwd, model }: ThreadResponse) {
+    if (brokenRules) await checkRuleSource(brokenRules, cwd);
+    if (!model || finished) return;
+    if (catalogFile) {
+      // An explicit model mode takes precedence over both feature flags.
+      resumedCodeMode = codeMode(await fileCatalog(catalogFile, signal), model) ?? resumedCodeMode;
+    } else if (catalogHome) {
+      // Only add retention from a remote snapshot. A stale direct entry must
+      // never discard state belonging to a bundled Code Mode model.
+      const remote = await fileCatalog(
+        path.join(catalogHome, "models_cache.json"),
+        signal,
+        freshSince,
+      );
+      if (finished || signal?.aborted) return;
+      resumedCodeMode =
+        codeMode(remote, model) ||
+        codeMode(
+          await bundledCatalog(cli, connection.settings, launch, catalogHome, signal),
+          model,
+        ) === true;
     }
   }
 

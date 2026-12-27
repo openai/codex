@@ -32,6 +32,7 @@ export type SseResponseBody = {
 export type ResponsesProxyOptions = {
   responseBodies: Generator<SseResponseBody> | SseResponseBody[];
   statusCode?: number;
+  models?: object[];
   workspaceBundle?: (headers: http.IncomingHttpHeaders) => object;
 };
 
@@ -93,6 +94,11 @@ export async function startResponsesTestProxy(
 
   const server = http.createServer((req, res) => {
     async function handle(): Promise<void> {
+      if (req.method === "GET" && req.url?.split("?")[0] === "/models" && options.models) {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ models: options.models }));
+        return;
+      }
       if (
         req.method === "GET" &&
         req.url === "/backend-api/wham/config/bundle" &&

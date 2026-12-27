@@ -473,8 +473,12 @@ describe("Codex", () => {
       for await (const _ of streamed.events) {
         // Consume the streamed turn before resuming the thread.
       }
+      // Close any Code Mode session so each selection crosses a resume.
+      await thread.close();
       await thread.run("select standard", { cyberAccessProgram: "standard" });
+      await thread.close();
       await thread.run("use automatic selection");
+      await thread.close();
 
       const turns = params("turn/start");
       expect(turns.map((turn) => turn.cyberAccessProgram)).toEqual([

@@ -342,13 +342,16 @@ it("checks the saved link's credential store before resuming with an inherited k
     expect(spy.params("account/login/start")).toHaveLength(1);
 
     // Launch flags and a nearer project can each override the outer keyring store.
-    await override.client.resumeThread(thread.id!, { skipGitRepoCheck: true }).run("Override");
+    const overrideThread = override.client.resumeThread(thread.id!, { skipGitRepoCheck: true });
+    await overrideThread.run("Override");
+    await overrideThread.close();
     await mkdir(path.join(nested, ".codex"));
     await writeFile(
       path.join(nested, ".codex", "config.toml"),
       'cli_auth_credentials_store = "file"\n',
     );
     await resumed.run("Continue");
+    await resumed.close();
     // Each resume can start MCP servers. Don't resume a second time to check the store.
     expect(spy.params("thread/resume")).toHaveLength(5);
     expect(proxy.requests.map((req) => req.headers.authorization)).toEqual([
