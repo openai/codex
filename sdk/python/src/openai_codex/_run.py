@@ -33,6 +33,20 @@ class TurnResult:
     usage: ThreadTokenUsage | None
 
 
+def _final_assistant_response(items: list[ThreadItem], turn: Turn) -> str | None:
+    response = _final_assistant_response_from_items(items)
+    if turn.status == TurnStatus.completed and turn.items and (not response or response.isspace()):
+        # A late handle can miss the last nonblank answer. A reader that saw it
+        # should keep its later blank message instead of replaying the earlier one.
+        seen = {item.root.id for item in items}
+        summary = _final_assistant_response_from_items(
+            [item for item in turn.items if item.root.id not in seen]
+        )
+        if summary and not summary.isspace():
+            return summary
+    return response
+
+
 def _agent_message_item_from_thread_item(
     item: ThreadItem,
 ) -> AgentMessageThreadItem | None:
@@ -93,7 +107,7 @@ def _collect_turn_result(stream: Iterator[Notification], *, turn_id: str) -> Tur
         started_at=turn.started_at,
         completed_at=turn.completed_at,
         duration_ms=turn.duration_ms,
-        final_response=_final_assistant_response_from_items(items),
+        final_response=_final_assistant_response(items, turn),
         items=items,
         usage=usage,
     )
@@ -129,7 +143,7 @@ async def _collect_async_turn_result(
         started_at=turn.started_at,
         completed_at=turn.completed_at,
         duration_ms=turn.duration_ms,
-        final_response=_final_assistant_response_from_items(items),
+        final_response=_final_assistant_response(items, turn),
         items=items,
         usage=usage,
     )
