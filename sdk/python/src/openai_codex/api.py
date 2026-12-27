@@ -76,6 +76,7 @@ from .generated.v2_all import (
     LoginAccountParams,
     McpServerStatusDetail,
     ModelListResponse,
+    NotLoadedThreadStatus,
     Personality,
     ReasoningEffort,
     ReasoningSummary,
@@ -380,9 +381,11 @@ class Codex(_ThreadFactory):
         return self._client.thread_archive(thread_id)
 
     def thread_unarchive(self, thread_id: str) -> Thread:
-        """Restore an archived conversation thread."""
+        """Restore a thread and resume it on the first turn if needed."""
         unarchived = self._client.thread_unarchive(thread_id)
-        return Thread(self._client, unarchived.thread.id)
+        thread = Thread(self._client, unarchived.thread.id)
+        thread._resume_on_turn = isinstance(unarchived.thread.status.root, NotLoadedThreadStatus)
+        return thread
 
     def thread_delete(self, thread_id: str, *, confirm: Literal[True]) -> ThreadDeleteResponse:
         """Permanently delete a saved thread and its spawned descendants for all clients sharing the store."""
@@ -762,10 +765,12 @@ class AsyncCodex(_AsyncThreadFactory):
         return await self._client.thread_archive(thread_id)
 
     async def thread_unarchive(self, thread_id: str) -> AsyncThread:
-        """Restore an archived conversation thread."""
+        """Restore a thread and resume it on the first turn if needed."""
         await self._ensure_initialized()
         unarchived = await self._client.thread_unarchive(thread_id)
-        return AsyncThread(self, unarchived.thread.id)
+        thread = AsyncThread(self, unarchived.thread.id)
+        thread._resume_on_turn = isinstance(unarchived.thread.status.root, NotLoadedThreadStatus)
+        return thread
 
     async def thread_delete(
         self, thread_id: str, *, confirm: Literal[True]
@@ -824,6 +829,7 @@ class Thread:
 
     _client: CodexClient
     id: str
+    _resume_on_turn: bool = field(default=False, init=False, repr=False, compare=False)
 
     # BEGIN GENERATED: Thread.flat_methods
     @overload
@@ -951,9 +957,20 @@ class Thread:
         )
         if service_tier is None:
             params.model_fields_set.discard("service_tier")
+        resume_params = None
+        if self._resume_on_turn:
+            # A saved goal can continue as soon as the thread resumes.
+            resume_params = ThreadResumeParams(
+                thread_id=self.id,
+                approval_policy=approval_policy,
+                approvals_reviewer=approvals_reviewer,
+                cwd=cwd,
+                sandbox=_sandbox_mode(sandbox),
+            )
         turn, subscription = self._client._start_turn(
-            self.id, wire_input, params=params, for_handle=True
+            self.id, wire_input, params=params, for_handle=True, resume_params=resume_params
         )
+        self._resume_on_turn = False
         return TurnHandle(self._client, self.id, turn.turn.id, _subscription=subscription)
 
     # END GENERATED: Thread.flat_methods
@@ -983,6 +1000,7 @@ class AsyncThread:
 
     _codex: AsyncCodex
     id: str
+    _resume_on_turn: bool = field(default=False, init=False, repr=False, compare=False)
     _generation: int = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -1115,9 +1133,20 @@ class AsyncThread:
         )
         if service_tier is None:
             params.model_fields_set.discard("service_tier")
+        resume_params = None
+        if self._resume_on_turn:
+            # A saved goal can continue as soon as the thread resumes.
+            resume_params = ThreadResumeParams(
+                thread_id=self.id,
+                approval_policy=approval_policy,
+                approvals_reviewer=approvals_reviewer,
+                cwd=cwd,
+                sandbox=_sandbox_mode(sandbox),
+            )
         turn, subscription = await self._codex._client._start_turn(
-            self.id, wire_input, params=params, for_handle=True
+            self.id, wire_input, params=params, for_handle=True, resume_params=resume_params
         )
+        self._resume_on_turn = False
         return AsyncTurnHandle(self._codex, self.id, turn.turn.id, _subscription=subscription)
 
     # END GENERATED: AsyncThread.flat_methods

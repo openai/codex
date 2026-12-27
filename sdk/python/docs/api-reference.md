@@ -594,6 +594,18 @@ IDs and opaque cursors as untrusted data.
 
 `Thread` and `AsyncThread` share the same shape and intent.
 
+After `thread = codex.thread_unarchive(thread_id)`, you can call `thread.turn(...)`
+or `thread.run(...)` right away. You can also read the saved conversation with
+`thread.read(include_turns=True)` without resuming it.
+
+If the thread is still unloaded, the first turn resumes it. A saved goal can
+continue as soon as the thread resumes, so the SDK applies any `cwd`, `sandbox`,
+and `approval_mode` you pass to that turn when it resumes the thread. To set
+other options before the first turn, call `codex.thread_resume(thread.id, ...)`
+yourself. To [rebind saved Python tools](#resume-or-fork-a-thread-with-tools),
+resume with `codex.with_tools(tools=[lookup_owner]).thread_resume(thread.id)`.
+With `AsyncCodex`, await each call.
+
 ### Thread
 
 - `run(input: RunInput, *, approval_mode=None, cwd=None, effort=None, model=None, output_schema=None, personality=None, sandbox: Sandbox | None = None, service_tier=None, source=None, summary=None, turn_service_tier=None, output_type=None) -> TurnResult`

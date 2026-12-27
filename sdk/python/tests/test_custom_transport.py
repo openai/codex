@@ -16,7 +16,7 @@ import pytest
 import openai_codex as sdk
 import openai_codex.async_client as async_client
 from openai_codex.client import CodexClient
-from openai_codex.generated.v2_all import ThreadArchiveResponse
+from openai_codex.generated.v2_all import ThreadArchiveResponse, ThreadReadResponse
 
 
 class MemoryTransport:
@@ -520,6 +520,63 @@ def test_old_thread_and_turn_cannot_send_input_to_another_server() -> None:
 
     asyncio.run(scenario())
     assert replacement.outgoing.empty()
+
+
+@pytest.mark.parametrize("reply", [None, "idle", "notLoaded"])
+def test_restore_cannot_resume_or_start_a_turn_on_a_replacement_server(monkeypatch, reply) -> None:
+    original, replacement = MemoryTransport(), MemoryTransport()
+    config = sdk.CodexConfig(transport_factory=Mock(side_effect=[original, replacement]))
+    reading, release = threading.Event(), threading.Event()
+    validate = ThreadReadResponse.model_validate
+
+    def pause_reply(result):
+        reading.set()
+        assert release.wait(timeout=5)
+        return validate(result)
+
+    monkeypatch.setattr(ThreadReadResponse, "model_validate", pause_reply)
+
+    async def scenario() -> None:
+        codex = sdk.AsyncCodex(config)
+        async with codex:
+            restoring = asyncio.create_task(codex.thread_unarchive("thread"))
+            request = await asyncio.to_thread(original.next_message)
+            assert request["method"] == "thread/unarchive"
+            thread = {
+                "cliVersion": "1.0.0",
+                "createdAt": 1,
+                "cwd": "/tmp",
+                "ephemeral": False,
+                "id": "thread",
+                "modelProvider": "mock",
+                "preview": "",
+                "sessionId": "session",
+                "source": "cli",
+                "status": {"type": "notLoaded"},
+                "turns": [],
+                "updatedAt": 1,
+            }
+            original.respond(id=request["id"], result={"thread": thread})
+            restored = await restoring
+            pending = asyncio.create_task(restored.turn("private"))
+            read = await asyncio.to_thread(original.next_message)
+            assert read["method"] == "thread/read"
+            if reply is not None:
+                thread["status"] = {"type": reply}
+                original.respond(id=read["id"], result={"thread": thread})
+                assert await asyncio.to_thread(reading.wait, 5)
+            original.incoming.put(None)
+            assert await asyncio.to_thread(original.closed.wait, 5)
+
+        async with codex:
+            release.set()
+            with pytest.raises(sdk.TransportClosedError):
+                await asyncio.wait_for(pending, 2)
+            with pytest.raises(sdk.TransportClosedError):
+                await asyncio.wait_for(restored.turn("still private"), 2)
+
+    asyncio.run(scenario())
+    assert original.outgoing.empty() and replacement.outgoing.empty()
 
 
 @pytest.mark.parametrize("close_early", [True, False])

@@ -526,8 +526,27 @@ class AsyncCodexClient:
         input_items: list[JsonObject] | JsonObject | str,
         params: V2TurnStartParams | JsonObject | None,
         for_handle: bool,
+        *,
+        resume_params: V2ThreadResumeParams | None = None,
     ) -> tuple[TurnStartResponse, _TurnRegistration]:
         session = self._sync
+        router = session._router
+        if resume_params is not None:
+            # Keep a stalled read or resume off the caller's default executor.
+            cancelled = threading.Event()
+            try:
+                await asyncio.get_running_loop().run_in_executor(
+                    _TURN_START_EXECUTOR,
+                    copy_context().run,
+                    session._resume_if_unloaded,
+                    router,
+                    resume_params,
+                    params,
+                    cancelled,
+                )
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
         operation = _TURN_START_EXECUTOR.submit(
             copy_context().run,
             session._start_turn,
@@ -535,7 +554,7 @@ class AsyncCodexClient:
             input_items,
             params,
             for_handle,
-            session._router,
+            router,
         )
         try:
             turn, registration = await asyncio.wrap_future(operation)

@@ -20,7 +20,7 @@ from openai_codex.api import (
     TextInput,
 )
 from openai_codex.client import CodexClient, _params_dict
-from openai_codex.generated.v2_all import TurnCompletedNotification, TurnStartParams
+from openai_codex.generated.v2_all import ThreadStatus, TurnCompletedNotification, TurnStartParams
 from openai_codex.models import InitializeResponse, Notification
 
 ROOT = Path(__file__).absolute().parents[1]
@@ -157,6 +157,94 @@ def test_thread_options_preserve_omission_and_invert_include_turns(
         assert _params_dict(request.call_args.args[-1]) == expected
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("api_type", [Codex, AsyncCodex])
+@pytest.mark.parametrize(
+    ("restored", "current"),
+    [("notLoaded", "notLoaded"), ("notLoaded", "active"), ("idle", "idle")],
+)
+def test_unarchived_thread_loads_only_when_needed(monkeypatch, api_type, restored, current) -> None:
+    async_api = api_type is AsyncCodex
+    if async_api:
+        codex = AsyncCodex()
+        codex._initialized = True
+        client = codex._client._sync
+    else:
+        codex = Codex.__new__(Codex)
+        client = codex._client = CodexClient()
+
+    client._runtime_version = "0.153.4"
+    loaded = current != "notLoaded"
+    resumes = []
+    turns = []
+
+    def request(router, method, params, *, response_model):
+        nonlocal loaded
+        if method == "thread/unarchive":
+            assert params == {"threadId": "requested"}
+        else:
+            assert params["threadId"] == "restored"
+        if method == "thread/resume":
+            resumes.append(params)
+            if len(resumes) == 1:
+                raise ServerBusyError(-32001, "retry resume")
+            loaded = True
+        elif method == "turn/start":
+            assert loaded
+            turns.append(params)
+            return SimpleNamespace(turn=SimpleNamespace(id=f"turn-{len(turns)}"))
+        elif method == "thread/read":
+            assert restored == "notLoaded" and not turns and not params["includeTurns"]
+        else:
+            assert method == "thread/unarchive"
+        status = restored if method == "thread/unarchive" else current
+        return SimpleNamespace(
+            thread=SimpleNamespace(
+                id="restored",
+                status=ThreadStatus.model_validate({"type": status, "activeFlags": []}),
+            )
+        )
+
+    monkeypatch.setattr(client, "_request", request)
+
+    async def value(call):
+        return await call if async_api else call
+
+    async def scenario():
+        thread = await value(codex.thread_unarchive("requested"))
+        assert thread.id == "restored"
+        assert not resumes
+        if not loaded:
+            with pytest.raises(ServerBusyError, match="retry resume"):
+                await value(thread.turn("first"))
+        turn = await value(
+            thread.turn(
+                "first",
+                approval_mode=ApprovalMode.deny_all,
+                sandbox=Sandbox.read_only,
+                cwd="/project",
+                turn_service_tier="default",
+            )
+        )
+        assert turn.thread_id == thread.id
+        await value(thread.turn("second"))
+
+    asyncio.run(scenario())
+    assert [turn["input"][0]["text"] for turn in turns] == ["first", "second"]
+    assert turns[0]["approvalPolicy"] == "never"
+    assert turns[0]["sandboxPolicy"] == {"type": "readOnly", "networkAccess": False}
+    assert turns[0]["serviceTierForTurn"] == "default"
+    expected = [
+        {"threadId": "restored"},
+        {
+            "threadId": "restored",
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+            "cwd": "/project",
+        },
+    ]
+    assert resumes == (expected if current == "notLoaded" else [])
 
 
 @pytest.mark.parametrize("api_type", [Codex, AsyncCodex])

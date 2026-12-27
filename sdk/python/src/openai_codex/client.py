@@ -47,6 +47,7 @@ from .generated.v2_all import (
     LoginAccountResponse,
     LogoutAccountResponse,
     ModelListResponse,
+    NotLoadedThreadStatus,
     ServerRequestResolvedNotification,
     ThreadArchivedNotification,
     ThreadArchiveResponse,
@@ -1160,6 +1161,31 @@ class CodexClient:
         """Start a turn and register its notification queue as early as possible."""
         return self._start_turn(thread_id, input_items, params, for_handle=False)[0]
 
+    @staticmethod
+    def _check_no_active_goal(router: MessageRouter, thread_id: str) -> None:
+        if router.has_goal(thread_id):
+            raise InvalidRequestError(-32600, f"thread has an active goal operation: {thread_id}")
+
+    def _resume_if_unloaded(
+        self,
+        router: MessageRouter,
+        params: V2ThreadResumeParams,
+        turn_params: V2TurnStartParams | JsonObject | None,
+        cancelled: threading.Event | None = None,
+    ) -> None:
+        with self._thread_start_lock(params.thread_id, router):
+            self._check_no_active_goal(router, params.thread_id)
+            self._prepare_request_params("turn/start", _params_dict(turn_params))
+            # The caller may have resumed with explicit permissions since unarchiving.
+            # Rejoining a loaded thread can replay pending requests and in-progress items.
+            thread = self._thread_read(router, params.thread_id, include_turns=False).thread
+            if cancelled is not None and cancelled.is_set():
+                return
+            if isinstance(thread.status.root, NotLoadedThreadStatus):
+                self._request_on_router(
+                    router, "thread/resume", _params_dict(params), ThreadResumeResponse
+                )
+
     def _start_turn(
         self,
         thread_id: str,
@@ -1167,13 +1193,15 @@ class CodexClient:
         params: V2TurnStartParams | JsonObject | None,
         for_handle: bool,
         router: MessageRouter | None = None,
+        *,
+        resume_params: V2ThreadResumeParams | None = None,
     ) -> tuple[TurnStartResponse, _TurnRegistration]:
+        if resume_params is not None:
+            if router is None:
+                router = self._router
+            self._resume_if_unloaded(router, resume_params, params)
         with self._thread_start_lock(thread_id, router) as router:
-            if router.has_goal(thread_id):
-                raise InvalidRequestError(
-                    -32600,
-                    f"thread has an active goal operation: {thread_id}",
-                )
+            self._check_no_active_goal(router, thread_id)
             payload: JsonObject = {
                 **_params_dict(params),
                 "threadId": thread_id,
