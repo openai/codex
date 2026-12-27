@@ -198,8 +198,8 @@ export async function appServerOptions(
 
   // exec decodes the complete stdin prompt and strips one leading UTF-8 BOM.
   const text = toUSVString(parts.join("\n\n")).replace(/^\uFEFF/, "");
-  // A second BOM is prompt content even though JavaScript's trim would remove it.
-  if (/[\S\uFEFF]/u.test(text)) items.push({ type: "text", text, text_elements: [] });
+  // Match Rust's str::trim. NEXT LINE is whitespace and a second BOM is content.
+  if (/\P{White_Space}/u.test(text)) items.push({ type: "text", text, text_elements: [] });
   else if (!items.length) throw new Error("No prompt provided via stdin.");
 
   const directories = additionalDirectories?.map((dir) => {
