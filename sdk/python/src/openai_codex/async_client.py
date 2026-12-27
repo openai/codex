@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
@@ -8,6 +9,7 @@ from typing import AsyncIterator, Callable, ParamSpec, TypeVar
 
 from pydantic import BaseModel
 
+from . import _initialize_metadata, errors
 from ._goal import _GoalOperationState
 from ._message_router import _TurnRegistration, _TurnSubscription
 from .client import CodexClient, CodexConfig, _turn_completion, _turn_delta
@@ -53,6 +55,14 @@ ReturnT = TypeVar("ReturnT")
 _TURN_START_EXECUTOR = ThreadPoolExecutor(thread_name_prefix="codex-turn-start")
 
 
+async def _finish_startup_worker(worker: asyncio.Future[object]) -> None:
+    """Retire a startup worker without replacing the original failure."""
+    done = asyncio.gather(worker, return_exceptions=True)
+    while not done.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.shield(done)
+
+
 class AsyncCodexClient:
     """Async wrapper around CodexClient using thread offloading."""
 
@@ -78,6 +88,42 @@ class AsyncCodexClient:
     ) -> ReturnT:
         """Run a blocking sync-client operation without blocking the event loop."""
         return await asyncio.to_thread(fn, *args, **kwargs)
+
+    async def _start_and_initialize(self) -> InitializeResponse:
+        """Start a session or close it before the caller can retry."""
+        loop = asyncio.get_running_loop()
+        # A blocked initialize RPC needs a second worker to close its transport,
+        # even if the caller's default executor has no free threads.
+        workers = ThreadPoolExecutor(max_workers=2)
+        try:
+            start = loop.run_in_executor(workers, copy_context().run, self._sync.start)
+            initialize = None
+            try:
+                await asyncio.shield(start)
+                initialize = loop.run_in_executor(
+                    workers, copy_context().run, self._sync.initialize
+                )
+                return _initialize_metadata.validate_initialize_metadata(
+                    await asyncio.shield(initialize)
+                )
+            except BaseException:
+                # Cancellation only interrupts the wait. Let a late launch finish
+                # before closing, then let the old RPC finish before reuse.
+                await _finish_startup_worker(start)
+                await _finish_startup_worker(
+                    loop.run_in_executor(workers, copy_context().run, self._sync.close)
+                )
+                if initialize is not None:
+                    # A descendant can keep stdout open after the child exits.
+                    # Release the waiter without relying on the reader seeing EOF.
+                    if not initialize.done():
+                        self._sync._router.fail_all(
+                            errors.TransportClosedError("Codex process is not running")
+                        )
+                    await _finish_startup_worker(initialize)
+                raise
+        finally:
+            workers.shutdown(wait=False)
 
     async def start(self) -> None:
         """Start the wrapped sync client in a worker thread."""

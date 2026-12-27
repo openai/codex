@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import AsyncGenerator, AsyncIterator, Generator, Iterator, cast, overload
 
@@ -89,8 +90,9 @@ class Codex:
         try:
             self._client.start()
             self._init = validate_initialize_metadata(self._client.initialize())
-        except Exception:
-            self._client.close()
+        except BaseException:
+            with suppress(Exception):
+                self._client.close()
             raise
 
     def __enter__(self) -> "Codex":
@@ -334,16 +336,8 @@ class AsyncCodex:
         async with self._init_lock:
             if self._initialized:
                 return
-            try:
-                await self._client.start()
-                payload = await self._client.initialize()
-                self._init = validate_initialize_metadata(payload)
-                self._initialized = True
-            except Exception:
-                await self._client.close()
-                self._init = None
-                self._initialized = False
-                raise
+            self._init = await self._client._start_and_initialize()
+            self._initialized = True
 
     @property
     def metadata(self) -> InitializeResponse:
