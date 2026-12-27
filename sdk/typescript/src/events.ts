@@ -6,7 +6,7 @@ import type { ThreadItem } from "./items";
 /** Emitted when a new thread is started as the first event. */
 export type ThreadStartedEvent = {
   type: "thread.started";
-  /** The identifier of the new thread. Can be used to resume the thread later. */
+  /** The thread ID. Only saved threads can be resumed. */
   thread_id: string;
 };
 

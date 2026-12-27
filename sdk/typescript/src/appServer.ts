@@ -36,7 +36,7 @@ import { envKey } from "./env";
 import { type ThreadEvent, TurnFailedError } from "./events";
 import type { TurnTools } from "./functionTools";
 import type { Input } from "./thread";
-import type { ThreadOptions } from "./threadOptions";
+import type { StartThreadOptions, ThreadOptions } from "./threadOptions";
 import {
   cloneTurnNotification,
   isTurnNotification,
@@ -154,11 +154,15 @@ export async function* runAppServerTurn(
   input: Input,
   turn: TurnOptions,
   tools: TurnTools,
+  isolation?: StartThreadOptions["isolatedDynamicTools"],
 ): AsyncGenerator<ThreadEvent> {
   const { signal } = turn;
   if (signal?.aborted) throw abortError(signal);
+  if (isolation && !tools.definitions.length) {
+    throw new Error("isolatedDynamicTools requires at least one app tool");
+  }
   const generation = session.generation;
-  const options = await appServerOptions(input, thread, turn, cli.options.env);
+  const options = await appServerOptions(input, thread, turn, cli.options.env, isolation);
   const launch = cli.prepareAppServer(options.cwd, options.config, options.serverCwd);
   const explicitKey = cli.options.apiKey;
   const apiKey = appServerApiKey({ apiKey: explicitKey, env: launch.env });
@@ -408,7 +412,11 @@ async function* runConnection(
   function release() {
     if (released) return true;
     if (!retain || !connection.open) return false;
-    if (generation !== session.generation || session.threadId !== threadId) {
+    if (
+      startParams.isolatedDynamicTools ||
+      generation !== session.generation ||
+      session.threadId !== threadId
+    ) {
       session.shutdown(connection);
       return false;
     }
@@ -711,6 +719,20 @@ async function* runConnection(
   // Keep normal startup synchronous. The next line in the same stdout chunk
   // can already contain a notification belonging to the new thread.
   function startTurn(result: ThreadResponse) {
+    // Older servers can ignore experimental fields. Never send the prompt without confirmation.
+    if (
+      startParams.isolatedDynamicTools &&
+      (result.isolatedDynamicTools !== true ||
+        result.thread.ephemeral !== true ||
+        !Array.isArray(result.thread.environments) ||
+        result.thread.environments.length !== 0 ||
+        !Array.isArray(result.instructionSources) ||
+        result.instructionSources.length !== 0)
+    ) {
+      throw new Error(
+        "App Server did not confirm isolatedDynamicTools. Check your Codex CLI version.",
+      );
+    }
     if (brokenRules || (result.model && (catalogHome || catalogFile))) {
       void checkTurnSettings(result)
         .then(() => sendTurn(result))
@@ -816,7 +838,9 @@ async function* runConnection(
         if (error) enqueue(adapter.warning(error.message));
         finish(error);
       },
-      !params.outputSchema && result.collaborationMode?.mode !== "plan",
+      !startParams.isolatedDynamicTools &&
+        !params.outputSchema &&
+        result.collaborationMode?.mode !== "plan",
       onNotification ? enqueue : undefined,
     );
     started = true;
@@ -863,8 +887,8 @@ async function* runConnection(
       const error = new Error(`${message.id}: ${message.error.message}`);
       if (message.id === "thread/resume" && restoreIdle) return rejectRegistration(error);
       if (message.id === "turn/start" && !turnId) {
-        // A new thread has no saved rollout until the server accepts a prompt.
-        if (requestedThread === null) retain = true;
+        // A new thread needs its writer for a retry. An isolated job cannot retry.
+        if (requestedThread === null && !startParams.isolatedDynamicTools) retain = true;
         started = false;
         return finish(error);
       }

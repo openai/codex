@@ -28,3 +28,14 @@ export type ThreadOptions = {
   approvalPolicy?: ApprovalMode;
   additionalDirectories?: string[];
 };
+
+export type StartThreadOptions = ThreadOptions & {
+  /**
+   * Experimental. Start a single-use, ephemeral job with only the functions
+   * passed to run() or runStreamed(). Both instructions replace inherited guidance.
+   */
+  isolatedDynamicTools?: {
+    baseInstructions: string;
+    developerInstructions: string;
+  };
+};

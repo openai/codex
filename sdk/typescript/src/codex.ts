@@ -1,7 +1,7 @@
 import { CodexOptions } from "./codexOptions";
 import { CodexCli } from "./cli";
 import { Thread } from "./thread";
-import { ThreadOptions } from "./threadOptions";
+import { StartThreadOptions, ThreadOptions } from "./threadOptions";
 
 /**
  * Codex is the main class for interacting with the Codex agent.
@@ -19,7 +19,7 @@ export class Codex {
    * Starts a new conversation with an agent.
    * @returns A new thread instance.
    */
-  startThread(options: ThreadOptions = {}): Thread {
+  startThread(options: StartThreadOptions = {}): Thread {
     return new Thread(this.cli, options);
   }
 
@@ -31,6 +31,9 @@ export class Codex {
    * @returns A new thread instance.
    */
   resumeThread(id: string, options: ThreadOptions = {}): Thread {
+    if ("isolatedDynamicTools" in options && options.isolatedDynamicTools !== undefined) {
+      throw new Error("isolatedDynamicTools cannot be used with resumeThread()");
+    }
     return new Thread(this.cli, options, id);
   }
 }

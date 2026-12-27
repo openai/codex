@@ -11,7 +11,7 @@ import type { TurnStartParams } from "../../../codex-rs/app-server-protocol/sche
 import type { CodexConfigObject } from "./codexOptions";
 import { envKey } from "./env";
 import type { Input } from "./thread";
-import type { ThreadOptions } from "./threadOptions";
+import type { StartThreadOptions, ThreadOptions } from "./threadOptions";
 import type { TurnOptions } from "./turnOptions";
 
 const cyberPrograms = {
@@ -31,6 +31,7 @@ export async function appServerOptions(
   thread: ThreadOptions,
   turn: TurnOptions,
   env?: NodeJS.ProcessEnv,
+  isolation?: StartThreadOptions["isolatedDynamicTools"],
 ) {
   const { outputSchema, cyberAccessProgram, onNotification } = turn;
   if (
@@ -54,6 +55,7 @@ export async function appServerOptions(
   } else {
     for (const item of input) {
       if (item.type === "text") parts.push(item.text);
+      else if (isolation) throw new Error("isolatedDynamicTools requires text input");
       else if (item.type === "local_image") items.push({ type: "localImage", path: item.path });
       else throw new Error("Unsupported input type");
     }
@@ -76,21 +78,49 @@ export async function appServerOptions(
   }
 
   const config: CodexConfigObject = {};
-  const { networkAccessEnabled, modelReasoningEffort } = thread;
+  const {
+    networkAccessEnabled,
+    modelReasoningEffort,
+    webSearchMode,
+    webSearchEnabled,
+    additionalDirectories,
+    sandboxMode,
+  } = thread;
   if (networkAccessEnabled !== undefined) {
     config.sandbox_workspace_write = { network_access: networkAccessEnabled };
   }
-  if (thread.webSearchMode) {
-    config.web_search = thread.webSearchMode;
-  } else if (thread.webSearchEnabled !== undefined) {
-    config.web_search = thread.webSearchEnabled ? "live" : "disabled";
+  if (webSearchMode) {
+    config.web_search = webSearchMode;
+  } else if (webSearchEnabled !== undefined) {
+    config.web_search = webSearchEnabled ? "live" : "disabled";
   }
   if (thread.approvalPolicy) config.approval_policy = thread.approvalPolicy;
 
   const common: Pick<ThreadStartParams, "model" | "sandbox"> = {};
   if (thread.model) common.model = thread.model;
-  if (thread.sandboxMode) common.sandbox = thread.sandboxMode;
-  const startParams: ThreadStartParams = { ...common, threadSource: thread.threadSource ?? "user" };
+  if (sandboxMode) common.sandbox = sandboxMode;
+  const startParams: ThreadStartParams & { isolatedDynamicTools?: true; environments?: [] } = {
+    ...common,
+    threadSource: thread.threadSource ?? "user",
+  };
+  if (isolation) {
+    if (
+      additionalDirectories?.length ||
+      networkAccessEnabled ||
+      (webSearchMode && webSearchMode !== "disabled") ||
+      webSearchEnabled ||
+      sandboxMode === "danger-full-access"
+    ) {
+      throw new Error(
+        "isolatedDynamicTools cannot enable extra directories, network access, web search or full access",
+      );
+    }
+    startParams.isolatedDynamicTools = true;
+    startParams.ephemeral = true;
+    startParams.environments = [];
+    startParams.baseInstructions = isolation.baseInstructions;
+    startParams.developerInstructions = isolation.developerInstructions;
+  }
   if (serverCwd !== cwd) startParams.cwd = cwd;
   const resumeParams: Omit<ThreadResumeParams, "threadId"> = { ...common };
   if (workingDirectory) resumeParams.cwd = logicalCwd;
@@ -103,7 +133,7 @@ export async function appServerOptions(
   // A thread-local decision prevents this, but setting one on an unconfigured
   // project would turn its default read-only sandbox into workspace-write.
   async function preserveTrust({ config, layers }: ConfigReadResponse) {
-    const mode = thread.sandboxMode ?? config.default_permissions ?? config.sandbox_mode;
+    const mode = sandboxMode ?? config.default_permissions ?? config.sandbox_mode;
     if (!mode || mode === "read-only" || mode === ":read-only") return;
     if (layers?.some(({ name, disabledReason }) => name.type === "project" && !disabledReason))
       return;
@@ -123,7 +153,7 @@ export async function appServerOptions(
   if (/[\S\uFEFF]/u.test(text)) items.push({ type: "text", text, text_elements: [] });
   else if (!items.length) throw new Error("No prompt provided via stdin.");
 
-  const directories = thread.additionalDirectories?.map((dir) => {
+  const directories = additionalDirectories?.map((dir) => {
     if (dir !== "~" && !dir.startsWith("~/") && !dir.startsWith(`~${path.sep}`)) {
       return path.resolve(logicalCwd, dir);
     }

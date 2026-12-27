@@ -11,7 +11,9 @@ export type Message =
   | { id: string; result: unknown };
 
 export type ThreadResponse = {
-  thread: { id: string };
+  thread: { id: string; ephemeral?: boolean; environments?: unknown[] | null };
+  isolatedDynamicTools?: boolean;
+  instructionSources?: string[];
   model?: string;
   dynamicToolRegistrations?: {
     name: string;

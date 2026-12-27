@@ -5,7 +5,7 @@ import { ThreadEvent, Usage } from "./events";
 import type { CodexCli } from "./cli";
 import { TurnTools } from "./functionTools";
 import { AgentMessageItem, ThreadItem } from "./items";
-import { ThreadOptions } from "./threadOptions";
+import { StartThreadOptions, ThreadOptions } from "./threadOptions";
 import { TurnOptions } from "./turnOptions";
 
 const emptyCatalog: TurnTools["definitions"] = [];
@@ -49,7 +49,9 @@ const queuedContext = Symbol("queuedContext");
 export class Thread {
   private readonly _cli: CodexCli;
   private readonly _session: AppServerSession;
-  private _threadOptions: ThreadOptions;
+  private readonly _threadOptions: ThreadOptions;
+  private readonly _isolation?: StartThreadOptions["isolatedDynamicTools"];
+  private _isolationUsed = false;
   private [queuedContext]: UserInput[] = [];
 
   /** Returns the ID of the thread. Populated after the first turn starts. */
@@ -58,10 +60,21 @@ export class Thread {
   }
 
   /* @internal */
-  constructor(cli: CodexCli, threadOptions: ThreadOptions, id: string | null = null) {
+  constructor(cli: CodexCli, threadOptions: StartThreadOptions, id: string | null = null) {
     this._cli = cli;
     this._session = new AppServerSession(id, cli);
     this._threadOptions = threadOptions;
+    const isolation = threadOptions.isolatedDynamicTools;
+    if (isolation !== undefined) {
+      const { baseInstructions, developerInstructions } = isolation ?? {};
+      for (const [name, value] of Object.entries({ baseInstructions, developerInstructions })) {
+        if (typeof value !== "string" || !value.trim()) {
+          throw new Error(`isolatedDynamicTools requires a nonblank ${name} string`);
+        }
+      }
+      // Capture both strings now, even if the caller later reuses the options object.
+      this._isolation = { baseInstructions, developerInstructions };
+    }
   }
 
   /**
@@ -88,6 +101,16 @@ export class Thread {
     input: Input,
     turnOptions: TurnOptions = {},
   ): AsyncGenerator<ThreadEvent> {
+    // Another run can start a different thread while this one waits for a reply.
+    const resumeId = this.id;
+    if (this._isolation) {
+      // Claim the job before any await. The ID arrives too late to prevent concurrent starts.
+      if (resumeId !== null || this._isolationUsed) {
+        throw new Error("Start a new thread for each isolated job.");
+      }
+      this._isolationUsed = true;
+    }
+
     // Claim before setup so later calls cannot take this turn's context, even if setup fails.
     if (this[queuedContext].length > 0 && !turnOptions.signal?.aborted) {
       const context = this[queuedContext];
@@ -95,8 +118,6 @@ export class Thread {
       input = context.concat(typeof input === "string" ? { type: "text", text: input } : input);
     }
 
-    // Another run can start a different thread while this one waits for a reply.
-    const resumeId = this.id;
     const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
     const tools = new TurnTools(turnOptions.tools, known);
     const events = runAppServerTurn(
@@ -107,10 +128,11 @@ export class Thread {
       input,
       turnOptions,
       tools,
+      this._isolation,
     );
     for await (const event of events) {
       if (event.type === "thread.started") {
-        if (tools.registered === tools.definitions) {
+        if (!this._isolation && tools.registered === tools.definitions) {
           const catalog = tools.definitions.length ? tools.definitions : emptyCatalog;
           this._cli.toolDefinitions.set(event.thread_id, catalog);
         }

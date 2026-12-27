@@ -37,6 +37,7 @@ export { Codex } from "./codex";
 export type { CodexOptions } from "./codexOptions";
 
 export type {
+  StartThreadOptions,
   ThreadOptions,
   ApprovalMode,
   SandboxMode,

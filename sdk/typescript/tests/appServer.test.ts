@@ -7,7 +7,12 @@ import { CodexCli } from "../src/cli";
 import { TurnFailedError } from "../src/index";
 import { Thread } from "../src/thread";
 
-function fakeServer(resumeId: string | null = null, startup?: object, newId = "thread") {
+function fakeServer(
+  resumeId: string | null = null,
+  startup?: object,
+  newId = "thread",
+  startResult?: object,
+) {
   let deferTurnReply = false;
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
@@ -80,7 +85,8 @@ function fakeServer(resumeId: string | null = null, startup?: object, newId = "t
     if (id === "thread/start" || id === "thread/resume") {
       if (id === "thread/resume" && resume.deferred) return;
       const thread = { id: request.params.threadId ?? newId };
-      receive({ id, result: id === "thread/resume" ? { thread, ...resume } : { thread } });
+      const result = id === "thread/resume" ? { thread, ...resume } : (startResult ?? { thread });
+      receive({ id, result });
     }
   });
   child.stdin.on("finish", () => setImmediate(() => child.emit("close", 0)));
@@ -477,6 +483,88 @@ it.each(["early abort", "abort", "failure"])("keeps a command on first-turn %s",
   await poll;
   expect(server.start).toHaveBeenCalledTimes(1);
   await server.thread.close();
+});
+
+const isolatedThread = { id: "thread", ephemeral: true, environments: [] };
+const confirmation = { thread: isolatedThread, isolatedDynamicTools: true, instructionSources: [] };
+
+function isolatedServer(result: object) {
+  const server = fakeServer(null, undefined, "thread", result);
+  const thread = new Thread(server.cli, {
+    skipGitRepoCheck: true,
+    isolatedDynamicTools: { baseInstructions: "Read.", developerInstructions: "Be brief." },
+  });
+  return { ...server, thread };
+}
+
+it.each([
+  { ...confirmation, isolatedDynamicTools: undefined },
+  { ...confirmation, isolatedDynamicTools: false },
+  { ...confirmation, isolatedDynamicTools: "true" },
+  { ...confirmation, thread: { ...isolatedThread, ephemeral: false } },
+  { ...confirmation, thread: { ...isolatedThread, environments: null } },
+  { ...confirmation, thread: { ...isolatedThread, environments: [{ id: "local" }] } },
+  { ...confirmation, instructionSources: undefined },
+  { ...confirmation, instructionSources: ["AGENTS.md"] },
+])("withholds the isolated prompt on an unconfirmed start (%j)", async (result) => {
+  const { thread, requests } = isolatedServer(result);
+  const tools = [new Lookup("read")];
+  const { events } = await thread.runStreamed("Private prompt", { tools });
+  await expect(events.next()).rejects.toThrow("did not confirm isolatedDynamicTools");
+  expect(thread.id).toBeNull();
+  await expect(thread.run("Retry", { tools })).rejects.toThrow("Start a new thread");
+  expect(requests.map(({ method }) => method)).toEqual([
+    "initialize",
+    "initialized",
+    "thread/start",
+  ]);
+});
+
+it("withholds queued text and the isolated prompt when the server denies a tool", async () => {
+  const { thread, requests } = isolatedServer({ ...confirmation, dynamicToolRegistrations: [] });
+  thread.queueContext("Private context");
+  await expect(thread.run("Lookup", { tools: [new Lookup("read")] })).rejects.toThrow(
+    'App Server did not grant tool "lookup"',
+  );
+  expect(requests.map((r) => r.method)).not.toContain("turn/start");
+  expect(JSON.stringify(requests)).not.toContain("Private context");
+});
+
+it("claims an isolated job before checking the signal for queued text", async () => {
+  const { thread, requests } = isolatedServer(confirmation);
+  thread.queueContext("Private context");
+  const tools = [new Lookup("read")];
+  await expect(
+    thread.run("Lookup", {
+      tools,
+      get signal(): AbortSignal {
+        throw new Error("Signal unavailable");
+      },
+    }),
+  ).rejects.toThrow("Signal unavailable");
+  await expect(thread.run("Retry", { tools })).rejects.toThrow("Start a new thread");
+  expect(requests).toHaveLength(0);
+});
+
+it("does not keep the server or tools after a rejected isolated prompt", async () => {
+  const { thread, cli, child, delayTurnReply, receive, start } = isolatedServer(confirmation);
+  delayTurnReply();
+  const { events } = await thread.runStreamed("Too long", { tools: [new Lookup("original")] });
+  expect((await events.next()).value).toMatchObject({ type: "thread.started" });
+  receive({ id: "turn/start", error: { message: "too long" } });
+  // The server must close even while the reader is paused on thread.started.
+  expect(child.stdin.writableEnded).toBe(true);
+  await expect(events.next()).rejects.toThrow("too long");
+
+  // Another handle must ask a new server to resume, even on the same client.
+  const fresh = fakeServer();
+  start.mockImplementationOnce(fresh.start.getMockImplementation()!);
+  const resumed = new Thread(cli, { skipGitRepoCheck: true }, thread.id);
+  const next = await resumed.runStreamed("Resume", { tools: [new Lookup("different")] });
+  await next.events.next();
+  expect(fresh.requests.map((r) => r.method)).toContain("thread/resume");
+  fresh.receive(completed);
+  await next.events.return(undefined);
 });
 
 it("retries a rejected first prompt before the thread has a saved rollout", async () => {

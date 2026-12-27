@@ -127,8 +127,8 @@ Depending on the model's tool settings, Codex can call `quantity` directly or ru
 `text(2 * Number(await tools.quantity({ item: "bolts" })))` in Code Mode. The script receives the
 string before it continues. A callback can also return a promise for a string.
 
-App Server saves the tool names, descriptions and schemas with the thread. Start a new thread to
-change them. On each later turn, including after `resumeThread()`, pass the definitions and callbacks
+For saved threads, App Server stores the tool names, descriptions and schemas. Start a new thread
+to change them. On each later turn, including after `resumeThread()`, pass the definitions and callbacks
 you want to enable again. App Server restores the original definitions by name. It can still show an
 omitted tool to the model, but a call to that tool fails without running a previous callback.
 
@@ -136,8 +136,8 @@ When resuming a thread, the SDK asks App Server to route the functions you suppl
 connection. If the server reports that it cannot grant a requested function, the SDK rejects
 the turn before sending your prompt. Older servers may omit the list of granted functions.
 
-The `Codex` client remembers each thread ID and its original tool definitions, even when
-the thread started without tools. It never saves callbacks. A new client cannot read saved
+The `Codex` client remembers each saved thread ID and its original tool definitions, even
+when the thread started without tools. It never saves callbacks. A new client cannot read saved
 schemas. Keep the original definitions with the saved thread ID.
 
 After a resume, App Server can ask for a tool on behalf of a cell from an earlier turn.
@@ -149,6 +149,44 @@ Callbacks run in your Node process with your application's permissions. Validate
 authorize side effects. Several calls can run concurrently. Use the second argument,
 `{ callId, signal }`, to identify a call and cancel pending work. If a callback throws, the model
 receives a generic tool failure and can continue the turn.
+
+### Limiting a job to your app's functions (experimental)
+
+Use `isolatedDynamicTools` when a job should call only the functions you supply. For example, an
+inventory assistant can check stock without access to shell commands, web search or MCP servers.
+Codex starts a temporary thread with no environments and uses your explicit base and developer
+instructions instead of loading local instructions.
+
+This example uses the `quantity` function above.
+
+```typescript
+const job = codex.startThread({
+  isolatedDynamicTools: {
+    baseInstructions: "Answer inventory questions using the quantity function.",
+    developerInstructions: "Report the available quantity in one sentence.",
+  },
+});
+const result = await job.run("How many bolts are available?", { tools: [quantity] });
+console.log(result.finalResponse);
+```
+
+Supply both nonblank instructions and at least one tool. Use text input. Omit extra directories,
+full access and options that enable networking or web search. The SDK sends instructions and tool
+definitions at startup. Before sending the prompt, it checks that App Server confirmed isolation,
+marked the thread as ephemeral and reported no environments or instruction files. If any check
+fails, the SDK stops the job.
+
+Each job allows one attempt. Calling `run()` or reading the first event from `runStreamed()` uses
+that attempt, even if it fails. Start a new job to retry. You can't resume the thread or delegate a
+review. The tool restriction applies to Codex. Your callbacks still run with your app's permissions.
+
+To run the [complete sample](samples/isolated_dynamic_tools.ts) from `sdk/typescript`, use Node.js
+24 and a signed-in Codex CLI on your `PATH`.
+
+```bash
+pnpm build
+CODEX_EXECUTABLE="$(command -v codex)" node samples/isolated_dynamic_tools.ts
+```
 
 ### Streaming responses
 
@@ -241,7 +279,7 @@ const turn = await thread.run([
 
 ### Resuming an existing thread
 
-Threads are persisted in `~/.codex/sessions`. If you lose the in-memory `Thread` object, reconstruct it with `resumeThread()` and keep going.
+By default, Codex saves threads in `~/.codex/sessions`. If you lose the in-memory `Thread` object, reconstruct it with `resumeThread()` and keep going.
 
 ```typescript
 const savedThreadId = process.env.CODEX_THREAD_ID!;

@@ -42,6 +42,103 @@ const direct = sse(
 );
 const done = sse(responseStarted("done"), assistantMessage("Done"), responseCompleted("done"));
 
+const instructions = {
+  baseInstructions: "Look up the requested value.",
+  developerInstructions: "Return just the number.",
+};
+
+it("runs only the app tool with explicit instructions in a fresh temporary thread", async () => {
+  await writeFile(path.join(process.env.CODEX_HOME!, "AGENTS.md"), "Ambient home instructions");
+  const proxy = await startResponsesTestProxy({ responseBodies: [direct, done] });
+  const { client, cleanup } = createTestClient({
+    baseUrl: proxy.url,
+    config: {
+      features: { code_mode: true },
+      developer_instructions: "Ambient developer instructions",
+    },
+  });
+  const spy = appServerSpy();
+  try {
+    const options = { model: "fixture", isolatedDynamicTools: { ...instructions } };
+    const thread = client.startThread(options);
+    options.isolatedDynamicTools.baseInstructions = "Changed";
+    const signal = AbortSignal.timeout(30000);
+    const tools = [{ ...lookup, execute: () => "42" }];
+    const pending = thread.run("Look up first", { tools, signal });
+    await expect(thread.run("Concurrent run", { tools })).rejects.toThrow("Start a new thread");
+    expect((await pending).finalResponse).toBe("Done");
+    expect(spy.params("thread/start")).toEqual([
+      expect.objectContaining({
+        ...instructions,
+        ephemeral: true,
+        environments: [],
+        isolatedDynamicTools: true,
+      }),
+    ]);
+    expect(proxy.requests).toHaveLength(2);
+    for (const { json, body } of proxy.requests) {
+      expect(json).toMatchObject({ tools: [{ type: "function", name: "lookup" }] });
+      expect(body).not.toMatch(/Ambient|<environment_context>/);
+    }
+    const developer = proxy.requests[0]!.json.input.filter(
+      (item) => item.role === "developer",
+    ).flatMap((item) => item.content?.map((part) => part.text));
+    expect(developer).toEqual([instructions.baseInstructions, instructions.developerInstructions]);
+    expect(proxy.requests[1]!.json.input).toContainEqual(
+      expect.objectContaining({ type: "function_call_output", call_id: "direct", output: "42" }),
+    );
+    const { events } = await thread.runStreamed("Follow up", { tools });
+    await expect(events.next()).rejects.toThrow("Start a new thread");
+    expect(spy.children).toHaveLength(1);
+    await expect(client.resumeThread(thread.id!).run("Resume", { signal })).rejects.toThrow(
+      /thread\/(?:read|resume)/,
+    );
+    expect(spy.params("turn/start")).toHaveLength(1);
+  } finally {
+    spy.restore();
+    cleanup();
+    await proxy.close();
+  }
+}, 40000);
+
+it("rejects missing instructions, resume and conflicting inputs before launching the CLI", async () => {
+  const { client, cleanup } = createTestClient();
+  const spy = appServerSpy();
+  try {
+    const options = { model: "fixture", isolatedDynamicTools: instructions };
+    const tools = [{ ...lookup, execute: () => "ok" }];
+    // A missing ID from JavaScript must not fall back to starting an isolated job.
+    for (const id of ["unmatched title", undefined, null]) {
+      expect(() => client.resumeThread(id!, options)).toThrow("resumeThread");
+    }
+    for (const name of ["baseInstructions", "developerInstructions"]) {
+      for (const value of [undefined, "  ", 42]) {
+        expect(() =>
+          client.startThread({ isolatedDynamicTools: { ...instructions, [name]: value } }),
+        ).toThrow(name);
+      }
+    }
+    await expect(client.startThread(options).run("Hello")).rejects.toThrow("at least one app tool");
+    await expect(
+      client.startThread(options).run([{ type: "local_image", path: "file.png" }], { tools }),
+    ).rejects.toThrow("text input");
+    for (const conflict of [
+      { additionalDirectories: ["extra"] },
+      { networkAccessEnabled: true },
+      { webSearchEnabled: true },
+      { webSearchMode: "cached" as const },
+      { sandboxMode: "danger-full-access" as const },
+    ]) {
+      const thread = client.startThread({ ...options, ...conflict });
+      await expect(thread.run("Hello", { tools })).rejects.toThrow("isolatedDynamicTools");
+    }
+    expect(spy.children).toHaveLength(0);
+  } finally {
+    spy.restore();
+    cleanup();
+  }
+});
+
 function testModels() {
   return ["code_mode", "code_mode_only", "direct"].map((mode) => ({
     slug: mode === "direct" ? "code_mode-direct" : mode,
