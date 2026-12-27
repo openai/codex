@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+from app_server_helpers import assert_quickstart_output
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_DIR = ROOT / "examples"
@@ -529,8 +530,7 @@ def test_real_examples_run_and_assert(
     out = result.stdout
 
     if folder == "01_quickstart_constructor":
-        assert "Server:" in out and "Items:" in out and "Text:" in out
-        assert "Server: unknown" not in out
+        assert_quickstart_output(out)
     elif folder == "02_turn_run":
         assert "thread_id:" in out and "turn_id:" in out and "status:" in out
         assert "items.count:" in out

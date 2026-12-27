@@ -165,3 +165,8 @@ def request_kind(request_path: str) -> str:
     if request_path.endswith("/responses"):
         return "responses"
     return request_path
+
+
+def assert_quickstart_output(out: str) -> None:
+    assert "Server:" in out and "Items:" in out and "Text:" in out
+    assert "Server: unknown" not in out

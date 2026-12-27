@@ -46,11 +46,17 @@ def _pick_highest_turn_effort(model) -> ReasoningEffort:
     if not model.supported_reasoning_efforts:
         raise RuntimeError(f"{model.model} did not advertise supported reasoning efforts")
 
-    best = max(
-        model.supported_reasoning_efforts,
-        key=lambda option: REASONING_RANK[option.reasoning_effort.value],
+    # Models can advertise new effort names that this example cannot rank.
+    known = (
+        option.reasoning_effort
+        for option in model.supported_reasoning_efforts
+        if option.reasoning_effort.value in REASONING_RANK
     )
-    return ReasoningEffort(best.reasoning_effort.value)
+    return max(
+        known,
+        key=lambda effort: REASONING_RANK[effort.value],
+        default=model.default_reasoning_effort,
+    )
 
 
 OUTPUT_SCHEMA = {

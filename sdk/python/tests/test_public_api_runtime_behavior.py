@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -358,24 +359,24 @@ def test_raw_sandbox_strings_are_rejected() -> None:
         (10.0, 0.0, [1.6, 1.6]),
     ],
 )
-def test_retry_jitter_respects_max_delay(monkeypatch, initial_delay, draw, expected) -> None:
+@pytest.mark.parametrize("async_example", [False, True])
+def test_retry_jitter_respects_max_delay(
+    monkeypatch, initial_delay, draw, expected, async_example
+) -> None:
     sleeps: list[float] = []
-    monkeypatch.setattr("time.sleep", sleeps.append)
     monkeypatch.setattr("random.uniform", lambda low, high: low + draw * (high - low))
     errors = [ServerBusyError(-32000, "busy") for _ in expected]
-    op = Mock(side_effect=[*errors, "ok"])
+    options = {"initial_delay_s": initial_delay, "max_attempts": len(expected) + 1}
 
-    assert (
-        retry_on_overload(op, initial_delay_s=initial_delay, max_attempts=len(expected) + 1) == "ok"
-    )
+    if async_example:
+        monkeypatch.syspath_prepend(str(ROOT / "examples"))
+        path = ROOT / "examples" / "10_error_handling_and_retry" / "async.py"
+        retry_async = runpy.run_path(str(path))["retry_on_overload_async"]
+        monkeypatch.setattr("asyncio.sleep", AsyncMock(side_effect=sleeps.append))
+        result = asyncio.run(retry_async(AsyncMock(side_effect=[*errors, "ok"]), **options))
+    else:
+        monkeypatch.setattr("time.sleep", sleeps.append)
+        result = retry_on_overload(Mock(side_effect=[*errors, "ok"]), **options)
+
+    assert result == "ok"
     assert sleeps == pytest.approx(expected)
-
-
-def test_retry_examples_compare_status_with_enum() -> None:
-    for path in (
-        ROOT / "examples" / "10_error_handling_and_retry" / "sync.py",
-        ROOT / "examples" / "10_error_handling_and_retry" / "async.py",
-    ):
-        source = path.read_text()
-        assert '== "failed"' not in source
-        assert "TurnStatus.failed" in source
