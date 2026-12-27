@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 import pytest
 from pydantic import ValidationError
@@ -135,6 +136,46 @@ def test_schema_generation_failure_does_not_update_python(monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         runpy.run_path(str(script), run_name="__main__")
     assert calls == ["cargo"]
+
+
+def test_generated_models_cover_v2_wire_fields():
+    """Regeneration can be reproducible even when it silently drops fields."""
+    from openai_codex.generated import v2_all
+
+    definitions = json.loads(V2_BUNDLE.read_bytes())["definitions"]
+    for name, schema in definitions.items():
+        # Tagged unions expose their fields on the variants under .root.
+        if "properties" not in schema or "oneOf" in schema:
+            continue
+        model = getattr(v2_all, name)
+        wire_names = {field.alias or key for key, field in model.model_fields.items()}
+        missing = schema["properties"].keys() - wire_names
+        assert not missing, f"{name} is missing wire fields {missing}"
+
+
+def test_v2_notifications_dispatch_to_their_declared_payload_models():
+    from openai_codex.generated import v2_all
+    from openai_codex.generated.notification_registry import NOTIFICATION_MODELS
+    from openai_codex.models import Notification
+
+    definitions = json.loads(V2_BUNDLE.read_bytes())["definitions"]
+    payload_types = get_args(get_type_hints(Notification)["payload"])
+    for variant in definitions["ServerNotification"]["oneOf"]:
+        properties = variant["properties"]
+        (method,) = properties["method"]["enum"]
+        payload = properties["params"]["$ref"].removeprefix("#/definitions/")
+        model = NOTIFICATION_MODELS[method]
+        assert model is getattr(v2_all, payload), method
+        assert model in payload_types, method
+
+
+@pytest.mark.parametrize("classification", ["futureError", {"futureError": {"code": 42}}])
+def test_turn_errors_preserve_unknown_classifications(classification):
+    from openai_codex.generated.v2_all import TurnError
+
+    wire = {"message": "Turn failed", "codexErrorInfo": classification}
+    error = TurnError.model_validate(wire)
+    assert error.model_dump(mode="json", by_alias=True, exclude_unset=True) == wire
 
 
 @pytest.mark.parametrize(

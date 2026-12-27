@@ -40,6 +40,7 @@ from openai_codex.generated.v2_all import (
     ThreadRealtimeItemStartedNotification,
     ThreadResumeResponse,
     ThreadStartParams,
+    ThreadStartResponse,
     ThreadTokenUsageUpdatedNotification,
     TurnCompletedNotification,
     TurnStartParams,
@@ -371,9 +372,9 @@ def test_model_list_preserves_daybreak_availability_from_older_and_newer_hosts(
     assert programs.daybreak_availability == (availability or "default")
 
 
-def test_plan_type_accepts_business_prolite_from_newer_runtime() -> None:
+@pytest.mark.parametrize("plan_type", ["self_serve_business_prolite", "future_plan"])
+def test_plan_type_accepts_values_from_newer_runtime(plan_type: str) -> None:
     """New runtime plan values should remain typed when using a codex_bin override."""
-    plan_type = "self_serve_business_prolite"
     response = GetAccountResponse.model_validate(
         {
             "account": {
@@ -460,34 +461,36 @@ def test_thread_source_preserves_enum_constants_and_accepts_future_values() -> N
 
 
 def test_thread_resume_response_accepts_auto_review_reviewer() -> None:
-    """Generated response models should keep accepting the auto review enum value."""
-    response = ThreadResumeResponse.model_validate(
-        {
-            "approvalPolicy": "on-request",
-            "approvalsReviewer": "auto_review",
+    """Start and resume both return the current reviewer and service tier."""
+    wire = {
+        "approvalPolicy": "on-request",
+        "approvalsReviewer": "auto_review",
+        "cwd": "/tmp",
+        "model": "gpt-5",
+        "modelProvider": "openai",
+        "sandbox": {"type": "dangerFullAccess"},
+        "serviceTier": "priority",
+        "thread": {
+            "cliVersion": "1.0.0",
+            "createdAt": 1,
             "cwd": "/tmp",
-            "model": "gpt-5",
+            "ephemeral": False,
+            "id": "thread-1",
             "modelProvider": "openai",
-            "sandbox": {"type": "dangerFullAccess"},
-            "thread": {
-                "cliVersion": "1.0.0",
-                "createdAt": 1,
-                "cwd": "/tmp",
-                "ephemeral": False,
-                "id": "thread-1",
-                "modelProvider": "openai",
-                "preview": "",
-                # The pinned runtime schema requires the session id on threads.
-                "sessionId": "session-1",
-                "source": "cli",
-                "status": {"type": "idle"},
-                "turns": [],
-                "updatedAt": 1,
-            },
-        }
-    )
+            "preview": "",
+            # The pinned runtime schema requires the session id on threads.
+            "sessionId": "session-1",
+            "source": "cli",
+            "status": {"type": "idle"},
+            "turns": [],
+            "updatedAt": 1,
+        },
+    }
 
-    assert response.approvals_reviewer is ApprovalsReviewer.auto_review
+    for model in (ThreadStartResponse, ThreadResumeResponse):
+        response = model.model_validate(wire)
+        assert response.approvals_reviewer is ApprovalsReviewer.auto_review
+        assert response.service_tier == "priority"
 
 
 def test_notifications_are_typed_with_canonical_v2_methods() -> None:
