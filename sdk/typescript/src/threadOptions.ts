@@ -29,13 +29,22 @@ export type ThreadOptions = {
   additionalDirectories?: string[];
 };
 
-export type StartThreadOptions = ThreadOptions & {
-  /**
-   * Experimental. Start a single-use, ephemeral job with only the functions
-   * passed to run() or runStreamed(). Both instructions replace inherited guidance.
-   */
-  isolatedDynamicTools?: {
-    baseInstructions: string;
-    developerInstructions: string;
-  };
+export type ThreadInstructions = {
+  /** Adds developer guidance alongside the model's base instructions. */
+  developerInstructions?: string;
+  /** Replaces the model's entire base instructions, including built-in coding guidance. */
+  baseInstructions?: string;
 };
+
+export type StartThreadOptions = ThreadOptions &
+  ThreadInstructions & {
+    /**
+     * Experimental. Start a single-use, ephemeral job with only the functions
+     * passed to run() or runStreamed(). Both instructions replace inherited guidance
+     * and take precedence over top-level instructions.
+     */
+    isolatedDynamicTools?: {
+      baseInstructions: string;
+      developerInstructions: string;
+    };
+  };

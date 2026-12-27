@@ -47,7 +47,7 @@ import type { TurnTools } from "./functionTools";
 import { answerElicitation, cancelElicitation, parseElicitation } from "./mcpElicitation";
 import { checkPreToolUseHook } from "./preToolUse";
 import type { Input } from "./thread";
-import type { StartThreadOptions, ThreadOptions } from "./threadOptions";
+import type { StartThreadOptions, ThreadInstructions, ThreadOptions } from "./threadOptions";
 import { ToolConfirmation } from "./toolConfirmation";
 import {
   cloneTurnNotification,
@@ -329,6 +329,7 @@ export async function* runAppServerTurn(
   tools: TurnTools,
   isolation?: StartThreadOptions["isolatedDynamicTools"],
   streamClosed?: AbortSignal,
+  instructions?: ThreadInstructions,
 ): AsyncGenerator<ThreadEvent> {
   const { signal, toolConfirmation, onUserInput } = turn;
   if (signal?.aborted) throw abortError(signal);
@@ -359,7 +360,14 @@ export async function* runAppServerTurn(
   // Inspection must not look up a saved thread or claim an idle server.
   if (requiredHook && !requiredHook.pin) requestedThread = null;
   const generation = session.generation;
-  const options = await appServerOptions(input, thread, turn, cli.options.env, isolation);
+  const options = await appServerOptions(
+    input,
+    thread,
+    turn,
+    cli.options.env,
+    isolation,
+    instructions,
+  );
   const launch = cli.prepareAppServer(options.cwd, options.config, options.serverCwd);
   const explicitKey = cli.options.apiKey;
   const apiKey = appServerApiKey({ apiKey: explicitKey, env: launch.env });

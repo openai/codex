@@ -11,7 +11,7 @@ import type { TurnStartParams } from "../../../codex-rs/app-server-protocol/sche
 import type { CodexConfigObject } from "./codexOptions";
 import { envKey } from "./env";
 import type { Input } from "./thread";
-import type { StartThreadOptions, ThreadOptions } from "./threadOptions";
+import type { StartThreadOptions, ThreadInstructions, ThreadOptions } from "./threadOptions";
 import type { TurnOptions } from "./turnOptions";
 
 const cyberPrograms = {
@@ -38,6 +38,7 @@ export async function appServerOptions(
   turn: TurnOptions,
   env?: NodeJS.ProcessEnv,
   isolation?: StartThreadOptions["isolatedDynamicTools"],
+  instructions?: ThreadInstructions,
 ) {
   const { outputSchema, cyberAccessProgram, onNotification } = turn;
   let schema: TurnStartParams["outputSchema"];
@@ -127,7 +128,11 @@ export async function appServerOptions(
   }
   if (thread.approvalPolicy) config.approval_policy = thread.approvalPolicy;
 
-  const common: Pick<ThreadStartParams, "model" | "sandbox"> = {};
+  // When a later turn needs a fresh server, reapply this handle's startup instructions
+  // on thread/resume so client configuration cannot override them.
+  const common: Pick<ThreadStartParams, "model" | "sandbox" | keyof ThreadInstructions> = {
+    ...instructions,
+  };
   if (thread.model) common.model = thread.model;
   if (sandboxMode) common.sandbox = sandboxMode;
   const startParams: ThreadStartParams & { isolatedDynamicTools?: true; environments?: [] } = {

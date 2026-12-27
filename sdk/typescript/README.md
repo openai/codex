@@ -33,6 +33,39 @@ Call `run()` repeatedly on the same `Thread` instance to continue that conversat
 const nextTurn = await thread.run("Implement the fix");
 ```
 
+### Setting instructions for a new thread
+
+Use `developerInstructions` to add guidance while keeping the model's built-in instructions.
+For example, an application can set a consistent review format without changing the user's prompt.
+
+```typescript
+const thread = codex.startThread({
+  developerInstructions: "List findings by severity and include a file and line for each.",
+});
+await thread.run("Review the latest commit");
+```
+
+For a complete replacement, set `baseInstructions` explicitly. This removes the model's default
+coding guidance and can reduce performance. You can still provide separate developer guidance.
+
+```typescript
+const thread = codex.startThread({
+  baseInstructions: "You are a copy editor. Suggest edits to the supplied text only.",
+  developerInstructions: "Preserve technical terms and explain each edit.",
+});
+```
+
+Both options accept nonblank, well-formed Unicode strings. They override the corresponding
+`config` and `configOverrides` settings for each turn on that `Thread`. Other threads keep their
+own settings. `resumeThread()` uses saved history and the current CLI configuration. If you set
+startup instructions, keep using the same `Thread` to continue a running command across turns.
+
+For an isolated job, you must supply both instructions inside `isolatedDynamicTools`. Those
+instructions take precedence over the top-level options.
+
+The SDK sends these options directly to App Server over standard input. Use trusted text and keep
+secrets out of instructions. Codex sends them to the model and can save them in session history.
+
 ### Queue context for the next prompt
 
 Use `thread.queueContext(text)` to collect parts of a prompt from the user without starting a turn.

@@ -5,7 +5,7 @@ import { ThreadEvent, Usage } from "./events";
 import { abortError, type CodexCli } from "./cli";
 import { TurnTools } from "./functionTools";
 import { AgentMessageItem, ThreadItem } from "./items";
-import { StartThreadOptions, ThreadOptions } from "./threadOptions";
+import { StartThreadOptions, ThreadInstructions, ThreadOptions } from "./threadOptions";
 import { StructuredRunOptions, TurnOptions } from "./turnOptions";
 
 const emptyCatalog: TurnTools["definitions"] = [];
@@ -87,6 +87,7 @@ export class Thread {
   private readonly _cli: CodexCli;
   private readonly _session: AppServerSession;
   private readonly _threadOptions: ThreadOptions;
+  private readonly _instructions?: ThreadInstructions;
   private readonly _isolation?: StartThreadOptions["isolatedDynamicTools"];
   private _isolationUsed = false;
   private [queuedContext]: UserInput[] = [];
@@ -111,6 +112,14 @@ export class Thread {
       }
       // Capture both strings now, even if the caller later reuses the options object.
       this._isolation = { baseInstructions, developerInstructions };
+    } else if (id === null) {
+      this._instructions = {
+        developerInstructions: validateInstructions(
+          "developerInstructions",
+          threadOptions.developerInstructions,
+        ),
+        baseInstructions: validateInstructions("baseInstructions", threadOptions.baseInstructions),
+      };
     }
   }
 
@@ -243,6 +252,7 @@ export class Thread {
       tools,
       this._isolation,
       stream?.closed,
+      this._instructions,
     );
     for await (const event of events) {
       if (event.type === "thread.started") {
@@ -350,4 +360,19 @@ async function parseStructuredOutput<T>(
       return { ok: false, error, repairError };
     }
   }
+}
+
+function validateInstructions(name: keyof ThreadInstructions, value?: string): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  // Include Unicode NEXT LINE in addition to JavaScript whitespace.
+  if (typeof value !== "string" || /^[\s\u0085]*$/u.test(value)) {
+    throw new Error(`${name} must be a non-empty string`);
+  }
+  // In Unicode mode a valid pair matches one code point outside the surrogate range.
+  if (/[\uD800-\uDFFF]/u.test(value)) {
+    throw new Error(`${name} must be well-formed Unicode`);
+  }
+  return value;
 }
