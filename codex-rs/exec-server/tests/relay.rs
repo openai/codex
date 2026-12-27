@@ -3,6 +3,10 @@ mod common;
 #[path = "common/relay.rs"]
 mod relay_support;
 
+#[cfg(unix)]
+#[path = "relay/download_tests.rs"]
+mod download_tests;
+
 #[path = "relay/registration_retry_tests.rs"]
 mod registration_retry;
 
@@ -33,6 +37,7 @@ use codex_exec_server::NoiseRendezvousConnectBundle;
 use codex_exec_server::NoiseRendezvousConnectProvider;
 use codex_exec_server::ProcessId;
 use codex_exec_server::RemoteEnvironmentConfig;
+use codex_exec_server::RequestDispatchMode;
 use codex_exec_server_protocol::ProcessSandboxType;
 use codex_http_client::HttpClientFactory;
 use codex_http_client::OutboundProxyPolicy;
@@ -448,9 +453,22 @@ async fn remote_environment_routes_encrypted_exec_server_rpc() -> Result<()> {
     let large_file_path = temp_dir.path().join("large-response.bin");
     let large_file_contents = vec![0x5a; 128 * 1024];
     std::fs::write(&large_file_path, &large_file_contents)?;
+    // The library default is sequential. An ordinary long poll would
+    // prevent the server from handling a download's credit or cancellation.
+    let target = PathUri::from_host_native_path(large_file_path)?;
+    let sandbox = codex_exec_server::FileSystemSandboxContext::from_permission_profile(
+        codex_protocol::models::PermissionProfile::read_only(),
+        PathUri::from_host_native_path(temp_dir.path().canonicalize()?)?,
+    );
+    assert!(
+        client
+            .fs_read_file_stream(&target, &sandbox)
+            .await?
+            .is_none()
+    );
     let read_response = client
         .fs_read_file(FsReadFileParams {
-            path: PathUri::from_host_native_path(large_file_path)?,
+            path: target,
             follow_symlinks: None,
             sandbox: None,
         })
@@ -490,13 +508,14 @@ async fn inbound_noise_executes_only_after_registry_authorization() -> Result<()
         .with_priority(1)
         .mount(&registry)
         .await;
-    let config = RemoteEnvironmentConfig::new_with_transport(
+    let mut config = RemoteEnvironmentConfig::new_with_transport(
         registry.uri(),
         ENVIRONMENT_ID.to_string(),
         RemoteEnvironmentTransport::NoiseInbound(address),
         static_registry_auth_provider(),
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
     )?;
+    config.request_dispatch_mode = RequestDispatchMode::DEFAULT_CONCURRENT_REQUESTS.parse()?;
     let (codex_exe, sandbox_exe) = common::current_test_binary_helper_paths()?;
     let runtime = ExecServerRuntimeOptions::new(codex_exe, sandbox_exe)?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
@@ -574,6 +593,27 @@ async fn inbound_noise_executes_only_after_registry_authorization() -> Result<()
     assert_eq!(
         STANDARD.decode(response.data_base64)?,
         b"inbound-noise-proof"
+    );
+    // Inbound cloud connections use the same binary frames as relayed peers.
+    // An ordinary RPC on this client must still work after the terminal reply.
+    let sandbox = codex_exec_server::FileSystemSandboxContext::from_permission_profile(
+        codex_protocol::models::PermissionProfile::workspace_write(),
+        PathUri::from_host_native_path(temp.path().canonicalize()?)?,
+    );
+    let target = PathUri::from_host_native_path(path.canonicalize()?)?;
+    let mut download = timeout(TEST_TIMEOUT, client.fs_read_file_stream(&target, &sandbox))
+        .await??
+        .context("inbound connection missing download capability")?;
+    let expected = b"inbound-noise-proof";
+    assert_eq!(download.size, expected.len() as u64);
+    let first = timeout(TEST_TIMEOUT, download.stream.next())
+        .await?
+        .context("missing first block")??;
+    assert_eq!(first.as_ref(), expected);
+    assert!(
+        timeout(TEST_TIMEOUT, download.stream.next())
+            .await?
+            .is_none()
     );
     timeout(std::time::Duration::from_secs(25), idle).await???;
     // The first-authorization deadline must not close an established Noise session.

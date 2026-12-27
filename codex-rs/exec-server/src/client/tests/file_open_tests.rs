@@ -28,6 +28,7 @@ async fn cancelled_stream_opens_leave_room_for_other_rpcs() -> anyhow::Result<()
             id: initialize.id,
             result: serde_json::to_value(InitializeResponse {
                 session_id: "file-open".to_string(),
+                checked_binary_file_read: false,
                 environment_info: Some(EnvironmentInfo::local()),
             })?,
         }),

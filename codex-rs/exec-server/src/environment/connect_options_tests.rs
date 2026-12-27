@@ -312,6 +312,7 @@ async fn complete_websocket_initialize(
         id: request.id,
         result: serde_json::to_value(InitializeResponse {
             session_id: "session-1".to_string(),
+            checked_binary_file_read: false,
             environment_info: None,
         })
         .expect("initialize response should serialize"),

@@ -47,6 +47,7 @@ pub(crate) const WEBSOCKET_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30
 
 #[derive(Debug)]
 pub(crate) enum JsonRpcConnectionEvent {
+    Binary(crate::rpc::binary_response::BinaryFrame),
     Message(JSONRPCMessage),
     QueuedRequest {
         request: JSONRPCRequest,
@@ -273,8 +274,8 @@ fn log_stdio_child_wait_result(result: std::io::Result<std::process::ExitStatus>
     }
 }
 
-pub(crate) struct JsonRpcConnection {
-    pub(crate) outgoing_tx: mpsc::Sender<JSONRPCMessage>,
+pub(crate) struct JsonRpcConnection<T = JSONRPCMessage> {
+    pub(crate) outgoing_tx: mpsc::Sender<T>,
     pub(crate) incoming_rx: mpsc::Receiver<JsonRpcConnectionEvent>,
     pub(crate) disconnected_rx: watch::Receiver<bool>,
     pub(crate) task_handles: Vec<tokio::task::JoinHandle<()>>,

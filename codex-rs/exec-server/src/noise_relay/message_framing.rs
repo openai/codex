@@ -6,6 +6,7 @@ use codex_exec_server_protocol::JSONRPCMessage;
 use crate::ExecServerError;
 use crate::client_inbound_request_limit::MAX_CLIENT_INBOUND_REQUEST_LEN;
 use crate::client_inbound_request_limit::client_inbound_message_exceeded_limit;
+use crate::connection::JsonRpcConnectionEvent;
 
 const LENGTH_PREFIX_BYTES: usize = size_of::<u32>();
 pub(crate) const MAX_NOISE_JSONRPC_MESSAGE_LEN: usize = 64 * 1024 * 1024;
@@ -46,11 +47,13 @@ fn message_length_prefix(message_len: usize) -> Result<[u8; LENGTH_PREFIX_BYTES]
 ///
 /// The length prefix is encrypted along with the message. It is still bounded
 /// here so a bad authenticated peer cannot grow the reassembly buffer forever.
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct JsonRpcMessageDecoder {
     decoder: MessageDecoder,
 }
 
+#[cfg(test)]
 impl JsonRpcMessageDecoder {
     pub(crate) fn push(
         &mut self,
@@ -113,25 +116,22 @@ impl MessageDecoder {
 
 #[derive(Default)]
 pub(crate) struct ClientJsonRpcMessageDecoder {
-    decoder: JsonRpcMessageDecoder,
+    decoder: MessageDecoder,
 }
 
 impl ClientJsonRpcMessageDecoder {
     pub(crate) fn push(
         &mut self,
         plaintext_record: &[u8],
-    ) -> Result<Vec<JSONRPCMessage>, ExecServerError> {
-        if self.decoder.decoder.buffered.is_empty()
-            && plaintext_record.len() <= MAX_CLIENT_INBOUND_REQUEST_LEN
-        {
-            return self.decoder.push(plaintext_record);
-        }
-
+    ) -> Result<Vec<JsonRpcConnectionEvent>, ExecServerError> {
         self.decoder
-            .decoder
             .push(plaintext_record)?
             .into_iter()
             .map(|encoded| {
+                if matches!(encoded.first(), Some(0 | 1)) {
+                    return crate::rpc::binary_response::BinaryFrame::decode(encoded)
+                        .map(JsonRpcConnectionEvent::Binary);
+                }
                 let message = serde_json::from_slice(&encoded);
                 if let Some(max_len) = client_inbound_message_exceeded_limit(
                     message.as_ref(),
@@ -142,15 +142,11 @@ impl ClientJsonRpcMessageDecoder {
                         "Noise relay JSON-RPC message exceeds maximum length of {max_len} bytes"
                     )));
                 }
-                message.map_err(Into::into)
+                message
+                    .map(JsonRpcConnectionEvent::message)
+                    .map_err(Into::into)
             })
             .collect()
-    }
-}
-
-impl JsonRpcMessageDecoder {
-    pub(crate) fn client() -> ClientJsonRpcMessageDecoder {
-        ClientJsonRpcMessageDecoder::default()
     }
 }
 

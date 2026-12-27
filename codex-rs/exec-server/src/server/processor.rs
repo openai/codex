@@ -22,6 +22,7 @@ use crate::rpc::encode_server_message;
 use crate::rpc_server_requests::RpcServerRequestSender;
 use crate::server::ExecServerHandler;
 use crate::server::RequestDispatchMode;
+use crate::server::handler::FileReadIo;
 use crate::server::registry::build_router;
 use crate::server::request_dispatcher::RequestDispatcher;
 use crate::server::request_dispatcher::RequestTaskResult;
@@ -36,6 +37,8 @@ pub(crate) struct ConnectionProcessor {
     capability_manager: Arc<CapabilityManager>,
     pub(crate) plugin_config: Option<Arc<crate::ExecutorPluginConfig>>,
     capability_prewarm: Arc<AbortOnDropHandle<()>>,
+    // A blocking filesystem operation can outlive its connection.
+    file_read_io: FileReadIo,
     session_registry: Arc<SessionRegistry>,
     runtime_paths: ExecServerRuntimeOptions,
     telemetry: ExecServerTelemetry,
@@ -67,6 +70,7 @@ impl ConnectionProcessor {
             capability_manager,
             plugin_config: None,
             capability_prewarm: Arc::new(AbortOnDropHandle::new(prewarm)),
+            file_read_io: FileReadIo::default(),
             runtime_paths,
             telemetry,
             http_client_factory,
@@ -83,6 +87,7 @@ impl ConnectionProcessor {
             connection,
             self.clone(),
             transport,
+            encode_server_message,
             /*executor_registration*/ None,
             /*direct_attachment*/ None,
         )
@@ -91,7 +96,7 @@ impl ConnectionProcessor {
 
     pub(crate) async fn run_registered_connection(
         &self,
-        connection: JsonRpcConnection,
+        connection: JsonRpcConnection<RpcServerOutboundMessage>,
         executor_registration: Option<Arc<ExecutorRegistration>>,
         direct_attachment: Option<DirectNoiseAttachment>,
     ) {
@@ -99,6 +104,7 @@ impl ConnectionProcessor {
             connection,
             self.clone(),
             ConnectionTransport::Relay,
+            Ok,
             executor_registration,
             direct_attachment,
         )
@@ -111,10 +117,11 @@ impl ConnectionProcessor {
     }
 }
 
-async fn run_connection(
-    connection: JsonRpcConnection,
+async fn run_connection<T: Send + 'static>(
+    connection: JsonRpcConnection<T>,
     processor: ConnectionProcessor,
     transport: ConnectionTransport,
+    encode: fn(RpcServerOutboundMessage) -> Result<T, serde_json::Error>,
     executor_registration: Option<Arc<ExecutorRegistration>>,
     direct_attachment: Option<DirectNoiseAttachment>,
 ) {
@@ -122,6 +129,7 @@ async fn run_connection(
         capability_manager,
         plugin_config,
         capability_prewarm: _capability_prewarm,
+        file_read_io,
         session_registry,
         runtime_paths,
         telemetry,
@@ -132,7 +140,7 @@ async fn run_connection(
     let JsonRpcConnection {
         outgoing_tx: json_outgoing_tx,
         mut incoming_rx,
-        mut disconnected_rx,
+        disconnected_rx,
         task_handles: connection_tasks,
         transport: _transport,
     } = connection;
@@ -147,6 +155,17 @@ async fn run_connection(
         runtime_paths,
         http_client_factory,
     );
+    // A sequential dispatcher cannot accept credit or cancellation while
+    // waiting for an ordinary RPC (e.g. a long process read). Only advertise
+    // a streaming protocol on connections that can service its controls.
+    if matches!(transport, ConnectionTransport::Relay)
+        && matches!(
+            request_dispatch_mode,
+            RequestDispatchMode::Concurrent { .. }
+        )
+    {
+        handler.enable_binary_responses(file_read_io);
+    }
     handler.executor_registration = executor_registration;
     handler.direct_attachment = direct_attachment;
     handler.plugin_config = plugin_config;
@@ -154,7 +173,7 @@ async fn run_connection(
 
     let outbound_task = tokio::spawn(async move {
         while let Some(message) = outgoing_rx.recv().await {
-            let json_message = match encode_server_message(message) {
+            let json_message = match encode(message) {
                 Ok(json_message) => json_message,
                 Err(err) => {
                     warn!("failed to serialize exec-server outbound message: {err}");
@@ -177,33 +196,18 @@ async fn run_connection(
         request_dispatch_mode,
     );
 
-    loop {
-        let has_request_tasks = dispatcher.has_tasks();
-        let event = tokio::select! {
-            result = dispatcher.join_next(), if has_request_tasks => {
-                if result == RequestTaskResult::ConnectionClosed {
-                    break;
-                }
-                continue;
-            }
-            _ = disconnected_rx.changed() => {
-                debug!("exec-server transport disconnected");
-                break;
-            }
-            event = incoming_rx.recv() => {
-                let Some(event) = event else {
-                    break;
-                };
-                event
-            }
-        };
-
+    while let Some(event) = dispatcher
+        .run_until_closed(incoming_rx.recv())
+        .await
+        .flatten()
+    {
         if !handler.is_session_attached() {
             debug!("exec-server connection evicted after session resume");
             break;
         }
 
         let result = match event {
+            JsonRpcConnectionEvent::Binary(_) => break, // Only the executor sends binary responses.
             JsonRpcConnectionEvent::MalformedMessage { reason } => {
                 dispatcher.handle_malformed_message(reason).await
             }
@@ -273,6 +277,7 @@ fn complete_queued_client_responses(
             JsonRpcConnectionEvent::Message(
                 JSONRPCMessage::Request(_) | JSONRPCMessage::Notification(_),
             )
+            | JsonRpcConnectionEvent::Binary(_)
             | JsonRpcConnectionEvent::QueuedRequest { .. }
             | JsonRpcConnectionEvent::MalformedMessage { .. }
             | JsonRpcConnectionEvent::Disconnected { .. } => continue,
@@ -360,6 +365,7 @@ mod tests {
                 capability_prewarm: Arc::new(tokio_util::task::AbortOnDropHandle::new(
                     tokio::spawn(async {}),
                 )),
+                file_read_io: super::FileReadIo::default(),
                 session_registry: SessionRegistry::new(telemetry.clone()),
                 runtime_paths,
                 telemetry,
@@ -573,6 +579,7 @@ mod tests {
                 ..super::ConnectionProcessor::new(test_runtime_paths())
             },
             crate::telemetry::ConnectionTransport::Stdio,
+            super::encode_server_message,
             /*executor_registration*/ None,
             /*direct_attachment*/ None,
         ));

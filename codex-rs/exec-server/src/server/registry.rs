@@ -153,11 +153,34 @@ pub(crate) fn build_router(account_plugin_access: bool) -> RpcRouter<ExecServerH
             Ok(response.map(|response| serde_json::json!(response)))
         },
     );
-    router.request(
+    router.request_with_id(
         FS_READ_FILE_METHOD,
-        |handler: Arc<ExecServerHandler>, params: WireFsReadFileParams| async move {
-            let params = params.try_into_request(resolve_filesystem_sandbox)?;
-            handler.fs_read_file(params).await
+        |handler: Arc<ExecServerHandler>, id, mut params: WireFsReadFileParams| {
+            // Reserve before dispatch so a following cancellation cannot overtake the read.
+            let stream = params
+                .stream_response
+                .then(|| handler.reserve_response_stream(id));
+            async move {
+                let check = params.check_config.take();
+                let params = params.try_into_request(resolve_filesystem_sandbox)?;
+                if let Some(stream) = stream {
+                    return handler.stream_file(stream?, params, check).await;
+                }
+                if check.is_some() {
+                    return Err(invalid_params(
+                        "checkConfig requires a streaming read".into(),
+                    ));
+                }
+                let response = handler.fs_read_file(params).await?;
+                Ok(Some(serde_json::json!(response)))
+            }
+        },
+    );
+    router.notification(
+        crate::rpc::binary_response::STREAM_CONTROL_METHOD,
+        |handler: Arc<ExecServerHandler>, control| async move {
+            handler.control_stream(control);
+            Ok(())
         },
     );
     router.request(

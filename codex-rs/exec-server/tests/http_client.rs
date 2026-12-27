@@ -1440,6 +1440,7 @@ impl JsonRpcPeer {
             request.id,
             InitializeResponse {
                 session_id: "session-1".to_string(),
+                checked_binary_file_read: false,
                 environment_info: None,
             },
         )

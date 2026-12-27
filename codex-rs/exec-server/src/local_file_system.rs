@@ -48,8 +48,8 @@ use crate::WalkError;
 use crate::WalkOptions;
 use crate::WalkOutcome;
 use crate::WriteFileOptions;
+use crate::fs_helper::FsHelperOpenMode;
 use crate::no_follow;
-use crate::protocol::FsOpenMode;
 use crate::regular_file;
 use crate::sandboxed_file_system::SandboxedFileSystem;
 
@@ -125,17 +125,31 @@ impl LocalFileSystem {
     pub(crate) async fn open_file(
         &self,
         path: &PathUri,
-        mode: FsOpenMode,
+        mode: FsHelperOpenMode,
         sandbox: Option<&FileSystemSandboxContext>,
     ) -> FileSystemResult<tokio::fs::File> {
         if let Some(sandbox) = sandbox {
             sandbox.validate_file_system_paths_for_current_host()?;
             let needs_sandbox = match mode {
-                FsOpenMode::Read => sandbox.should_read_from_sandbox(),
-                FsOpenMode::Replace => sandbox.should_write_into_sandbox(),
+                FsHelperOpenMode::Read | FsHelperOpenMode::ReadNoFollow => {
+                    sandbox.should_read_from_sandbox()
+                }
+                FsHelperOpenMode::Replace => sandbox.should_write_into_sandbox(),
             };
             if needs_sandbox {
-                return self.sandboxed()?.open_file(path, mode, Some(sandbox)).await;
+                let file = self
+                    .sandboxed()?
+                    .open_file(path, mode, Some(sandbox))
+                    .await?;
+                #[cfg(target_os = "linux")]
+                if mode == FsHelperOpenMode::ReadNoFollow {
+                    return crate::no_follow::verify_sandboxed_read(
+                        file,
+                        path.to_abs_path()?.as_path(),
+                    )
+                    .await;
+                }
+                return Ok(file);
             }
         }
         regular_file::open(path.to_abs_path()?.as_path(), mode).await
@@ -263,7 +277,9 @@ impl ExecutorFileSystem for LocalFileSystem {
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, u64> {
         Box::pin(async move {
-            let mut file = self.open_file(path, FsOpenMode::Replace, sandbox).await?;
+            let mut file = self
+                .open_file(path, FsHelperOpenMode::Replace, sandbox)
+                .await?;
             let mut written = 0_u64;
             while let Some(chunk) = contents.next().await {
                 let chunk = chunk?;
@@ -413,7 +429,7 @@ impl DirectFileSystem {
     ) -> FileSystemResult<tokio::fs::File> {
         reject_sandbox_context(sandbox)?;
         let path = path.to_abs_path()?;
-        regular_file::open(path.as_path(), FsOpenMode::Read).await
+        regular_file::open(path.as_path(), FsHelperOpenMode::Read).await
     }
 
     async fn canonicalize(

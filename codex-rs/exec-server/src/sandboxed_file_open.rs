@@ -3,6 +3,7 @@ use codex_sandboxing::SandboxExecRequest;
 use codex_utils_path_uri::PathUri;
 use tokio::io;
 
+use crate::fs_helper::FsHelperOpenMode;
 use crate::fs_helper::FsHelperOpenParams;
 use crate::fs_helper::FsHelperOpenResponse;
 use crate::fs_helper::FsHelperPayload;
@@ -18,14 +19,13 @@ use crate::fs_sandbox::reap_helper_after_response;
 use crate::fs_sandbox::spawn_command;
 #[cfg(unix)]
 use crate::fs_sandbox::wait_for_helper_output;
-use crate::protocol::FsOpenMode;
 use crate::rpc::internal_error;
 use crate::rpc::invalid_request;
 
 pub(crate) async fn open(
     command: SandboxExecRequest,
     path: PathUri,
-    mode: FsOpenMode,
+    mode: FsHelperOpenMode,
 ) -> Result<tokio::fs::File, JSONRPCErrorError> {
     let request = serde_json::to_vec(&FsHelperRequest::Open(FsHelperOpenParams { path, mode }))
         .map_err(|error| internal_error(format!("invalid fs sandbox helper request: {error}")))?;

@@ -795,6 +795,7 @@ where
             id,
             result: serde_json::to_value(InitializeResponse {
                 session_id: session_id.to_string(),
+                checked_binary_file_read: false,
                 environment_info: Some(EnvironmentInfo::local()),
             })?,
         }),

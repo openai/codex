@@ -32,6 +32,7 @@ use crate::protocol::FS_CLOSE_METHOD;
 use crate::protocol::FS_COPY_METHOD;
 use crate::protocol::FS_CREATE_DIRECTORY_METHOD;
 use crate::protocol::FS_OPEN_METHOD;
+use crate::protocol::FS_READ_FILE_METHOD;
 use crate::protocol::FS_REMOVE_METHOD;
 use crate::protocol::FS_WRITE_BLOCK_METHOD;
 use crate::protocol::FS_WRITE_FILE_METHOD;
@@ -41,6 +42,11 @@ use crate::protocol::INITIALIZED_METHOD;
 use crate::rpc::RpcCallError;
 use crate::rpc::RpcRouter;
 use crate::rpc::RpcServerOutboundMessage;
+use crate::rpc::binary_response::MAX_STREAMS;
+use crate::rpc::binary_response::STREAM_TIMEOUT;
+use crate::rpc::binary_response::finish_before;
+use crate::rpc::binary_response::wait_for_capacity;
+use crate::rpc::internal_error;
 use crate::rpc::invalid_request;
 use crate::rpc::method_not_found;
 use crate::rpc_server_requests::RpcServerRequestSender;
@@ -55,6 +61,7 @@ pub(super) struct RequestDispatcher {
     requests: RpcServerRequestSender,
     telemetry: ExecServerTelemetry,
     lanes: Option<RequestLanes>,
+    stream_tasks: Arc<Semaphore>,
     tasks: JoinSet<(RequestTaskResult, Option<WriteTarget>)>,
     initialized: bool,
 }
@@ -88,16 +95,41 @@ impl RequestDispatcher {
             requests,
             telemetry,
             lanes,
+            // Leave room for a rejection even when all active readers
+            // need credit or cancellation from this dispatcher.
+            stream_tasks: Arc::new(Semaphore::new(MAX_STREAMS + 1)),
             tasks: JoinSet::new(),
             initialized: false,
         }
     }
 
-    pub(super) fn has_tasks(&self) -> bool {
+    // A concurrent read can close the connection while an inline operation
+    // (even a protocol error) is waiting on the same full writer queue.
+    pub(super) async fn run_until_closed<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
+        let mut disconnected = self.disconnected_rx.clone();
+        tokio::pin!(work);
+        loop {
+            tokio::select! {
+                biased;
+                _ = disconnected.changed() => {
+                    debug!("exec-server transport disconnected");
+                    return None;
+                }
+                result = self.join_next(), if self.has_tasks() => {
+                    if result == RequestTaskResult::ConnectionClosed {
+                        return None;
+                    }
+                }
+                result = &mut work => return Some(result),
+            }
+        }
+    }
+
+    fn has_tasks(&self) -> bool {
         !self.tasks.is_empty()
     }
 
-    pub(super) async fn join_next(&mut self) -> RequestTaskResult {
+    async fn join_next(&mut self) -> RequestTaskResult {
         match self.tasks.join_next().await {
             Some(Ok((result, target))) => {
                 // A later write can already own this entry. Only remove a completed tail.
@@ -118,7 +150,7 @@ impl RequestDispatcher {
         }
     }
 
-    pub(super) async fn handle_malformed_message(&self, reason: String) -> RequestTaskResult {
+    pub(super) async fn handle_malformed_message(&mut self, reason: String) -> RequestTaskResult {
         warn!("ignoring malformed exec-server message: {reason}");
         if !self
             .send_error(RequestId::Integer(-1), invalid_request(reason))
@@ -130,14 +162,13 @@ impl RequestDispatcher {
         RequestTaskResult::Completed
     }
 
-    async fn send_error(&self, request_id: RequestId, error: JSONRPCErrorError) -> bool {
-        let mut disconnected = self.disconnected_rx.clone();
+    async fn send_error(&mut self, request_id: RequestId, error: JSONRPCErrorError) -> bool {
+        let outgoing = self.outgoing_tx.clone();
         let message = RpcServerOutboundMessage::Error { request_id, error };
-        tokio::select! {
-            biased;
-            _ = disconnected.changed() => false,
-            result = self.outgoing_tx.send(message) => result.is_ok(),
-        }
+        matches!(
+            self.run_until_closed(outgoing.send(message)).await,
+            Some(Ok(()))
+        )
     }
 
     pub(super) async fn handle_notification(
@@ -152,12 +183,9 @@ impl RequestDispatcher {
             );
             return RequestTaskResult::ConnectionClosed;
         };
-        let result = tokio::select! {
-            result = route(Arc::clone(&self.handler), notification) => result,
-            _ = self.disconnected_rx.changed() => {
-                debug!("exec-server transport disconnected while handling notification");
-                return RequestTaskResult::ConnectionClosed;
-            }
+        let notification = route(Arc::clone(&self.handler), notification);
+        let Some(result) = self.run_until_closed(notification).await else {
+            return RequestTaskResult::ConnectionClosed;
         };
         if let Err(error) = result {
             warn!("closing exec-server connection after protocol error: {error}");
@@ -254,6 +282,21 @@ impl RequestDispatcher {
         } else {
             None
         };
+        // WireFsReadFileParams accepts named or positional arguments. Only an
+        // explicit stream consumes a streaming slot. Buffered reads keep their lane.
+        let binary_response = method == FS_READ_FILE_METHOD
+            && request
+                .params
+                .as_ref()
+                .and_then(|params| params.get("streamResponse").or_else(|| params.get(3)))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+        let stream = binary_response.then(|| {
+            (
+                request.id.clone(),
+                tokio::time::Instant::now() + STREAM_TIMEOUT,
+            )
+        });
         let mutates_files = match method {
             // WireFsOpenParams accepts named or positional arguments and defaults to read.
             FS_OPEN_METHOD => {
@@ -286,8 +329,21 @@ impl RequestDispatcher {
                 method,
                 queued_at.elapsed().saturating_sub(route_setup_duration),
             );
+            // A request can wait for another stream to finish. Spend only
+            // the remaining budget on the producer and its terminal reply.
+            let produce = async {
+                let Some((id, deadline)) = &stream else {
+                    return route.await;
+                };
+                finish_before(*deadline, route).await.unwrap_or_else(|| {
+                    Some(RpcServerOutboundMessage::Error {
+                        request_id: id.clone(),
+                        error: internal_error("response stream timed out".into()),
+                    })
+                })
+            };
             let message = tokio::select! {
-                message = route.instrument(request_span.clone()) => message,
+                message = produce.instrument(request_span.clone()) => message,
                 _ = disconnected_rx.changed() => {
                     request_span.record("result", "disconnected");
                     telemetry.request_completed(
@@ -299,11 +355,18 @@ impl RequestDispatcher {
                     return RequestTaskResult::ConnectionClosed;
                 }
             };
-            let result = request_result(&message);
+            let result = request_result(method, &message);
             let response_sent = match message {
                 Some(message) => {
+                    let enqueue = async {
+                        if let Some((_, deadline)) = stream {
+                            enqueue_stream_reply(&outgoing_tx, message, deadline).await
+                        } else {
+                            outgoing_tx.send(message).await.is_ok()
+                        }
+                    };
                     let response_sent = tokio::select! {
-                        result = outgoing_tx.send(message) => result.is_ok(),
+                        sent = enqueue => sent,
                         _ = disconnected_rx.changed() => false,
                     };
                     if response_sent {
@@ -337,7 +400,25 @@ impl RequestDispatcher {
         };
         // Finish the handshake before concurrent requests can observe session state.
         if method == INITIALIZE_METHOD || !self.initialized {
-            return task.await;
+            return self
+                .run_until_closed(task)
+                .await
+                .unwrap_or(RequestTaskResult::ConnectionClosed);
+        }
+
+        if binary_response {
+            // The reader limit excludes malformed requests, failed opens
+            // and queued replies. Bound all tasks *before* spawning them so
+            // a peer that stops reading also stops dispatch.
+            let permit = Arc::clone(&self.stream_tasks).acquire_owned();
+            let Some(Ok(permit)) = self.run_until_closed(permit).await else {
+                return RequestTaskResult::ConnectionClosed;
+            };
+            self.tasks.spawn(async move {
+                let _permit = permit;
+                (task.await, None)
+            });
+            return RequestTaskResult::Completed;
         }
 
         // Reserve capacity for health checks and cleanup while ordinary requests are blocked.
@@ -465,12 +546,39 @@ pub(super) enum RequestTaskResult {
     ConnectionClosed,
 }
 
-fn request_result(message: &Option<RpcServerOutboundMessage>) -> &'static str {
+// The dispatcher holds a stream permit through the terminal reply. Never
+// enqueue a late success, even if the writer becomes ready on the same poll.
+async fn enqueue_stream_reply(
+    writer: &mpsc::Sender<RpcServerOutboundMessage>,
+    message: RpcServerOutboundMessage,
+    deadline: tokio::time::Instant,
+) -> bool {
+    let slot = tokio::select! {
+        biased;
+        // A producer that timed out may still report its error to a ready peer.
+        slot = wait_for_capacity(writer.reserve()) => slot,
+        () = tokio::time::sleep_until(deadline) => return false,
+    };
+    let Ok(Ok(slot)) = slot else {
+        return false;
+    };
+    if tokio::time::Instant::now() >= deadline
+        && matches!(message, RpcServerOutboundMessage::Response { .. })
+    {
+        return false;
+    }
+    slot.send(message);
+    true
+}
+
+fn request_result(method: &str, message: &Option<RpcServerOutboundMessage>) -> &'static str {
     match message {
+        None if method == FS_READ_FILE_METHOD => "canceled",
         Some(RpcServerOutboundMessage::Error { .. }) => "error",
         Some(
             RpcServerOutboundMessage::Request(_)
             | RpcServerOutboundMessage::Response { .. }
+            | RpcServerOutboundMessage::Binary(_)
             | RpcServerOutboundMessage::Notification(_),
         )
         | None => "success",

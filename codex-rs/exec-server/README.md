@@ -212,11 +212,43 @@ Filesystem mutations on the same connection run in arrival order, including
 `fs/close` can still run concurrently. Wait for a write to finish before reading
 back its contents.
 
-If the server receives any notification other than `initialized`, it replies
-with an error using request id `-1`.
-
 If the websocket connection closes, the server terminates any remaining managed
 processes for that client connection.
+
+## Binary RPC responses
+
+A method must explicitly support binary responses on this connection.
+Currently only [streaming `fs/readFile`](#streaming-an-fsreadfile-response)
+does. An unknown notification closes the connection, so check the capability
+before sending stream controls.
+
+Binary frames share the encrypted length framing with JSON-RPC messages.
+They carry the numeric ID of the request. Integers are big-endian.
+
+| Frame        | Tag | Request ID | Body length | Payload                                          |
+| ------------ | --- | ---------- | ----------- | ------------------------------------------------ |
+| First        | `0` | i64        | u64         | Up to 512 KiB, empty only for a zero-length body |
+| Continuation | `1` | i64        | Omitted     | 1 byte to 512 KiB                                |
+
+The receiver can forward each complete block. When the reader has spare
+slots, the sender starts at 8 KiB. Each following block matches the number
+of bytes already sent, up to 512 KiB. The sender switches to full blocks
+if a shorter one could require an extra window.
+For example, a single 8 MiB response already needs all 16 slots, so the
+sender uses full blocks throughout. Readers must accept any valid block size.
+
+Send `rpc/streamControl` with `{"consumed": id}` for each consumed block or
+`{"cancel": id}` to stop. Never reuse a stream ID on this connection, even
+after cancellation. Discard late frames and replies for canceled IDs.
+
+The writer queues at most 16 blocks across four readers. Each reader can send
+while it has fewer than `floor(16 / active readers)` unacknowledged blocks.
+Joining readers cannot recall blocks already sent. Allow up to 16 blocks per
+reader on receipt. A response times out after 30 seconds waiting for capacity or
+ten minutes total, including the final reply. If the reply cannot enter the
+shared writer queue in the remaining time (at most 30 seconds), the executor
+closes the connection. Require exactly the
+advertised length and a final JSON-RPC `null` result for success.
 
 ## API
 
@@ -259,15 +291,15 @@ executable bytes. Unstamped and legacy executors may omit it.
 
 Rust clients cache this metadata for the client's lifetime, including session
 resumption. If initialization omits it, the first metadata request fetches and
-caches `environment/info`.
+caches `environment/info`. The streaming capability is checked again on each
+connection, including after session resumption.
 
 ### `initialized`
 
 Handshake acknowledgement notification sent by the client after a successful
 `initialize` response.
 
-Params are currently ignored. Sending any other notification method is treated
-as an invalid request.
+The server ignores the parameters of this notification.
 
 ### `plugin/reconcile`
 
@@ -539,6 +571,49 @@ callers must convert them to `file:` URIs before sending requests:
 - `fs/readDirectory`
 - `fs/remove`
 - `fs/copy`
+
+### Streaming an `fs/readFile` response
+
+The default response is unchanged (`dataBase64`). To stream a file, check
+`checkedBinaryFileRead` on every `initialize` reply, including after a session resume.
+Only concurrent Noise connections advertise it. Ignore cached
+`environment/info` when selecting a transport. Older peers may ignore
+unknown fields and buffer the entire file. If the capability is absent, use
+legacy handles only if following symlinks is acceptable. Never retry a failed
+stream with a new open.
+
+Send `fs/readFile` with a fresh numeric ID, `path`, `sandbox`, `followSymlinks: false`
+and `streamResponse: true`. For the download, the executor opens a regular
+file once in the sandbox without following symlinks. It gets the length and
+first bytes from that descriptor and returns them together in a
+[binary response](#binary-rpc-responses).
+The executor fails the read if it detects a change in file length.
+
+A caller that needs executor-local settings to authorize the download can include
+`checkConfig` with the same fields as `environmentConfig/read`. Use this
+only on a connection that advertised `checkedBinaryFileRead`. Other
+versions may ignore a condition they do not understand.
+
+The executor resolves the file and `checkConfig.cwd` on its own filesystem
+and reads the requested config and requirements from the resolved directory.
+Supply a sandbox only if the caller has authorized the exact file assuming
+those projections are empty. The executor streams under that sandbox only
+when both names are unchanged, the file is under the sandbox working
+directory, the home directory matches and both projections are empty.
+
+Otherwise, including when the caller omitted the sandbox, the executor
+returns a single JSON result with `path`, `root` and `config`. It does not
+open the download stream or send binary file data. Settings discovery can
+itself read the requested file, for example `$CODEX_HOME/config.toml`.
+A failure to resolve paths or load settings is an error.
+
+The caller can evaluate those inputs and issue an authorized read on the
+same connection. In Rust, inspect `PendingFileRead::context` and consume
+the pending read with `open` after approval. It fails if the physical
+connection changes, including on session resume. Once a binary frame
+arrives, only the normal stream completion is valid.
+
+### File handles and sandboxing
 
 `fs/open.mode` is `read` (default) or `replace` (create or truncate for writing).
 Writable handles require `fileWriteStreaming`; `fs/writeBlock` writes a nonempty

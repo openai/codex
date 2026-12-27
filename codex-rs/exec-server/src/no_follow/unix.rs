@@ -173,13 +173,17 @@ pub(super) fn output_path(path: &Path) -> io::Result<PathBuf> {
 }
 
 pub(super) fn verify_output_path(file: &std::fs::File, path: &Path) -> io::Result<()> {
-    let (dir, leaf) = parent(path)?;
-    let named = statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
-    let bound = fstat(file)?;
-    if (named.st_dev, named.st_ino) != (bound.st_dev, bound.st_ino) {
+    if !is_named_file(file, path)? {
         return Err(super::invalid_output("output path was replaced"));
     }
     Ok(())
+}
+
+pub(super) fn is_named_file(file: &impl std::os::fd::AsFd, path: &Path) -> io::Result<bool> {
+    let (dir, leaf) = parent(path)?;
+    let named = statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
+    let bound = fstat(file)?;
+    Ok((named.st_dev, named.st_ino) == (bound.st_dev, bound.st_ino))
 }
 
 pub(super) fn open_output(path: &Path) -> io::Result<std::fs::File> {

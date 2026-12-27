@@ -28,6 +28,7 @@ use crate::WalkOutcome;
 use crate::WriteFileOptions;
 use crate::discover_v2::capability_discoveries::DiscoveryError;
 use crate::discover_v2::capability_locations::CapabilityLocation;
+use crate::fs_helper::FsHelperOpenMode;
 use crate::fs_helper::FsHelperPayload;
 use crate::fs_helper::FsHelperRequest;
 use crate::fs_sandbox::FileSystemSandboxRunner;
@@ -36,7 +37,6 @@ use crate::protocol::FsCopyParams;
 use crate::protocol::FsCreateDirectoryParams;
 use crate::protocol::FsGetMetadataBatchParams;
 use crate::protocol::FsGetMetadataParams;
-use crate::protocol::FsOpenMode;
 use crate::protocol::FsReadDirectoryParams;
 use crate::protocol::FsReadFileParams;
 use crate::protocol::FsRemoveParams;
@@ -86,7 +86,7 @@ impl SandboxedFileSystem {
     pub(crate) async fn open_file(
         &self,
         path: &PathUri,
-        mode: FsOpenMode,
+        mode: FsHelperOpenMode,
         sandbox: Option<&FileSystemSandboxContext>,
     ) -> FileSystemResult<tokio::fs::File> {
         let sandbox = require_platform_sandbox(sandbox)?;
@@ -372,7 +372,9 @@ impl ExecutorFileSystem for SandboxedFileSystem {
         sandbox: Option<&'a FileSystemSandboxContext>,
     ) -> ExecutorFileSystemFuture<'a, FileSystemReadStream> {
         Box::pin(async move {
-            let file = self.open_file(path, FsOpenMode::Read, sandbox).await?;
+            let file = self
+                .open_file(path, FsHelperOpenMode::Read, sandbox)
+                .await?;
             Ok(FileSystemReadStream::new(ReaderStream::with_capacity(
                 file,
                 FILE_READ_CHUNK_SIZE,

@@ -43,6 +43,19 @@ pub(crate) struct NoiseOutboundMessage {
     pub(crate) trace: Option<W3cTraceContext>,
 }
 
+impl NoiseOutboundMessage {
+    pub(crate) fn json_rpc(message: JSONRPCMessage) -> Result<Self, ExecServerError> {
+        let framed = frame_jsonrpc_message(&message)?;
+        let trace = match message {
+            JSONRPCMessage::Request(request) => request.trace,
+            JSONRPCMessage::Notification(_)
+            | JSONRPCMessage::Response(_)
+            | JSONRPCMessage::Error(_) => None,
+        };
+        Ok(NoiseOutboundMessage { framed, trace })
+    }
+}
+
 /// Adapts complete Noise payloads to one owner without adding an inbound queue.
 /// Decoding is synchronous so execution spans begin before queue admission.
 pub(crate) trait NoiseStreamHandler: Clone + Send + 'static {
@@ -59,7 +72,7 @@ pub(crate) trait NoiseStreamHandler: Clone + Send + 'static {
 
 impl NoiseStreamHandler for ConnectionProcessor {
     type Incoming = JsonRpcConnectionEvent;
-    type Outgoing = JSONRPCMessage;
+    type Outgoing = crate::rpc::RpcServerOutboundMessage;
 
     fn decode(payload: Bytes) -> Result<Self::Incoming, ExecServerError> {
         let event = JsonRpcConnectionEvent::message(serde_json::from_slice(&payload)?);
@@ -77,14 +90,14 @@ impl NoiseStreamHandler for ConnectionProcessor {
     }
 
     fn encode(message: Self::Outgoing) -> Result<NoiseOutboundMessage, ExecServerError> {
-        let framed = frame_jsonrpc_message(&message)?;
-        let trace = match message {
-            JSONRPCMessage::Request(request) => request.trace,
-            JSONRPCMessage::Notification(_)
-            | JSONRPCMessage::Response(_)
-            | JSONRPCMessage::Error(_) => None,
-        };
-        Ok(NoiseOutboundMessage { framed, trace })
+        if let crate::rpc::RpcServerOutboundMessage::Binary(frame) = message {
+            return Ok(NoiseOutboundMessage {
+                framed: frame.encode(),
+                trace: None,
+            });
+        }
+        let message = crate::rpc::encode_server_message(message)?;
+        NoiseOutboundMessage::json_rpc(message)
     }
 
     async fn run_connection(

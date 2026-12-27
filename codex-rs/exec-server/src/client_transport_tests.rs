@@ -384,6 +384,7 @@ async fn deferred_noise_connection(early_socket: EarlySocket, early_requests: us
             id: request.id.clone(),
             result: serde_json::to_value(InitializeResponse {
                 session_id: "session".to_string(),
+                checked_binary_file_read: false,
                 environment_info: None,
             })?,
         });

@@ -37,7 +37,6 @@ use crate::noise_channel::NoiseChannelPublicKey;
 use crate::noise_channel::NoiseTransport;
 use crate::noise_channel::noise_channel_prologue;
 use crate::noise_relay::message_framing::ClientJsonRpcMessageDecoder;
-use crate::noise_relay::message_framing::JsonRpcMessageDecoder;
 use crate::noise_relay::message_framing::NOISE_RECORD_PLAINTEXT_LEN;
 use crate::noise_relay::message_framing::frame_jsonrpc_message;
 use crate::noise_relay::ordered_ciphertext::OrderedCiphertextFrames;
@@ -316,7 +315,7 @@ where
         let mut websocket = websocket.peekable();
         let mut next_outbound_seq = 0u32;
         let mut inbound_ciphertexts = OrderedCiphertextFrames::default();
-        let mut inbound_decoder = JsonRpcMessageDecoder::client();
+        let mut inbound_decoder = ClientJsonRpcMessageDecoder::default();
         let mut keepalive = tokio::time::interval_at(
             tokio::time::Instant::now() + WEBSOCKET_KEEPALIVE_INTERVAL,
             WEBSOCKET_KEEPALIVE_INTERVAL,
@@ -763,15 +762,10 @@ async fn receive_data(
             ExecServerError::Protocol(format!("Noise relay decryption failed: {error}"))
         })?;
 
-        // The authenticated byte stream can carry partial or multiple JSON-RPC
+        // The authenticated byte stream can carry partial or multiple application
         // messages; emit only complete, successfully parsed messages.
         for message in decoder.push(&plaintext)? {
-            send_incoming_event(
-                incoming_tx,
-                JsonRpcConnectionEvent::message(message),
-                delivery_deadline,
-            )
-            .await?;
+            send_incoming_event(incoming_tx, message, delivery_deadline).await?;
         }
     }
     Ok(())

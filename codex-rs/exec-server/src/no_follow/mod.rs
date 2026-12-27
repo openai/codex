@@ -93,6 +93,28 @@ pub(crate) fn open_file(path: &Path) -> io::Result<std::fs::File> {
     imp::open_file_sync(path)
 }
 
+/// A Linux read-only bind mount can present a link target as an ordinary
+/// file inside the helper. Check the returned descriptor against the host
+/// name without following any component. Never reopen the file on the host.
+#[cfg(target_os = "linux")]
+pub(crate) async fn verify_sandboxed_read(
+    file: tokio::fs::File,
+    path: &Path,
+) -> io::Result<tokio::fs::File> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        if !unix::is_named_file(&file, &path)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "file path was replaced",
+            ));
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 pub(crate) async fn write_file(path: &Path, contents: Vec<u8>) -> io::Result<()> {
     imp::write_file(path.to_path_buf(), contents).await
 }

@@ -43,6 +43,7 @@ async fn config_read_timeout_keeps_stdio_connection_usable() {
             id: initialize.id,
             result: serde_json::to_value(InitializeResponse {
                 session_id: "config-timeout".to_string(),
+                checked_binary_file_read: false,
                 environment_info: None,
             })
             .expect("initialize response should serialize"),

@@ -116,7 +116,27 @@ impl FsHelperRequest {
 pub(crate) struct FsHelperOpenParams {
     pub(crate) path: PathUri,
     #[serde(default)]
-    pub(crate) mode: FsOpenMode,
+    pub(crate) mode: FsHelperOpenMode,
+}
+
+// This is private to the sandbox helper. Never extend the remote fs/open
+// request with a restriction that an older executor could silently ignore.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum FsHelperOpenMode {
+    #[default]
+    Read,
+    ReadNoFollow,
+    Replace,
+}
+
+impl From<FsOpenMode> for FsHelperOpenMode {
+    fn from(mode: FsOpenMode) -> Self {
+        match mode {
+            FsOpenMode::Read => Self::Read,
+            FsOpenMode::Replace => Self::Replace,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -139,8 +139,8 @@ impl NoiseStreamHandler for NotifyingProcessor {
 
     fn encode(mut message: Self::Outgoing) -> Result<NoiseOutboundMessage, ExecServerError> {
         // Advertise the stable contract implemented by this test executor.
-        if let codex_exec_server_protocol::JSONRPCMessage::Response(response) = &mut message
-            && let Some(info) = response.result.get_mut("environmentInfo")
+        if let crate::rpc::RpcServerOutboundMessage::Response { result, .. } = &mut message
+            && let Some(info) = result.get_mut("environmentInfo")
         {
             info["executorVersion"] = serde_json::json!("0.164.0");
         }
@@ -1116,6 +1116,86 @@ async fn controlled_rpc() -> Result<ControlledRpc> {
     })
 }
 
+#[tokio::test]
+async fn checked_binary_file_reads_follow_the_resumed_transport() -> Result<()> {
+    use crate::client::NoiseInitializeContext;
+    use crate::connection::JsonRpcConnectionEvent;
+    use crate::protocol::EnvironmentInfo;
+    use crate::rpc::RpcClient;
+    use codex_exec_server_protocol::JSONRPCMessage;
+    use codex_exec_server_protocol::JSONRPCResponse;
+
+    let original = controlled_rpc().await?;
+    // Environment info outlives an individual connection. A cached or echoed
+    // capability in that object must never enable frames on a new transport.
+    let mut info = serde_json::to_value(EnvironmentInfo::local())?;
+    info["capabilities"]["checkedBinaryFileRead"] = true.into();
+    let cached: EnvironmentInfo = serde_json::from_value(info.clone())?;
+    original
+        .client
+        .inner
+        .environment_info
+        .set(Arc::new(cached))
+        .expect("seed legacy metadata");
+    let metadata = original.client.environment_info().await?;
+    assert!(
+        serde_json::to_value(metadata.as_ref())?["capabilities"]
+            .get("checkedBinaryFileRead")
+            .is_none()
+    );
+
+    for (use_noise, mut result, expected) in [
+        (
+            true,
+            serde_json::json!({"checkedBinaryFileRead": true}),
+            true,
+        ),
+        // An earlier binary reader could silently ignore the config check.
+        (true, serde_json::json!({"binaryFileRead": true}), false),
+        (true, serde_json::json!({"environmentInfo": info}), false),
+        (
+            false,
+            serde_json::json!({"checkedBinaryFileRead": true}),
+            false,
+        ),
+    ] {
+        result["sessionId"] = "controlled-session".into();
+        let (connection, mut requests, responses) = controlled_connection();
+        let (rpc, _events) = RpcClient::new(connection);
+        let options = crate::client_api::ExecServerClientConnectOptions {
+            resume_session_id: Some("controlled-session".to_owned()),
+            ..Default::default()
+        };
+        let context = use_noise.then(|| NoiseInitializeContext {
+            executor_registration_id: "registration".to_owned(),
+            span: tracing::Span::none(),
+            timeout_for_error: options.initialize_timeout,
+        });
+        let init = original
+            .client
+            .initialize_rpc(&rpc, options, context, /*registry_retry_attempt*/ None);
+        tokio::pin!(init);
+        assert!(futures::poll!(init.as_mut()).is_pending());
+        let Some(JSONRPCMessage::Request(request)) = requests.recv().await else {
+            anyhow::bail!("expected initialize request");
+        };
+        responses
+            .send(JsonRpcConnectionEvent::message(JSONRPCMessage::Response(
+                JSONRPCResponse {
+                    id: request.id,
+                    result,
+                },
+            )))
+            .await?;
+        init.await?;
+        assert_eq!(
+            rpc.checked_binary_file_read.load(Ordering::Acquire),
+            expected
+        );
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum BusyResume {
     Detach,
@@ -1240,6 +1320,91 @@ async fn busy_noise_resume(
         }
     }
     assert!(requests.is_empty());
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum QueuedRead {
+    RetireBeforeOpen,
+    RetireBeforeData,
+    RetireBeforeEof,
+    Disconnect,
+}
+
+#[test_case(QueuedRead::RetireBeforeOpen; "before open")]
+#[test_case(QueuedRead::RetireBeforeData; "before data")]
+#[test_case(QueuedRead::RetireBeforeEof; "before eof")]
+#[test_case(QueuedRead::Disconnect; "ordinary disconnect")]
+#[tokio::test]
+async fn queued_binary_read_on_executor_replacement(scenario: QueuedRead) -> Result<()> {
+    use crate::FileSystemSandboxContext;
+    use crate::connection::JsonRpcConnectionEvent;
+    use crate::rpc::binary_response::BinaryFrame;
+    use codex_exec_server_protocol::JSONRPCMessage;
+    use codex_exec_server_protocol::JSONRPCResponse;
+    use codex_exec_server_protocol::RequestId;
+    use codex_protocol::models::PermissionProfile;
+    use futures::TryStreamExt;
+
+    let mut rpc = controlled_rpc().await?;
+    let transport = rpc.client.rpc_client_without_recovery()?;
+    transport
+        .checked_binary_file_read
+        .store(true, Ordering::Release);
+    let path = "file:///queued".parse()?;
+    let sandbox = FileSystemSandboxContext::from_permission_profile(
+        PermissionProfile::read_only(),
+        "file:///".parse()?,
+    );
+    let open = rpc.client.fs_read_file_stream(&path, &sandbox);
+    tokio::pin!(open);
+    assert!(futures::poll!(open.as_mut()).is_pending());
+    let Some(JSONRPCMessage::Request(request)) = rpc.requests.recv().await else {
+        anyhow::bail!("expected file read");
+    };
+    let RequestId::Integer(id) = request.id else {
+        anyhow::bail!("expected numeric request id");
+    };
+    let data = Bytes::from_static(b"queued");
+    rpc.responses
+        .send(JsonRpcConnectionEvent::Binary(BinaryFrame {
+            id,
+            content_length: Some(data.len() as u64),
+            data: data.clone(),
+        }))
+        .await?;
+    rpc.responses
+        .send(JsonRpcConnectionEvent::message(JSONRPCMessage::Response(
+            JSONRPCResponse {
+                id: request.id,
+                result: serde_json::Value::Null,
+            },
+        )))
+        .await?;
+    // The reader has received both frames and removed the pending request.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while transport.pending_request_count().await != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    if matches!(scenario, QueuedRead::Disconnect) {
+        transport.close_transport().await;
+        let mut stream = open.await?.expect("streaming enabled").stream;
+        assert_eq!(stream.try_next().await?, Some(data));
+        assert_eq!(stream.try_next().await?, None);
+    } else if matches!(scenario, QueuedRead::RetireBeforeOpen) {
+        rpc.client.inner.retire(EXECUTOR_REPLACED).await;
+        assert!(matches!(open.await, Err(ExecServerError::Disconnected(_))));
+    } else {
+        let mut stream = open.await?.expect("streaming enabled").stream;
+        if matches!(scenario, QueuedRead::RetireBeforeEof) {
+            assert_eq!(stream.try_next().await?, Some(data));
+        }
+        rpc.client.inner.retire(EXECUTOR_REPLACED).await;
+        let error = stream.try_next().await.expect_err("executor replaced");
+        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionAborted);
+    }
     Ok(())
 }
 
@@ -1502,5 +1667,85 @@ async fn late_recovery_callback_cannot_overwrite_retirement() -> Result<()> {
         *state.borrow_and_update(),
         EnvironmentConnectionState::Disconnected
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn approved_file_read_never_crosses_a_reconnect() -> Result<()> {
+    use crate::CheckedFileRead;
+    use crate::EnvironmentConfigReadParams;
+    use crate::FileSystemSandboxContext;
+    use crate::connection::JsonRpcConnectionEvent;
+    use codex_exec_server_protocol::JSONRPCMessage;
+    use codex_exec_server_protocol::JSONRPCResponse;
+    use codex_protocol::models::PermissionProfile;
+
+    let mut original = controlled_rpc().await?;
+    let replacement = controlled_rpc().await?;
+    for peer in [&original, &replacement] {
+        peer.client
+            .rpc_client_without_recovery()?
+            .checked_binary_file_read
+            .store(true, Ordering::Release);
+    }
+    let sandbox = FileSystemSandboxContext::from_permission_profile(
+        PermissionProfile::read_only(),
+        "file:///workspace".parse()?,
+    );
+    let path = "file:///workspace/file".parse()?;
+    let check = original.client.fs_read_file_stream_checked(
+        &path,
+        EnvironmentConfigReadParams {
+            cwd: sandbox.cwd.clone(),
+            config_paths: Vec::new(),
+            requirements_paths: Vec::new(),
+        },
+        /*sandbox*/ None,
+    );
+    tokio::pin!(check);
+    assert!(futures::poll!(check.as_mut()).is_pending());
+    let Some(JSONRPCMessage::Request(request)) = original.requests.recv().await else {
+        anyhow::bail!("expected a checked file read");
+    };
+    let empty = serde_json::json!({"layers": [], "cloudInsertionIndex": 0});
+    original
+        .responses
+        .send(JsonRpcConnectionEvent::message(JSONRPCMessage::Response(
+            JSONRPCResponse {
+                id: request.id,
+                result: serde_json::json!({
+                    "path": path,
+                    "root": sandbox.cwd,
+                    "config": {"codexHomeDir": sandbox.cwd, "config": empty, "requirements": empty}
+                }),
+            },
+        )))
+        .await?;
+    let Some(CheckedFileRead::NeedsPolicy(pending)) = check.await? else {
+        anyhow::bail!("expected policy inputs before approval");
+    };
+
+    // Keep both transports alive. The resumed session also supports streams,
+    // but it did not provide the settings used to grant this read.
+    let resumed = replacement.client.rpc_client_without_recovery()?;
+    original
+        .client
+        .inner
+        .connection
+        .lock()
+        .unwrap()
+        .set_status(ConnectionStatus::Connected(resumed));
+    let approved = pending.open(&sandbox);
+    tokio::pin!(approved);
+    let result = futures::poll!(approved);
+    assert!(
+        replacement.requests.is_empty(),
+        "stale authorization sent to the replacement"
+    );
+    assert!(original.requests.is_empty());
+    assert!(matches!(
+        result,
+        std::task::Poll::Ready(Err(ExecServerError::Disconnected(_)))
+    ));
     Ok(())
 }

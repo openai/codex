@@ -35,6 +35,9 @@ use crate::client_telemetry::record_client_request;
 use crate::connection::JsonRpcConnection;
 use crate::connection::JsonRpcConnectionEvent;
 use crate::connection::JsonRpcTransport;
+use crate::rpc::binary_response::BinaryFrame;
+use crate::rpc::binary_response::MAX_STREAMS;
+use crate::rpc::binary_response::wait_for_capacity;
 use crate::rpc_server_requests::RpcServerRequestSender;
 use crate::rpc_timing::RpcCompletion;
 
@@ -57,7 +60,7 @@ pub(crate) enum RpcCallError {
     Server(JSONRPCErrorError),
     /// The executor did not return a response before the caller's deadline.
     TimedOut { method: String, timeout: Duration },
-    /// The client already has the maximum number of regular RPC calls in flight.
+    /// The client has no more admission slots for this kind of request.
     PendingRequestLimitExceeded { limit: usize },
 }
 
@@ -65,7 +68,12 @@ pub(crate) enum RpcCallError {
 mod pending_request;
 use pending_request::PendingRequestGuard;
 
-type PendingRequest = oneshot::Sender<RpcCompletion>;
+pub(crate) mod binary_response;
+
+struct PendingRequest {
+    response: oneshot::Sender<RpcCompletion>,
+    frames: Option<mpsc::Sender<BinaryFrame>>,
+}
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 type RequestRoute<S> = Box<
     dyn Fn(Arc<S>, JSONRPCRequest) -> BoxFuture<Option<RpcServerOutboundMessage>> + Send + Sync,
@@ -113,6 +121,7 @@ impl Drop for RpcInboundRequestGuard {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RpcServerOutboundMessage {
+    Binary(BinaryFrame),
     Request(JSONRPCRequest),
     Response {
         request_id: RequestId,
@@ -142,6 +151,15 @@ impl RpcNotificationSender {
 
     pub(crate) fn request_sender(&self) -> RpcServerRequestSender {
         self.requests.clone()
+    }
+
+    async fn binary_frame(&self, frame: BinaryFrame) -> Result<(), JSONRPCErrorError> {
+        wait_for_capacity(
+            self.outgoing_tx
+                .send(RpcServerOutboundMessage::Binary(frame)),
+        )
+        .await?
+        .map_err(|_| internal_error("RPC connection closed".into()))
     }
 
     pub(crate) async fn response(
@@ -303,7 +321,10 @@ where
         self.notification_routes.insert(
             method,
             Box::new(move |state, notification| {
-                let params = decode_notification_params::<P>(notification.params)
+                // The dispatcher logs this error. Serde may include the supplied
+                // value, so identify the route by its registered name only.
+                let params = decode_params::<P>(notification.params)
+                    .map_err(|_| format!("invalid parameters for {method}"))
                     .map(|params| handler(state, params));
                 Box::pin(async move {
                     let handler = match params {
@@ -334,6 +355,9 @@ struct MissingWatch {
 }
 
 pub(crate) struct RpcClient {
+    // EnvironmentInfo is cached for the lifetime of the session, but only
+    // the peer on this particular connection may opt in to binary frames.
+    pub(crate) checked_binary_file_read: AtomicBool,
     missing_watch: Arc<StdMutex<MissingWatch>>,
     metrics: Option<MetricsClient>,
     write_tx: mpsc::Sender<JSONRPCMessage>,
@@ -345,6 +369,7 @@ pub(crate) struct RpcClient {
     disconnected_rx: watch::Receiver<bool>,
     closed: Arc<AtomicBool>,
     shared_call_slots: Semaphore,
+    stream_slots: Arc<Semaphore>,
     cleanup_call_slots: Semaphore,
     next_request_id: AtomicI64,
     transport_tasks: Vec<JoinHandle<()>>,
@@ -376,6 +401,19 @@ impl RpcClient {
                     break None;
                 };
                 match event {
+                    JsonRpcConnectionEvent::Binary(frame) => {
+                        let id = RequestId::Integer(frame.id);
+                        let mut calls = pending_for_reader
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        // Late frames after cancellation can be discarded. Never block the
+                        // connection reader on an abandoned or over-window stream.
+                        if let Some(tx) = calls.get(&id).and_then(|call| call.frames.as_ref())
+                            && tx.try_send(frame).is_err()
+                        {
+                            calls.remove(&id);
+                        }
+                    }
                     JsonRpcConnectionEvent::Message(JSONRPCMessage::Notification(notification))
                         if notification.method == crate::protocol::FS_MISSING_CHANGED_METHOD =>
                     {
@@ -446,6 +484,7 @@ impl RpcClient {
 
         (
             Self {
+                checked_binary_file_read: AtomicBool::new(false),
                 metrics: codex_otel::global(),
                 missing_watch,
                 write_tx,
@@ -454,6 +493,7 @@ impl RpcClient {
                 disconnected_rx,
                 closed,
                 shared_call_slots: Semaphore::new(MAX_IN_FLIGHT_REGULAR_CALLS),
+                stream_slots: Arc::new(Semaphore::new(MAX_STREAMS)),
                 cleanup_call_slots: Semaphore::new(RESERVED_CLEANUP_CALLS),
                 next_request_id: AtomicI64::new(1),
                 transport_tasks,
@@ -728,18 +768,11 @@ impl RpcClient {
             .await
     }
 
-    async fn call_inner<P, T>(
+    fn register(
         &self,
-        method: &str,
-        params: &P,
-        call_timeout: RpcCallTimeout,
-        trace_fallback: Option<W3cTraceContext>,
-    ) -> Result<T, RpcCallError>
-    where
-        P: Serialize,
-        T: DeserializeOwned,
-    {
-        let request_id = RequestId::Integer(self.next_request_id.fetch_add(1, Ordering::SeqCst));
+        request_id: &RequestId,
+        frames: Option<mpsc::Sender<BinaryFrame>>,
+    ) -> Result<oneshot::Receiver<RpcCompletion>, RpcCallError> {
         let (response_tx, response_rx) = oneshot::channel();
         {
             let mut pending = self
@@ -752,9 +785,31 @@ impl RpcClient {
             if self.closed.load(Ordering::Acquire) || *self.disconnected_rx.borrow() {
                 return Err(RpcCallError::Closed);
             }
-            pending.insert(request_id.clone(), response_tx);
+            pending.insert(
+                request_id.clone(),
+                PendingRequest {
+                    response: response_tx,
+                    frames,
+                },
+            );
         }
 
+        Ok(response_rx)
+    }
+
+    async fn call_inner<P, T>(
+        &self,
+        method: &str,
+        params: &P,
+        call_timeout: RpcCallTimeout,
+        trace_fallback: Option<W3cTraceContext>,
+    ) -> Result<T, RpcCallError>
+    where
+        P: Serialize,
+        T: DeserializeOwned,
+    {
+        let request_id = RequestId::Integer(self.next_request_id.fetch_add(1, Ordering::SeqCst));
+        let response_rx = self.register(&request_id, /*frames*/ None)?;
         let _pending = PendingRequestGuard {
             pending: &self.pending,
             request_id: request_id.clone(),
@@ -773,18 +828,13 @@ impl RpcClient {
         serde_json::from_value(response).map_err(RpcCallError::Json)
     }
 
-    // Sending and waiting are independent of P and T, so share this future
-    // across typed calls. Register and serialize in call_inner in that order:
-    // a disconnected client must still take precedence over a serialization error.
-    async fn send_request_and_wait(
+    async fn enqueue(
         &self,
         method: &str,
         request_id: RequestId,
         params: Value,
-        response_rx: oneshot::Receiver<RpcCompletion>,
-        call_timeout: RpcCallTimeout,
         trace_fallback: Option<W3cTraceContext>,
-    ) -> Result<Value, RpcCallError> {
+    ) -> Result<(), RpcCallError> {
         let enqueue_started = Instant::now();
         if self
             .write_tx
@@ -809,6 +859,23 @@ impl RpcClient {
             outgoing_queue_depth = self.write_tx.max_capacity() - self.write_tx.capacity(),
             outgoing_queue_capacity = self.write_tx.max_capacity(),
         );
+        Ok(())
+    }
+
+    // Sending and waiting are independent of P and T, so share this future
+    // across typed calls. Register and serialize in call_inner in that order:
+    // a disconnected client must still take precedence over a serialization error.
+    async fn send_request_and_wait(
+        &self,
+        method: &str,
+        request_id: RequestId,
+        params: Value,
+        response_rx: oneshot::Receiver<RpcCompletion>,
+        call_timeout: RpcCallTimeout,
+        trace_fallback: Option<W3cTraceContext>,
+    ) -> Result<Value, RpcCallError> {
+        self.enqueue(method, request_id, params, trace_fallback)
+            .await?;
         // Do not race in-flight requests directly against the transport-close
         // watch value. The connection reader receives JSON-RPC messages and
         // the terminal disconnect event on one ordered queue, then drains any
@@ -860,6 +927,9 @@ pub(crate) fn encode_server_message(
     message: RpcServerOutboundMessage,
 ) -> Result<JSONRPCMessage, serde_json::Error> {
     match message {
+        RpcServerOutboundMessage::Binary(_) => Err(serde::ser::Error::custom(
+            "binary response requires Noise transport",
+        )),
         RpcServerOutboundMessage::Request(request) => Ok(JSONRPCMessage::Request(request)),
         RpcServerOutboundMessage::Response { request_id, result } => {
             Ok(JSONRPCMessage::Response(JSONRPCResponse {
@@ -934,13 +1004,6 @@ where
     decode_params(params).map_err(|err| invalid_params(err.to_string()))
 }
 
-fn decode_notification_params<P>(params: Option<Value>) -> Result<P, String>
-where
-    P: DeserializeOwned,
-{
-    decode_params(params).map_err(|err| err.to_string())
-}
-
 fn decode_params<P>(params: Option<Value>) -> Result<P, serde_json::Error>
 where
     P: DeserializeOwned,
@@ -971,7 +1034,7 @@ async fn handle_server_message(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&id)
             {
-                let _ = pending.send(RpcCompletion::new(Ok(result)));
+                let _ = pending.response.send(RpcCompletion::new(Ok(result)));
             }
         }
         JSONRPCMessage::Error(JSONRPCError { id, error }) => {
@@ -980,7 +1043,9 @@ async fn handle_server_message(
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&id)
             {
-                let _ = pending.send(RpcCompletion::new(Err(RpcCallError::Server(error))));
+                let _ = pending
+                    .response
+                    .send(RpcCompletion::new(Err(RpcCallError::Server(error))));
             }
         }
         JSONRPCMessage::Notification(notification) => {
@@ -1013,7 +1078,9 @@ fn drain_pending(pending: &StdMutex<HashMap<RequestId, PendingRequest>>) {
             .collect::<Vec<_>>()
     };
     for pending in pending {
-        let _ = pending.send(RpcCompletion::new(Err(RpcCallError::Closed)));
+        let _ = pending
+            .response
+            .send(RpcCompletion::new(Err(RpcCallError::Closed)));
     }
 }
 
@@ -1051,6 +1118,30 @@ mod tests {
     use crate::connection::JsonRpcConnection;
     use crate::connection::JsonRpcConnectionEvent;
     use crate::connection::JsonRpcTransport;
+    use crate::rpc::binary_response::BinaryFrame;
+
+    #[tokio::test(start_paused = true)]
+    async fn binary_frame_times_out_behind_a_queued_reply() {
+        let (tx, _rx) = mpsc::channel(/*buffer*/ 1);
+        let notifications = RpcNotificationSender::new(tx);
+        notifications
+            .response(RequestId::Integer(1), serde_json::Value::Null)
+            .await
+            .expect("fill the writer queue");
+
+        let send = notifications.binary_frame(BinaryFrame {
+            id: 2,
+            content_length: Some(0),
+            data: Default::default(),
+        });
+        let start = tokio::time::Instant::now();
+        let error = timeout(Duration::from_secs(31), send)
+            .await
+            .expect("queue wait must respect the stream stall timeout")
+            .expect_err("writer is still full");
+        assert_eq!(error.message, "response stream stalled");
+        assert!(start.elapsed() >= Duration::from_secs(30));
+    }
 
     #[tokio::test]
     async fn best_effort_notifications_preserve_outbound_control_capacity() {

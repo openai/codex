@@ -99,7 +99,7 @@ impl NoiseStreamHandler for EchoMessages {
     }
 
     fn encode(message: Self::Outgoing) -> Result<NoiseOutboundMessage, ExecServerError> {
-        ConnectionProcessor::encode(message)
+        NoiseOutboundMessage::json_rpc(message)
     }
 
     async fn run_connection(
@@ -122,7 +122,7 @@ struct ObservedRegistration(
 
 impl NoiseStreamHandler for ObservedRegistration {
     type Incoming = JsonRpcConnectionEvent;
-    type Outgoing = JSONRPCMessage;
+    type Outgoing = <ConnectionProcessor as NoiseStreamHandler>::Outgoing;
 
     fn decode(payload: bytes::Bytes) -> Result<Self::Incoming, ExecServerError> {
         ConnectionProcessor::decode(payload)

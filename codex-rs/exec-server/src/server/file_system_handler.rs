@@ -137,10 +137,11 @@ impl FileSystemHandler {
         registration: FileOpenRegistration,
     ) -> Result<FsOpenResponse, JSONRPCErrorError> {
         let handle_id = registration
-            .open(
-                self.file_system
-                    .open_file(&params.path, params.mode, params.sandbox.as_ref()),
-            )
+            .open(self.file_system.open_file(
+                &params.path,
+                params.mode.into(),
+                params.sandbox.as_ref(),
+            ))
             .await
             .map_err(map_fs_error)?;
         Ok(FsOpenResponse { handle_id })
