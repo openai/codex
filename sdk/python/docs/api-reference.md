@@ -1228,6 +1228,10 @@ from openai_codex import (
 ```
 
 When a turn fails, sync and async `run()` calls raise `TurnFailedError`.
+The low-level `CodexClient.stream_text()` and `AsyncCodexClient.stream_text()`
+methods raise the same exception during iteration. Wrap the `for` or `async for`
+loop in `try` because a turn can fail before the first delta or after partial output.
+
 Catch `TurnFailedError` before its base classes, `CodexError` and `RuntimeError`,
 to handle turn failures separately. The exception's `error` attribute holds
 the server's `TurnError` or `None` if the server omitted it. When present,

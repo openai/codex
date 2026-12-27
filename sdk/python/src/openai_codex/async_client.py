@@ -12,7 +12,7 @@ from typing import AsyncIterator, Callable, ParamSpec, Sequence, TypeVar
 
 from pydantic import BaseModel
 
-from . import _initialize_metadata
+from . import _initialize_metadata, _run
 from ._goal import _GoalOperationState
 from ._mcp_status import McpServerStatusPage
 from ._message_router import LoginCompletion, _TurnRegistration, _TurnSubscription
@@ -682,7 +682,7 @@ class AsyncCodexClient:
         text: str,
         params: V2TurnStartParams | JsonObject | None = None,
     ) -> AsyncIterator[AgentMessageDeltaNotification]:
-        """Stream text deltas from one turn without monopolizing the event loop."""
+        """Yield agent-message deltas and raise TurnFailedError if the turn fails."""
         started, registration = await self._start_turn(thread_id, text, params, for_handle=False)
         turn_id = started.turn.id
         with registration.consume_async() as subscription:
@@ -690,5 +690,6 @@ class AsyncCodexClient:
                 event = await subscription.next_async()
                 if delta := _turn_delta(event, turn_id):
                     yield delta
-                elif _turn_completion(event, turn_id):
+                elif completed := _turn_completion(event, turn_id):
+                    _run._raise_for_failed_turn(completed.turn)
                     break

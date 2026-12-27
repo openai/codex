@@ -19,6 +19,7 @@ from typing import IO, Callable, Generator, Iterator, Literal, Sequence, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from . import _run
 from ._agents import AgentDefinition, agent_cache_dir, thread_agent_overrides, write_agent_configs
 from ._goal import _GoalOperationState
 from ._initialize_metadata import _split_user_agent
@@ -1452,7 +1453,7 @@ class CodexClient:
         text: str,
         params: V2TurnStartParams | JsonObject | None = None,
     ) -> Iterator[AgentMessageDeltaNotification]:
-        """Start a text turn and yield only its agent-message delta payloads."""
+        """Yield agent-message deltas and raise TurnFailedError if the turn fails."""
         started, registration = self._start_turn(thread_id, text, params, for_handle=False)
         turn_id = started.turn.id
         try:
@@ -1460,7 +1461,8 @@ class CodexClient:
                 notification = registration.cursor.next()
                 if delta := _turn_delta(notification, turn_id):
                     yield delta
-                elif _turn_completion(notification, turn_id):
+                elif completed := _turn_completion(notification, turn_id):
+                    _run._raise_for_failed_turn(completed.turn)
                     break
         finally:
             registration.cursor.close()
