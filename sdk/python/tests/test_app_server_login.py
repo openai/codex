@@ -314,15 +314,13 @@ def test_async_login_waiters_share_one_completion(monkeypatch, action):
     asyncio.run(asyncio.wait_for(scenario(), timeout=3))
 
 
-def test_async_login_observes_failure_during_reader_shutdown(monkeypatch):
+def test_async_login_observes_failure_during_reader_shutdown():
     router = MessageRouter()
     router.register_login("attempt")
-    waiter = router.create_response_waiter("pending")
+    waiter = router.create_response_waiter("pending", lambda value: value)
     completions = []
     # Request shutdown can wake the caller before the login waiter receives EOF.
-    monkeypatch.setattr(
-        waiter, "put", lambda _: completions.append(router.login_completion("attempt"))
-    )
+    waiter.add_done_callback(lambda _: completions.append(router.login_completion("attempt")))
 
     router.fail_all(TransportClosedError("stdout closed"))
 

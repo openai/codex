@@ -28,6 +28,12 @@ with Codex() as codex:
 `thread.run(...)` returns a `TurnResult` containing the final response,
 collected items, and token usage.
 
+## Call a Python function
+
+Pass a function to `codex.with_tools(tools=[lookup_owner])`, then start a
+thread on the returned view. The function runs with your application's
+permissions. [Register a function and verify that Codex called it](https://github.com/openai/codex/blob/main/sdk/python/docs/python-tools.md).
+
 ## Structured output
 
 Pass a Pydantic model class to `thread.run()` to request a JSON response and

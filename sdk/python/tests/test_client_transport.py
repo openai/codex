@@ -18,13 +18,13 @@ from openai_codex.generated.v2_all import IdleThreadStatus, ThreadReadResponse
 
 def test_transport_failure_reaches_pending_and_future_requests() -> None:
     router = CodexClient()._router
-    pending = router.create_response_waiter("first")
+    pending = router.create_response_waiter("first", lambda value: value)
     error = TransportClosedError("stdout closed")
     router.fail_all(error)
 
-    assert pending.get_nowait() is error
+    assert pending.exception(timeout=0) is error
     with pytest.raises(TransportClosedError, match="stdout closed"):
-        router.create_response_waiter("next")
+        router.create_response_waiter("next", lambda value: value)
     with pytest.raises(TransportClosedError, match="stdout closed"), router.pending_turn("thread"):
         pytest.fail("Cannot begin a turn after EOF")
 

@@ -3,7 +3,19 @@ from __future__ import annotations
 import asyncio
 from contextlib import aclosing, closing, suppress
 from dataclasses import dataclass, field
-from typing import AsyncGenerator, AsyncIterator, Generator, Iterator, Literal, cast, overload
+from typing import (
+    AsyncGenerator,
+    AsyncIterator,
+    Callable,
+    Generator,
+    Generic,
+    Iterator,
+    Literal,
+    Sequence,
+    TypeVar,
+    cast,
+    overload,
+)
 
 from pydantic import BaseModel, ValidationError
 
@@ -86,8 +98,165 @@ from .generated.v2_all import (
 )
 from .models import InitializeResponse, JsonObject, Notification
 
+_ClientT = TypeVar("_ClientT")
 
-class Codex:
+
+class _ThreadBindings(Generic[_ClientT]):
+    # Plain clients use the same generated methods with no bindings. A view
+    # keeps the original client alive and shares its initialization and locks.
+    _thread_tools: Sequence[Callable[..., object]] | None = None
+
+    def __init__(
+        self,
+        owner: _ClientT,
+        tools: Sequence[Callable[..., object]],
+    ) -> None:
+        self._parent = owner
+        self._thread_tools = tuple(tools)
+
+    @property
+    def _thread_owner(self) -> _ClientT:
+        return self._parent
+
+
+class _ThreadFactory(_ThreadBindings["Codex"]):
+    # BEGIN GENERATED: _ThreadFactory.flat_methods
+    def thread_start(
+        self,
+        *,
+        approval_mode: ApprovalMode = ApprovalMode.auto_review,
+        base_instructions: str | None = None,
+        config: JsonObject | None = None,
+        cwd: str | None = None,
+        developer_instructions: str | None = None,
+        ephemeral: bool | None = None,
+        model: str | None = None,
+        model_provider: str | None = None,
+        personality: Personality | None = None,
+        sandbox: Sandbox | None = None,
+        service_name: str | None = None,
+        service_tier: str | None = None,
+        session_start_source: ThreadStartSource | None = None,
+        thread_source: ThreadSource | None = None,
+    ) -> Thread:
+        """Start a thread. Use with_tools() on the client to register tools."""
+        approval_policy, approvals_reviewer = _approval_mode_settings(approval_mode)
+        params = ThreadStartParams(
+            approval_policy=approval_policy,
+            approvals_reviewer=approvals_reviewer,
+            base_instructions=base_instructions,
+            config=config,
+            cwd=cwd,
+            developer_instructions=developer_instructions,
+            ephemeral=ephemeral,
+            model=model,
+            model_provider=model_provider,
+            personality=personality,
+            sandbox=_sandbox_mode(sandbox),
+            service_name=service_name,
+            service_tier=service_tier,
+            session_start_source=session_start_source,
+            thread_source=thread_source,
+        )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
+        started = self._thread_owner._client.thread_start(params, tools=self._thread_tools)
+        return Thread(self._thread_owner._client, started.thread.id)
+
+    def thread_resume(
+        self,
+        thread_id: str,
+        *,
+        approval_mode: ApprovalMode | None = None,
+        base_instructions: str | None = None,
+        config: JsonObject | None = None,
+        cwd: str | None = None,
+        developer_instructions: str | None = None,
+        include_turns: bool | None = None,
+        model: str | None = None,
+        model_provider: str | None = None,
+        personality: Personality | None = None,
+        sandbox: Sandbox | None = None,
+        service_tier: str | None = None,
+    ) -> Thread:
+        """Resume an existing conversation thread by ID.
+
+        include_turns controls the runtime response history, not model context.
+        Omit it to preserve the runtime default. Use thread.read() for history.
+        Use with_tools() on the client to bind handlers for saved tools.
+        """
+        approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
+        params = ThreadResumeParams(
+            thread_id=thread_id,
+            approval_policy=approval_policy,
+            approvals_reviewer=approvals_reviewer,
+            base_instructions=base_instructions,
+            config=config,
+            cwd=cwd,
+            developer_instructions=developer_instructions,
+            exclude_turns=None if include_turns is None else not include_turns,
+            model=model,
+            model_provider=model_provider,
+            personality=personality,
+            sandbox=_sandbox_mode(sandbox),
+            service_tier=service_tier,
+        )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
+        resumed = self._thread_owner._client.thread_resume(
+            thread_id, params, tools=self._thread_tools
+        )
+        return Thread(self._thread_owner._client, resumed.thread.id)
+
+    def thread_fork(
+        self,
+        thread_id: str,
+        *,
+        approval_mode: ApprovalMode | None = None,
+        base_instructions: str | None = None,
+        config: JsonObject | None = None,
+        cwd: str | None = None,
+        developer_instructions: str | None = None,
+        ephemeral: bool | None = None,
+        include_turns: bool | None = None,
+        model: str | None = None,
+        model_provider: str | None = None,
+        sandbox: Sandbox | None = None,
+        service_tier: str | None = None,
+        thread_source: ThreadSource | None = None,
+    ) -> Thread:
+        """Create a new thread from an existing thread.
+
+        include_turns controls the runtime response history, not model context.
+        Omit it to preserve the runtime default. Use thread.read() for history.
+        Use with_tools() on the client to bind handlers for saved tools.
+        """
+        approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
+        params = ThreadForkParams(
+            thread_id=thread_id,
+            approval_policy=approval_policy,
+            approvals_reviewer=approvals_reviewer,
+            base_instructions=base_instructions,
+            config=config,
+            cwd=cwd,
+            developer_instructions=developer_instructions,
+            ephemeral=ephemeral,
+            exclude_turns=None if include_turns is None else not include_turns,
+            model=model,
+            model_provider=model_provider,
+            sandbox=_sandbox_mode(sandbox),
+            service_tier=service_tier,
+            thread_source=thread_source,
+        )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
+        forked = self._thread_owner._client.thread_fork(thread_id, params, tools=self._thread_tools)
+        return Thread(self._thread_owner._client, forked.thread.id)
+
+    # END GENERATED: _ThreadFactory.flat_methods
+
+
+class Codex(_ThreadFactory):
     """Synchronous client for creating threads and running Codex turns.
 
     The client starts its runtime connection during construction. Use it as a
@@ -154,49 +323,22 @@ class Codex:
         """Clear the current Codex account session."""
         self._client.account_logout()
 
-    # BEGIN GENERATED: Codex.flat_methods
-    def thread_start(
+    @property
+    def _thread_owner(self) -> Codex:
+        return self
+
+    def with_tools(
         self,
         *,
-        approval_mode: ApprovalMode = ApprovalMode.auto_review,
-        base_instructions: str | None = None,
-        config: JsonObject | None = None,
-        cwd: str | None = None,
-        developer_instructions: str | None = None,
-        ephemeral: bool | None = None,
-        model: str | None = None,
-        model_provider: str | None = None,
-        personality: Personality | None = None,
-        sandbox: Sandbox | None = None,
-        service_name: str | None = None,
-        service_tier: str | None = None,
-        session_start_source: ThreadStartSource | None = None,
-        thread_source: ThreadSource | None = None,
-    ) -> Thread:
-        """Create a new Codex conversation thread."""
-        approval_policy, approvals_reviewer = _approval_mode_settings(approval_mode)
-        params = ThreadStartParams(
-            approval_policy=approval_policy,
-            approvals_reviewer=approvals_reviewer,
-            base_instructions=base_instructions,
-            config=config,
-            cwd=cwd,
-            developer_instructions=developer_instructions,
-            ephemeral=ephemeral,
-            model=model,
-            model_provider=model_provider,
-            personality=personality,
-            sandbox=_sandbox_mode(sandbox),
-            service_name=service_name,
-            service_tier=service_tier,
-            session_start_source=session_start_source,
-            thread_source=thread_source,
-        )
-        if service_tier is None:
-            params.model_fields_set.discard("service_tier")
-        started = self._client.thread_start(params)
-        return Thread(self._client, started.thread.id)
+        tools: Sequence[Callable[..., object]],
+    ) -> _ThreadFactory:
+        """Bind tools to threads you start, resume or fork through the returned view.
 
+        The view shares this client's connection. Other threads keep their own tools.
+        """
+        return _ThreadFactory(self, tools)
+
+    # BEGIN GENERATED: Codex.flat_methods
     def thread_list(
         self,
         *,
@@ -230,92 +372,6 @@ class Codex:
             params.model_fields_set.discard("section_id")
         return self._client.thread_list(params)
 
-    def thread_resume(
-        self,
-        thread_id: str,
-        *,
-        approval_mode: ApprovalMode | None = None,
-        base_instructions: str | None = None,
-        config: JsonObject | None = None,
-        cwd: str | None = None,
-        developer_instructions: str | None = None,
-        include_turns: bool | None = None,
-        model: str | None = None,
-        model_provider: str | None = None,
-        personality: Personality | None = None,
-        sandbox: Sandbox | None = None,
-        service_tier: str | None = None,
-    ) -> Thread:
-        """Resume an existing conversation thread by ID.
-
-        include_turns controls the runtime response history, not model context.
-        Omit it to preserve the runtime default. Use thread.read() for history.
-        """
-        approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
-        params = ThreadResumeParams(
-            thread_id=thread_id,
-            approval_policy=approval_policy,
-            approvals_reviewer=approvals_reviewer,
-            base_instructions=base_instructions,
-            config=config,
-            cwd=cwd,
-            developer_instructions=developer_instructions,
-            exclude_turns=None if include_turns is None else not include_turns,
-            model=model,
-            model_provider=model_provider,
-            personality=personality,
-            sandbox=_sandbox_mode(sandbox),
-            service_tier=service_tier,
-        )
-        if service_tier is None:
-            params.model_fields_set.discard("service_tier")
-        resumed = self._client.thread_resume(thread_id, params)
-        return Thread(self._client, resumed.thread.id)
-
-    def thread_fork(
-        self,
-        thread_id: str,
-        *,
-        approval_mode: ApprovalMode | None = None,
-        base_instructions: str | None = None,
-        config: JsonObject | None = None,
-        cwd: str | None = None,
-        developer_instructions: str | None = None,
-        ephemeral: bool | None = None,
-        include_turns: bool | None = None,
-        model: str | None = None,
-        model_provider: str | None = None,
-        sandbox: Sandbox | None = None,
-        service_tier: str | None = None,
-        thread_source: ThreadSource | None = None,
-    ) -> Thread:
-        """Create a new thread from an existing thread.
-
-        include_turns controls the runtime response history, not model context.
-        Omit it to preserve the runtime default. Use thread.read() for history.
-        """
-        approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
-        params = ThreadForkParams(
-            thread_id=thread_id,
-            approval_policy=approval_policy,
-            approvals_reviewer=approvals_reviewer,
-            base_instructions=base_instructions,
-            config=config,
-            cwd=cwd,
-            developer_instructions=developer_instructions,
-            ephemeral=ephemeral,
-            exclude_turns=None if include_turns is None else not include_turns,
-            model=model,
-            model_provider=model_provider,
-            sandbox=_sandbox_mode(sandbox),
-            service_tier=service_tier,
-            thread_source=thread_source,
-        )
-        if service_tier is None:
-            params.model_fields_set.discard("service_tier")
-        forked = self._client.thread_fork(thread_id, params)
-        return Thread(self._client, forked.thread.id)
-
     def thread_archive(self, thread_id: str) -> ThreadArchiveResponse:
         """Archive a stored conversation thread."""
         return self._client.thread_archive(thread_id)
@@ -343,7 +399,149 @@ class Codex:
         return self._client.model_list(include_hidden=include_hidden)
 
 
-class AsyncCodex:
+class _AsyncThreadFactory(_ThreadBindings["AsyncCodex"]):
+    # BEGIN GENERATED: _AsyncThreadFactory.flat_methods
+    async def thread_start(
+        self,
+        *,
+        approval_mode: ApprovalMode = ApprovalMode.auto_review,
+        base_instructions: str | None = None,
+        config: JsonObject | None = None,
+        cwd: str | None = None,
+        developer_instructions: str | None = None,
+        ephemeral: bool | None = None,
+        model: str | None = None,
+        model_provider: str | None = None,
+        personality: Personality | None = None,
+        sandbox: Sandbox | None = None,
+        service_name: str | None = None,
+        service_tier: str | None = None,
+        session_start_source: ThreadStartSource | None = None,
+        thread_source: ThreadSource | None = None,
+    ) -> AsyncThread:
+        """Start a thread. Use with_tools() on the client to register tools."""
+        await self._thread_owner._ensure_initialized()
+        approval_policy, approvals_reviewer = _approval_mode_settings(approval_mode)
+        params = ThreadStartParams(
+            approval_policy=approval_policy,
+            approvals_reviewer=approvals_reviewer,
+            base_instructions=base_instructions,
+            config=config,
+            cwd=cwd,
+            developer_instructions=developer_instructions,
+            ephemeral=ephemeral,
+            model=model,
+            model_provider=model_provider,
+            personality=personality,
+            sandbox=_sandbox_mode(sandbox),
+            service_name=service_name,
+            service_tier=service_tier,
+            session_start_source=session_start_source,
+            thread_source=thread_source,
+        )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
+        started = await self._thread_owner._client.thread_start(params, tools=self._thread_tools)
+        return AsyncThread(self._thread_owner, started.thread.id)
+
+    async def thread_resume(
+        self,
+        thread_id: str,
+        *,
+        approval_mode: ApprovalMode | None = None,
+        base_instructions: str | None = None,
+        config: JsonObject | None = None,
+        cwd: str | None = None,
+        developer_instructions: str | None = None,
+        include_turns: bool | None = None,
+        model: str | None = None,
+        model_provider: str | None = None,
+        personality: Personality | None = None,
+        sandbox: Sandbox | None = None,
+        service_tier: str | None = None,
+    ) -> AsyncThread:
+        """Resume an existing conversation thread by ID.
+
+        include_turns controls the runtime response history, not model context.
+        Omit it to preserve the runtime default. Use thread.read() for history.
+        Use with_tools() on the client to bind handlers for saved tools.
+        """
+        await self._thread_owner._ensure_initialized()
+        approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
+        params = ThreadResumeParams(
+            thread_id=thread_id,
+            approval_policy=approval_policy,
+            approvals_reviewer=approvals_reviewer,
+            base_instructions=base_instructions,
+            config=config,
+            cwd=cwd,
+            developer_instructions=developer_instructions,
+            exclude_turns=None if include_turns is None else not include_turns,
+            model=model,
+            model_provider=model_provider,
+            personality=personality,
+            sandbox=_sandbox_mode(sandbox),
+            service_tier=service_tier,
+        )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
+        resumed = await self._thread_owner._client.thread_resume(
+            thread_id, params, tools=self._thread_tools
+        )
+        return AsyncThread(self._thread_owner, resumed.thread.id)
+
+    async def thread_fork(
+        self,
+        thread_id: str,
+        *,
+        approval_mode: ApprovalMode | None = None,
+        base_instructions: str | None = None,
+        config: JsonObject | None = None,
+        cwd: str | None = None,
+        developer_instructions: str | None = None,
+        ephemeral: bool | None = None,
+        include_turns: bool | None = None,
+        model: str | None = None,
+        model_provider: str | None = None,
+        sandbox: Sandbox | None = None,
+        service_tier: str | None = None,
+        thread_source: ThreadSource | None = None,
+    ) -> AsyncThread:
+        """Create a new thread from an existing thread.
+
+        include_turns controls the runtime response history, not model context.
+        Omit it to preserve the runtime default. Use thread.read() for history.
+        Use with_tools() on the client to bind handlers for saved tools.
+        """
+        await self._thread_owner._ensure_initialized()
+        approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
+        params = ThreadForkParams(
+            thread_id=thread_id,
+            approval_policy=approval_policy,
+            approvals_reviewer=approvals_reviewer,
+            base_instructions=base_instructions,
+            config=config,
+            cwd=cwd,
+            developer_instructions=developer_instructions,
+            ephemeral=ephemeral,
+            exclude_turns=None if include_turns is None else not include_turns,
+            model=model,
+            model_provider=model_provider,
+            sandbox=_sandbox_mode(sandbox),
+            service_tier=service_tier,
+            thread_source=thread_source,
+        )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
+        forked = await self._thread_owner._client.thread_fork(
+            thread_id, params, tools=self._thread_tools
+        )
+        return AsyncThread(self._thread_owner, forked.thread.id)
+
+    # END GENERATED: _AsyncThreadFactory.flat_methods
+
+
+class AsyncCodex(_AsyncThreadFactory):
     """Async mirror of :class:`Codex`.
 
     Prefer ``async with AsyncCodex()`` so initialization and shutdown are
@@ -443,50 +641,22 @@ class AsyncCodex:
         await self._ensure_initialized()
         await self._client.account_logout()
 
-    # BEGIN GENERATED: AsyncCodex.flat_methods
-    async def thread_start(
+    @property
+    def _thread_owner(self) -> AsyncCodex:
+        return self
+
+    def with_tools(
         self,
         *,
-        approval_mode: ApprovalMode = ApprovalMode.auto_review,
-        base_instructions: str | None = None,
-        config: JsonObject | None = None,
-        cwd: str | None = None,
-        developer_instructions: str | None = None,
-        ephemeral: bool | None = None,
-        model: str | None = None,
-        model_provider: str | None = None,
-        personality: Personality | None = None,
-        sandbox: Sandbox | None = None,
-        service_name: str | None = None,
-        service_tier: str | None = None,
-        session_start_source: ThreadStartSource | None = None,
-        thread_source: ThreadSource | None = None,
-    ) -> AsyncThread:
-        """Create a new Codex conversation thread."""
-        await self._ensure_initialized()
-        approval_policy, approvals_reviewer = _approval_mode_settings(approval_mode)
-        params = ThreadStartParams(
-            approval_policy=approval_policy,
-            approvals_reviewer=approvals_reviewer,
-            base_instructions=base_instructions,
-            config=config,
-            cwd=cwd,
-            developer_instructions=developer_instructions,
-            ephemeral=ephemeral,
-            model=model,
-            model_provider=model_provider,
-            personality=personality,
-            sandbox=_sandbox_mode(sandbox),
-            service_name=service_name,
-            service_tier=service_tier,
-            session_start_source=session_start_source,
-            thread_source=thread_source,
-        )
-        if service_tier is None:
-            params.model_fields_set.discard("service_tier")
-        started = await self._client.thread_start(params)
-        return AsyncThread(self, started.thread.id)
+        tools: Sequence[Callable[..., object]],
+    ) -> _AsyncThreadFactory:
+        """Bind tools to threads you start, resume or fork through the returned view.
 
+        The view shares this client's connection. Other threads keep their own tools.
+        """
+        return _AsyncThreadFactory(self, tools)
+
+    # BEGIN GENERATED: AsyncCodex.flat_methods
     async def thread_list(
         self,
         *,
@@ -520,94 +690,6 @@ class AsyncCodex:
         if section_id is None:
             params.model_fields_set.discard("section_id")
         return await self._client.thread_list(params)
-
-    async def thread_resume(
-        self,
-        thread_id: str,
-        *,
-        approval_mode: ApprovalMode | None = None,
-        base_instructions: str | None = None,
-        config: JsonObject | None = None,
-        cwd: str | None = None,
-        developer_instructions: str | None = None,
-        include_turns: bool | None = None,
-        model: str | None = None,
-        model_provider: str | None = None,
-        personality: Personality | None = None,
-        sandbox: Sandbox | None = None,
-        service_tier: str | None = None,
-    ) -> AsyncThread:
-        """Resume an existing conversation thread by ID.
-
-        include_turns controls the runtime response history, not model context.
-        Omit it to preserve the runtime default. Use thread.read() for history.
-        """
-        await self._ensure_initialized()
-        approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
-        params = ThreadResumeParams(
-            thread_id=thread_id,
-            approval_policy=approval_policy,
-            approvals_reviewer=approvals_reviewer,
-            base_instructions=base_instructions,
-            config=config,
-            cwd=cwd,
-            developer_instructions=developer_instructions,
-            exclude_turns=None if include_turns is None else not include_turns,
-            model=model,
-            model_provider=model_provider,
-            personality=personality,
-            sandbox=_sandbox_mode(sandbox),
-            service_tier=service_tier,
-        )
-        if service_tier is None:
-            params.model_fields_set.discard("service_tier")
-        resumed = await self._client.thread_resume(thread_id, params)
-        return AsyncThread(self, resumed.thread.id)
-
-    async def thread_fork(
-        self,
-        thread_id: str,
-        *,
-        approval_mode: ApprovalMode | None = None,
-        base_instructions: str | None = None,
-        config: JsonObject | None = None,
-        cwd: str | None = None,
-        developer_instructions: str | None = None,
-        ephemeral: bool | None = None,
-        include_turns: bool | None = None,
-        model: str | None = None,
-        model_provider: str | None = None,
-        sandbox: Sandbox | None = None,
-        service_tier: str | None = None,
-        thread_source: ThreadSource | None = None,
-    ) -> AsyncThread:
-        """Create a new thread from an existing thread.
-
-        include_turns controls the runtime response history, not model context.
-        Omit it to preserve the runtime default. Use thread.read() for history.
-        """
-        await self._ensure_initialized()
-        approval_policy, approvals_reviewer = _approval_mode_override_settings(approval_mode)
-        params = ThreadForkParams(
-            thread_id=thread_id,
-            approval_policy=approval_policy,
-            approvals_reviewer=approvals_reviewer,
-            base_instructions=base_instructions,
-            config=config,
-            cwd=cwd,
-            developer_instructions=developer_instructions,
-            ephemeral=ephemeral,
-            exclude_turns=None if include_turns is None else not include_turns,
-            model=model,
-            model_provider=model_provider,
-            sandbox=_sandbox_mode(sandbox),
-            service_tier=service_tier,
-            thread_source=thread_source,
-        )
-        if service_tier is None:
-            params.model_fields_set.discard("service_tier")
-        forked = await self._client.thread_fork(thread_id, params)
-        return AsyncThread(self, forked.thread.id)
 
     async def thread_archive(self, thread_id: str) -> ThreadArchiveResponse:
         """Archive a stored conversation thread."""
@@ -1066,7 +1148,9 @@ class AsyncTurnHandle:
             self._subscription = _subscription.cursor
 
     def __post_init__(self) -> None:
-        self._subscription = self._codex._client._subscribe_turn_notifications(self.id)
+        self._subscription = self._codex._client._subscribe_turn_notifications(
+            self.id, before_start=not self._codex._initialized
+        )
 
     async def subagent_events(
         self, *, include_child_messages: bool = False
@@ -1106,6 +1190,8 @@ class AsyncTurnHandle:
     async def stream(self) -> AsyncIterator[Notification]:
         """Yield only notifications routed to this async turn handle."""
         try:
+            if self._generation == self._codex._generation and not self._codex._initialized:
+                await self._codex._ensure_initialized(self._generation)
             while True:
                 event = await self._subscription.next_async()
                 yield event

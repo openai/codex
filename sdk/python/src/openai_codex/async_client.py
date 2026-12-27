@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import replace
-from typing import AsyncIterator, Callable, ParamSpec, TypeVar
+from typing import AsyncIterator, Callable, ParamSpec, Sequence, TypeVar
 
 from pydantic import BaseModel
 
@@ -255,8 +255,12 @@ class AsyncCodexClient:
         """Initialize the Codex session."""
         return await self._call_sync(self._sync.initialize)
 
-    def _subscribe_turn_notifications(self, turn_id: str) -> _TurnSubscription:
-        return self._sync._subscribe_turn_notifications(turn_id)
+    def _subscribe_turn_notifications(
+        self, turn_id: str, *, before_start: bool = False
+    ) -> _TurnSubscription:
+        if before_start and self._session is None:
+            self._session = self._new_session()
+        return self._sync._subscribe_turn_notifications(turn_id, before_start=before_start)
 
     def register_turn_notifications(self, turn_id: str) -> None:
         """Register a turn notification queue on the wrapped sync client."""
@@ -323,18 +327,36 @@ class AsyncCodexClient:
         return await self._call_sync(self._sync.account_logout)
 
     async def thread_start(
-        self, params: V2ThreadStartParams | JsonObject | None = None
+        self,
+        params: V2ThreadStartParams | JsonObject | None = None,
+        *,
+        tools: Sequence[Callable[..., object]] | None = None,
     ) -> ThreadStartResponse:
         """Start a thread using the wrapped sync client."""
-        return await self._call_sync(self._sync.thread_start, params)
+        with self._sync._tools.pending_registration() as registration:
+            return await self._call_sync(
+                self._sync.thread_start,
+                params,
+                tools=tools,
+                _registration=registration,
+            )
 
     async def thread_resume(
         self,
         thread_id: str,
         params: V2ThreadResumeParams | JsonObject | None = None,
+        *,
+        tools: Sequence[Callable[..., object]] | None = None,
     ) -> ThreadResumeResponse:
         """Resume a thread using the wrapped sync client."""
-        return await self._call_sync(self._sync.thread_resume, thread_id, params)
+        with self._sync._tools.pending_registration() as registration:
+            return await self._call_sync(
+                self._sync.thread_resume,
+                thread_id,
+                params,
+                tools=tools,
+                _registration=registration,
+            )
 
     async def thread_list(
         self, params: V2ThreadListParams | JsonObject | None = None
@@ -350,9 +372,18 @@ class AsyncCodexClient:
         self,
         thread_id: str,
         params: V2ThreadForkParams | JsonObject | None = None,
+        *,
+        tools: Sequence[Callable[..., object]] | None = None,
     ) -> ThreadForkResponse:
         """Fork a thread using the wrapped sync client."""
-        return await self._call_sync(self._sync.thread_fork, thread_id, params)
+        with self._sync._tools.pending_registration() as registration:
+            return await self._call_sync(
+                self._sync.thread_fork,
+                thread_id,
+                params,
+                tools=tools,
+                _registration=registration,
+            )
 
     async def thread_archive(self, thread_id: str) -> ThreadArchiveResponse:
         """Archive a thread using the wrapped sync client."""
@@ -472,7 +503,13 @@ class AsyncCodexClient:
     ) -> tuple[TurnStartResponse, _TurnRegistration]:
         session = self._sync
         operation = _TURN_START_EXECUTOR.submit(
-            copy_context().run, session._start_turn, thread_id, input_items, params, for_handle
+            copy_context().run,
+            session._start_turn,
+            thread_id,
+            input_items,
+            params,
+            for_handle,
+            session._router,
         )
         try:
             turn, registration = await asyncio.wrap_future(operation)

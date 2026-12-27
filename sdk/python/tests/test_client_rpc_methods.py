@@ -1,20 +1,25 @@
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
+from queue import Queue
 from typing import get_type_hints
 
 import pytest
 from pydantic import ValidationError
 
+from openai_codex import AsyncCodex, AsyncTurnHandle, TurnHandle
 from openai_codex._runtime_requirements import CheckoutCapabilities
+from openai_codex.async_client import AsyncCodexClient
 from openai_codex.client import CodexClient, CodexConfig, _params_dict
-from openai_codex.errors import CodexError, InvalidParamsError
+from openai_codex.errors import CodexError, InvalidParamsError, TransportClosedError
 from openai_codex.generated.notification_registry import notification_turn_id
 from openai_codex.generated.v2_all import (
     AbsolutePathBuf,
@@ -487,16 +492,14 @@ def test_thread_source_preserves_enum_constants_and_accepts_future_values() -> N
     }
 
 
-def test_thread_resume_response_accepts_auto_review_reviewer() -> None:
-    """Start and resume both return the current reviewer and service tier."""
-    wire = {
+def _resume_response() -> JsonObject:
+    return {
         "approvalPolicy": "on-request",
         "approvalsReviewer": "auto_review",
         "cwd": "/tmp",
         "model": "gpt-5",
         "modelProvider": "openai",
         "sandbox": {"type": "dangerFullAccess"},
-        "serviceTier": "priority",
         "thread": {
             "cliVersion": "1.0.0",
             "createdAt": 1,
@@ -514,10 +517,54 @@ def test_thread_resume_response_accepts_auto_review_reviewer() -> None:
         },
     }
 
+
+def test_thread_resume_response_accepts_auto_review_reviewer() -> None:
+    """Start and resume both return the current reviewer and service tier."""
+    wire = {**_resume_response(), "serviceTier": "priority"}
+
     for model in (ThreadStartResponse, ThreadResumeResponse):
         response = model.model_validate(wire)
         assert response.approvals_reviewer is ApprovalsReviewer.auto_review
         assert response.service_tier == "priority"
+
+
+def test_plain_thread_and_turn_requests_keep_the_original_override_signature():
+    class TracingClient(CodexClient):
+        def request(self, method, params, *, response_model):
+            if method == "turn/start":
+                return response_model.model_validate(
+                    {"turn": {"id": "turn-1", "status": "inProgress", "items": []}}
+                )
+            return response_model.model_validate(_resume_response())
+
+    client = TracingClient()
+    assert client.thread_start().thread.id == "thread-1"
+    assert client.thread_resume("thread-1").thread.id == "thread-1"
+    assert client.thread_fork("thread-1").thread.id == "thread-1"
+    assert client.turn_start("thread-1", "Hello").turn.id == "turn-1"
+
+
+def test_resume_binds_tools_before_the_reader_can_replay_a_call(monkeypatch):
+    client = CodexClient()
+    replies = Queue()
+
+    def lookup():
+        return "found"
+
+    def respond_and_replay(request, router):
+        # Deliver both messages before the requesting thread can return from its write.
+        router.route_response({"id": request["id"], "result": _resume_response()})
+        params = {"threadId": "thread-1", "turnId": "turn-1", "tool": "lookup", "arguments": {}}
+        assert client._tools.dispatch(
+            {"id": "call", "params": params}, lambda claim: replies.put(claim())
+        )
+
+    monkeypatch.setattr(client, "_write_message", respond_and_replay)
+    try:
+        client.thread_resume("thread-1", tools=[lookup])
+        assert replies.get(timeout=2)["result"]["contentItems"][0]["text"] == "found"
+    finally:
+        client._tools.close()
 
 
 def test_notifications_are_typed_with_canonical_v2_methods() -> None:
@@ -731,6 +778,492 @@ def test_goal_notification_router_routes_by_thread_id() -> None:
     )
 
 
+def test_resume_prepared_before_restart_cannot_write_to_new_process():
+    server = """
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    print(json.dumps({"id": request["id"], "result": json.loads(sys.argv[1])}), flush=True)
+"""
+    config = CodexConfig(
+        launch_args_override=(sys.executable, "-c", server, json.dumps(_resume_response()))
+    )
+    preparing = threading.Event()
+    release = threading.Event()
+
+    class SlowBindings(list):
+        def __iter__(self):
+            preparing.set()
+            assert release.wait(5)
+            return super().__iter__()
+
+    def lookup():
+        return "found"
+
+    with ThreadPoolExecutor(max_workers=1) as worker, CodexClient(config) as client:
+        pending = worker.submit(client.thread_resume, "thread-1", tools=SlowBindings([lookup]))
+        try:
+            assert preparing.wait(5)
+            client.close()
+            client.start()
+        finally:
+            release.set()
+        with pytest.raises(TransportClosedError):
+            pending.result(timeout=5)
+        assert client.thread_resume("thread-1").thread.id == "thread-1"
+
+
+def test_resume_cannot_bind_tools_to_a_retired_connection(monkeypatch):
+    server = """
+import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    print(json.dumps({"id": request["id"], "result": json.loads(sys.argv[1])}), flush=True)
+"""
+    config = CodexConfig(
+        launch_args_override=(sys.executable, "-c", server, json.dumps(_resume_response()))
+    )
+
+    def lookup():
+        return "found"
+
+    with CodexClient(config) as client:
+        validate = ThreadResumeResponse.model_validate
+
+        def restart_while_decoding(result):
+            client.close()
+            client.start()
+            return validate(result)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(ThreadResumeResponse, "model_validate", restart_while_decoding)
+            with pytest.raises(TransportClosedError):
+                client.thread_resume("thread-1", tools=[lookup])
+        assert client.thread_resume("thread-1", tools=[lookup]).thread.id == "thread-1"
+
+
+@pytest.mark.parametrize("method", ["thread_start", "thread_resume", "thread_fork"])
+@pytest.mark.parametrize("restart_at", ["_request_thread", "_prepare_request_params"])
+def test_unbound_thread_request_cannot_move_to_new_process(monkeypatch, method, restart_at):
+    server = """
+import json, sys
+for number, line in enumerate(sys.stdin, start=1):
+    response = json.loads(sys.argv[1])
+    response["thread"]["id"] = str(number)
+    print(json.dumps({"id": json.loads(line)["id"], "result": response}), flush=True)
+"""
+    config = CodexConfig(
+        launch_args_override=(sys.executable, "-c", server, json.dumps(_resume_response()))
+    )
+
+    async def scenario():
+        async with AsyncCodexClient(config) as client:
+            original = getattr(client._sync, restart_at)
+
+            def reconnect(*args, **kwargs):
+                client._sync.close()
+                client._sync.start()
+                return original(*args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(client._sync, restart_at, reconnect)
+                args = () if method == "thread_start" else ("thread-1",)
+                with pytest.raises(TransportClosedError):
+                    await getattr(client, method)(*args)
+            assert (await client.thread_start()).thread.id == "1"
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=10))
+
+
+@pytest.mark.parametrize("pause_at", ["queued", "registering", "registered"])
+def test_pending_turn_cannot_send_a_request_on_a_new_connection(monkeypatch, pause_at):
+    server = """
+import json, sys
+for number, line in enumerate(sys.stdin, start=1):
+    request = json.loads(line)
+    turn = {"id": str(number), "items": [], "status": "completed"}
+    print(json.dumps({"id": request["id"], "result": {"turn": turn}}), flush=True)
+    params = {"threadId": "thread-1", "turn": turn}
+    print(json.dumps({"method": "turn/completed", "params": params}), flush=True)
+"""
+    config = CodexConfig(launch_args_override=(sys.executable, "-c", server))
+
+    async def scenario():
+        async with AsyncCodexClient(config) as client:
+            sync = client._sync
+            owner, method = {
+                "queued": (sync, "_start_turn"),
+                "registering": (sync._router, "pending_turn"),
+                "registered": (sync, "_prepare_request_params"),
+            }[pause_at]
+            original = getattr(owner, method)
+            entered = threading.Event()
+            release = threading.Event()
+
+            def pause(*args, **kwargs):
+                entered.set()
+                assert release.wait(timeout=5)
+                return original(*args, **kwargs)
+
+            monkeypatch.setattr(owner, method, pause)
+            pending = asyncio.create_task(client.turn_start("thread-1", "stale"))
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                await client.close()
+                await client.start()
+            finally:
+                release.set()
+            with pytest.raises(TransportClosedError):
+                await pending
+
+            # Rejecting the response is too late. Only the fresh request can run.
+            started = await client.turn_start("thread-1", "fresh")
+            assert started.turn.id == "1"
+            assert (await client.wait_for_turn_completed("1")).turn.id == "1"
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=15))
+
+
+@pytest.mark.parametrize("resume", ["drain", "disconnect", "close"])
+def test_sync_text_stream_stays_on_its_original_connection(resume):
+    # Send the events before the reply so they're buffered when the stream pauses.
+    server = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+text = request["params"]["input"][0]["text"]
+scope = {"threadId": "thread", "turnId": "turn", "itemId": "item"}
+for delta in [text, "tail"] if text != "disconnect" else [text]:
+    print(json.dumps({"method": "item/agentMessage/delta", "params": {**scope, "delta": delta}}))
+turn = {"id": "turn", "items": [], "status": "inProgress"}
+if text != "disconnect":
+    turn["status"] = "completed"
+    params = {"threadId": "thread", "turn": turn}
+    print(json.dumps({"method": "turn/completed", "params": params}))
+print(json.dumps({"id": request["id"], "result": {"turn": turn}}), flush=True)
+sys.stdin.read()
+"""
+    config = CodexConfig(launch_args_override=(sys.executable, "-c", server))
+    with CodexClient(config) as client:
+        original = client.stream_text("thread", resume)
+        assert next(original).delta == resume
+        client.close()
+        client.start()
+
+        if resume == "drain":
+            assert [chunk.delta for chunk in original] == ["tail"]
+            return
+
+        fresh = client.turn_start("thread", "fresh")
+        if resume == "disconnect":
+            with pytest.raises(TransportClosedError):
+                next(original)
+        else:
+            original.close()
+        assert client.next_turn_notification(fresh.turn.id).payload.delta == "fresh"
+        assert client.wait_for_turn_completed(fresh.turn.id).turn.id == "turn"
+
+
+def test_manual_handles_reject_a_disconnected_client():
+    server = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"id": request["id"], "result": {"userAgent": "test/0.180.0"}}), flush=True)
+assert json.loads(sys.stdin.readline())["method"] == "initialized"
+"""
+    config = CodexConfig(launch_args_override=(sys.executable, "-c", server))
+
+    async def scenario():
+        async with AsyncCodex(config) as client:
+            sync = client._client._sync
+            # The peer exited without the application asking for a restart.
+            with pytest.raises(TransportClosedError):
+                await client._client.next_notification()
+            with pytest.raises(TransportClosedError):
+                AsyncTurnHandle(client, "thread", "turn")
+            with pytest.raises(TransportClosedError):
+                TurnHandle(sync, "thread", "turn")
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_async_handle_attaches_before_restart_without_losing_buffered_completion(monkeypatch):
+    server = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"id": request["id"], "result": {"userAgent": "test/0.180.0"}}), flush=True)
+assert json.loads(sys.stdin.readline())["method"] == "initialized"
+for turn_id in ("buffered", "turn"):
+    turn = {"id": turn_id, "items": [], "status": "completed", "durationMs": int(sys.argv[1])}
+    params = {"threadId": "thread", "turn": turn}
+    print(json.dumps({"method": "turn/completed", "params": params}), flush=True)
+sys.stdin.read()
+"""
+    command = (sys.executable, "-c", server)
+    config = CodexConfig(launch_args_override=(*command, "1"))
+
+    async def scenario():
+        client = AsyncCodex(config)
+        try:
+            buffered = AsyncTurnHandle(client, "thread", "buffered")
+            first = AsyncTurnHandle(client, "thread", "turn")
+            assert (await first.run()).duration_ms == 1
+            await client.close()
+
+            # Reuse the same turn ID so a stale subscription can't pass this test.
+            config.launch_args_override = (*command, "2")
+            launching, release = threading.Event(), threading.Event()
+            launch = CodexClient._launch_local
+
+            def pause_launch(config, env):
+                launching.set()
+                assert release.wait(5)
+                return launch(config, env)
+
+            monkeypatch.setattr(CodexClient, "_launch_local", staticmethod(pause_launch))
+            opening = asyncio.create_task(client.__aenter__())
+            try:
+                assert await asyncio.to_thread(launching.wait, 3)
+                abandoned = AsyncTurnHandle(client, "thread", "buffered")
+                pending = asyncio.create_task(abandoned.run())
+                await asyncio.sleep(0)  # Wait for the same initialization.
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                second = AsyncTurnHandle(client, "thread", "turn")
+            finally:
+                release.set()
+            await opening
+            assert (await second.run()).duration_ms == 2
+            assert "buffered" not in client._client._sync._router._turn_states
+            assert (await buffered.run()).duration_ms == 1
+        finally:
+            await client.close()
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_invalid_json_does_not_disconnect_the_client():
+    server = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"id": request["id"], "result": {"userAgent": "ok"}}), flush=True)
+sys.stdin.read()
+"""
+    config = CodexConfig(launch_args_override=(sys.executable, "-c", server))
+    with ThreadPoolExecutor(max_workers=1) as workers, CodexClient(config) as client:
+        cycle = {}
+        cycle["self"] = cycle
+        with pytest.raises(ValueError, match="Circular reference"):
+            client.notify("test/invalid", cycle)
+        assert workers.submit(client.initialize).result(timeout=5).userAgent == "ok"
+
+
+@pytest.mark.parametrize("failed_write", ["tool_reply", "request", "notification"])
+def test_reconnect_after_broken_pipe_with_stdout_open(failed_write):
+    first = """
+import json, os, sys, time
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"id": request["id"], "result": json.loads(sys.argv[1])}), flush=True)
+sys.stdin.readline()
+os.close(sys.stdin.fileno())
+if sys.argv[2] == "tool_reply":
+    params = {"threadId": "thread-1", "turnId": "a", "tool": "lookup", "arguments": {}}
+    print(json.dumps({"id": 7, "method": "item/tool/call", "params": params}), flush=True)
+else:
+    print(json.dumps({"method": "test/closed"}), flush=True)
+time.sleep(15)  # Keep stdout open so only the failed write wakes the waiting caller.
+"""
+    second = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"id": request["id"], "result": {"userAgent": "new"}}), flush=True)
+sys.stdin.read()
+"""
+
+    def lookup():
+        return "found"
+
+    config = CodexConfig(
+        launch_args_override=(
+            sys.executable,
+            "-c",
+            first,
+            json.dumps(_resume_response()),
+            failed_write,
+        )
+    )
+    with ThreadPoolExecutor(max_workers=2) as workers, CodexClient(config) as client:
+        workers.submit(client.thread_resume, "thread-1", tools=[lookup]).result(timeout=5)
+        config.launch_args_override = (sys.executable, "-c", second)
+        waiting = workers.submit(client.initialize)
+        if failed_write != "tool_reply":
+            assert workers.submit(client.next_notification).result(5).method == "test/closed"
+            with pytest.raises(OSError):
+                if failed_write == "request":
+                    client.initialize()
+                else:
+                    client.notify("test/write")
+        assert isinstance(waiting.exception(timeout=5), OSError)
+        client.start()
+        assert workers.submit(client.initialize).result(timeout=5).userAgent == "new"
+
+
+@pytest.mark.parametrize("unexpected_eof", [False, True])
+def test_reconnect_after_transport_error_waits_for_teardown(monkeypatch, unexpected_eof):
+    first = """
+import json, sys
+sys.stdin.readline()
+print(json.dumps({"method": "test/initializing"}), flush=True)
+sys.stdin.read()
+"""
+    second = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"id": request["id"], "result": json.loads(sys.argv[1])}), flush=True)
+params = {"threadId": "thread-1", "turnId": "a", "tool": "lookup", "arguments": {}}
+print(json.dumps({"id": 7, "method": "item/tool/call", "params": params}), flush=True)
+sys.stdin.read()
+"""
+    config = CodexConfig(launch_args_override=(sys.executable, "-c", first))
+    client = CodexClient(config)
+    attempting = threading.Event()
+    connected = threading.Event()
+    called = threading.Event()
+    release = threading.Event()
+
+    def pause_after_waking(exc):
+        wake(exc)
+        assert release.wait(5)
+
+    def reconnect():
+        with pytest.raises(TransportClosedError):
+            client.initialize()
+        attempting.set()
+        client.start()
+        connected.set()
+
+    def lookup():
+        called.set()
+        return "found"
+
+    with ThreadPoolExecutor(max_workers=2) as workers, client:
+        restarting = workers.submit(reconnect)
+        assert workers.submit(client.next_notification).result(5).method == "test/initializing"
+        config.launch_args_override = (sys.executable, "-c", second, json.dumps(_resume_response()))
+        wake = client._router.fail_all
+        monkeypatch.setattr(client._router, "fail_all", pause_after_waking)
+        closing = workers.submit(client._proc.kill if unexpected_eof else client.close)
+        try:
+            assert attempting.wait(5)
+            assert not connected.wait(0.25)
+        finally:
+            release.set()
+        closing.result(timeout=5)
+        restarting.result(timeout=5)
+        workers.submit(client.thread_resume, "thread-1", tools=[lookup]).result(timeout=5)
+        assert called.wait(2)
+
+
+@pytest.mark.parametrize("login", [False, True])
+def test_close_wakes_all_notification_waiters(monkeypatch, login):
+    config = CodexConfig(
+        launch_args_override=(sys.executable, "-c", "import sys; sys.stdin.read()")
+    )
+    with ThreadPoolExecutor(max_workers=2) as workers, CodexClient(config) as client:
+        if login:
+            client.register_login_notifications("login")
+            channel = client._router._login_notifications["login"]
+        else:
+            channel = client._router._global_notifications
+
+        # Wait until both callers hold the same queue, including for login
+        # notifications where close() also unregisters the queue.
+        waiting = threading.Barrier(3)
+        get = channel.get
+
+        def read(*, block=True):
+            waiting.wait(timeout=5)
+            return get(block=block, timeout=5)
+
+        monkeypatch.setattr(channel, "get", read)
+        readers = [
+            workers.submit(client.next_login_notification, "login")
+            if login
+            else workers.submit(client.next_notification)
+            for _ in range(2)
+        ]
+        waiting.wait(timeout=5)
+        client.close()
+        errors = [reader.exception(timeout=2) for reader in readers]
+        assert all(isinstance(error, TransportClosedError) for error in errors)
+        assert errors[0] is not errors[1]
+
+
+@pytest.mark.parametrize("late_request", ["", "item/fileChange/requestApproval", "item/tool/call"])
+def test_restarting_with_inherited_pipes_isolates_old_reader(tmp_path, late_request):
+    # The descendant keeps the original stdio pipes open beyond close()'s join.
+    first = """
+import subprocess, sys
+sys.stdin.readline()
+subprocess.Popen(
+    [sys.executable, "-c", sys.argv[1], sys.argv[2]],
+    stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+)
+sys.stdin.read()
+"""
+    descendant = """
+import json, pathlib, sys, time
+print(json.dumps({"method": "test/inherited"}), flush=True)
+for _ in range(1000):
+    if pathlib.Path("release").exists():
+        break
+    time.sleep(0.01)
+print("stale stderr", file=sys.stderr, flush=True)
+if sys.argv[1]:
+    print(json.dumps({"id": 7, "method": sys.argv[1]}), flush=True)
+"""
+    second = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"method": "test/initializing"}), flush=True)
+assert json.loads(sys.stdin.readline())["method"] == "test/continue"
+print(json.dumps({"id": request["id"], "result": {"userAgent": "new"}}), flush=True)
+sys.stdin.read()
+"""
+    approvals = []
+    config = CodexConfig(
+        cwd=str(tmp_path),
+        launch_args_override=(sys.executable, "-c", first, descendant, late_request),
+    )
+    client = CodexClient(config, approval_handler=lambda method, _: approvals.append(method) or {})
+    release = tmp_path / "release"
+    with ThreadPoolExecutor(max_workers=3) as workers, client:
+        try:
+            old_request = workers.submit(client.initialize)
+            assert workers.submit(client.next_notification).result(5).method == "test/inherited"
+            reader, stderr = client._reader_thread, client._stderr_thread
+            client.close()
+            assert reader.is_alive()
+            with pytest.raises(TransportClosedError):
+                old_request.result(timeout=1)
+
+            config.launch_args_override = (sys.executable, "-c", second)
+            client.start()
+            current = workers.submit(client.initialize)
+            assert workers.submit(client.next_notification).result(5).method == "test/initializing"
+            release.touch()
+            reader.join(timeout=3)
+            stderr.join(timeout=3)
+            assert not reader.is_alive()
+            assert not stderr.is_alive()
+            client.notify("test/continue")
+            assert current.result(timeout=3).userAgent == "new"
+            assert not approvals
+            assert "stale stderr" not in client._stderr_tail()
+        finally:
+            release.touch()
+
+
 def test_client_reads_utf8_responses_after_invalid_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
     # Simulate a Korean Windows default while keeping the real subprocess pipes.
     monkeypatch.setattr(subprocess, "Popen", partial(subprocess.Popen, encoding="cp949"))
@@ -764,10 +1297,10 @@ sys.stdout.buffer.write(b'{"method":"warning","params":{"message":"\xff"}}\n')
 @pytest.mark.parametrize("code", [None, [], "invalid"])
 def test_malformed_rpc_error_reaches_the_waiting_request(code) -> None:
     router = CodexClient()._router
-    waiter = router.create_response_waiter("request")
+    waiter = router.create_response_waiter("request", lambda value: value)
     router.route_response({"id": "request", "error": {"code": code}})
 
-    error = waiter.get_nowait()
+    error = waiter.exception(timeout=0)
     assert isinstance(error, CodexError)
     assert str(error) == "Malformed JSON-RPC error response"
 
@@ -775,10 +1308,10 @@ def test_malformed_rpc_error_reaches_the_waiting_request(code) -> None:
 @pytest.mark.parametrize("code", [-32602, "-32602"])
 def test_rpc_error_code_selects_the_typed_exception(code) -> None:
     router = CodexClient()._router
-    waiter = router.create_response_waiter("request")
+    waiter = router.create_response_waiter("request", lambda value: value)
     router.route_response({"id": "request", "error": {"code": code, "message": "Bad input"}})
 
-    error = waiter.get_nowait()
+    error = waiter.exception(timeout=0)
     assert isinstance(error, InvalidParamsError)
     assert error.message == "Bad input"
 
@@ -829,7 +1362,7 @@ def test_client_reader_routes_interleaved_turn_notifications_by_turn_id() -> Non
     ]
 
     stdout = io.StringIO("".join(json.dumps(message) + "\n" for message in messages))
-    client._reader_loop(stdout, client._router)
+    client._reader_loop(stdout, client._router, client._tools)
 
     first_turn_events = [
         client.next_turn_notification("turn-1"),

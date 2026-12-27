@@ -459,6 +459,27 @@ def test_async_text_stream_starts_after_fork():
             child.join()
 
 
+def test_sync_completion_wait_leaves_reused_turn_id_alone(monkeypatch):
+    client = CodexClient()
+    client.register_turn_notifications("turn-1")
+    original = client._router.turn_subscription("turn-1")
+    read = original.next
+    completed = turn_events(client)[-1]
+
+    def reconnect_before_read():
+        client._router.fail_all(TransportClosedError("disconnected"))
+        client._router = MessageRouter()
+        client.register_turn_notifications("turn-1")
+        client._router.route_notification(completed)
+        return read()
+
+    monkeypatch.setattr(original, "next", reconnect_before_read)
+    with pytest.raises(TransportClosedError, match="disconnected"):
+        client.wait_for_turn_completed("turn-1")
+    assert client.next_turn_notification("turn-1") == completed
+    client.unregister_turn_notifications("turn-1")
+
+
 def test_async_text_stream_stays_on_its_original_connection(monkeypatch):
     async def scenario():
         client = AsyncCodexClient()

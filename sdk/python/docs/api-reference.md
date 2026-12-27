@@ -153,6 +153,7 @@ Properties/methods:
 - `login_chatgpt_device_code() -> DeviceCodeLoginHandle`
 - `account(*, refresh_token: bool = False) -> GetAccountResponse`
 - `logout() -> None`
+- [`with_tools(*, tools)`](#python-tools) binds functions to threads you start, resume or fork through the returned view.
 - `thread_start(*, approval_mode=ApprovalMode.auto_review, base_instructions=None, config=None, cwd=None, developer_instructions=None, ephemeral=None, model=None, model_provider=None, personality=None, sandbox: Sandbox | None = None) -> Thread`
 - `thread_list(*, archived=None, cursor=None, cwd=None, limit=None, model_providers=None, sort_key=None, source_kinds=None) -> ThreadListResponse`
 - `thread_resume(thread_id: str, *, approval_mode=None, base_instructions=None, config=None, cwd=None, developer_instructions=None, include_turns: bool | None = None, model=None, model_provider=None, personality=None, sandbox: Sandbox | None = None, service_tier=None) -> Thread`
@@ -271,6 +272,7 @@ Properties/methods:
 - `login_chatgpt_device_code() -> Awaitable[AsyncDeviceCodeLoginHandle]`
 - `account(*, refresh_token: bool = False) -> Awaitable[GetAccountResponse]`
 - `logout() -> Awaitable[None]`
+- [`with_tools(*, tools)`](#python-tools) binds functions to threads you start, resume or fork through the returned view.
 - `thread_start(*, approval_mode=ApprovalMode.auto_review, base_instructions=None, config=None, cwd=None, developer_instructions=None, ephemeral=None, model=None, model_provider=None, personality=None, sandbox: Sandbox | None = None) -> Awaitable[AsyncThread]`
 - `thread_list(*, archived=None, cursor=None, cwd=None, limit=None, model_providers=None, sort_key=None, source_kinds=None) -> Awaitable[ThreadListResponse]`
 - `thread_resume(thread_id: str, *, approval_mode=None, base_instructions=None, config=None, cwd=None, developer_instructions=None, include_turns: bool | None = None, model=None, model_provider=None, personality=None, sandbox: Sandbox | None = None, service_tier=None) -> Awaitable[AsyncThread]`
@@ -290,6 +292,80 @@ Async context manager:
 async with AsyncCodex() as codex:
     ...
 ```
+
+## Python tools
+
+Pass functions or bound methods to `codex.with_tools(tools=[...])`.
+Use the returned view to start, resume or fork a thread. It shares the
+client's connection. Threads you start directly on `codex` don't inherit
+the view's tools. Create a new view after switching clients.
+
+The SDK uses each function's name, docstring and parameter annotations to
+describe the tool to the model.
+Python tools require a local App Server and the experimental API, which
+the SDK enables by default (`CodexConfig(experimental_api=True)`).
+If you use `transport_factory`, the SDK rejects tool registration because a
+shared server can forward calls from another client.
+
+**Tools run with your application's permissions.** The Codex sandbox and
+approval settings don't restrict Python callbacks. Treat arguments as
+untrusted input, check authorization inside the function, and return only
+data you want the model to see.
+
+```python
+from openai_codex import Codex
+
+
+def lookup_owner(component: str) -> str:
+    """Return the team that owns a component."""
+    return {"search": "retrieval", "login": "identity"}.get(component, "unknown")
+
+
+with Codex() as codex:
+    thread = codex.with_tools(tools=[lookup_owner]).thread_start()
+    print(thread.run("Use lookup_owner to find who owns search.").final_response)
+```
+
+See [Call a Python function from Codex](python-tools.md) to verify the call,
+then use the tool again in a new client.
+
+### Define inputs and return values
+
+Give each tool a unique name and use named parameters. The SDK reserves
+`exec_command` and `shell_command` for built-in tools. Pydantic
+validates arguments against the annotations before the function runs. Use
+`list[T]` for arrays. The SDK rejects `Iterable[T]` because Pydantic would
+defer validation until the function reads the items.
+
+If you use Pydantic aliases, give each parameter a unique string alias.
+Keep alias validation enabled and avoid combining aliases with `**kwargs`
+or `extra="allow"`. The SDK rejects these combinations because an extra
+argument could overwrite a validated value.
+
+Return text or a JSON-serializable value. A plain function's return value
+is data, so returning `{"is_error": True}` still counts as a successful
+call. Invalid arguments, exceptions, and results the SDK can't serialize
+produce a failed tool call. Exception details stay local.
+
+### Run async functions
+
+Both clients run synchronous functions on worker threads. For an
+`async def` tool, use `AsyncCodex`. Keep the event loop that registered the
+function running, including when you resume or fork a thread. Interrupting
+the turn or closing the client requests cancellation of pending async
+calls. A synchronous function that has already started can keep running.
+
+### Resume or fork a thread with tools
+
+The runtime can save tool names and input schemas with a thread. Each
+client keeps its own Python functions. On a new client, call
+`bound = codex.with_tools(tools=[lookup_owner])`. Then call
+`bound.thread_resume(thread_id)` or `bound.thread_fork(thread_id)`.
+Both methods use the saved declarations. To change the input schema or
+add a tool, start a new thread.
+
+Resuming a live thread on the same client replaces only the handlers you
+supply. A call to a saved tool without a handler fails.
 
 ## Hosting an MCP server in your app
 

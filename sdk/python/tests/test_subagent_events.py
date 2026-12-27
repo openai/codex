@@ -238,6 +238,7 @@ def test_cancelled_async_wait_releases_only_its_own_subscription():
 def test_buffered_child_completion_never_reads_from_a_new_connection(monkeypatch, async_api):
     async def scenario():
         codex = AsyncCodex()
+        codex._initialized = True  # Deliver simulated events on the active session.
         client = codex._client._sync
 
         def handle():

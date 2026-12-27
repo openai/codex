@@ -8,7 +8,7 @@ from collections import deque
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from typing import Generator, final
+from typing import Callable, Generator, TypeVar, final
 
 from ._goal import _GoalOperationState
 from ._user_input import UserInput
@@ -18,7 +18,8 @@ from .generated.notification_registry import notification_turn_id
 from .generated.v2_all import AccountLoginCompletedNotification, ServerRequestResolvedNotification
 from .models import JsonObject, JsonValue, Notification, UnknownNotification
 
-ResponseQueueItem = JsonValue | BaseException
+ResultT = TypeVar("ResultT")
+ResponseWaiter = Callable[[JsonValue | BaseException], None]
 NotificationQueueItem = Notification | BaseException
 
 
@@ -161,7 +162,7 @@ class MessageRouter:
         self._closing = False
         self._closed_reason: str | None = None
         self.user_input: UserInput | None = None
-        self._response_waiters: dict[str, queue.Queue[ResponseQueueItem]] = {}
+        self._response_waiters: dict[str, ResponseWaiter] = {}
         self._login_notifications: dict[
             str, queue.Queue[NotificationQueueItem] | LoginCompletion
         ] = {}
@@ -197,14 +198,25 @@ class MessageRouter:
             if self._closing:
                 raise TransportClosedError("App Server transport is closing")
 
-    def create_response_waiter(self, request_id: str) -> queue.Queue[ResponseQueueItem]:
-        """Register a one-shot queue for a JSON-RPC response id."""
+    def create_response_waiter(
+        self, request_id: str, decode: Callable[[JsonValue], ResultT]
+    ) -> Future[ResultT]:
+        """Apply the internal decoder before the reader can process the next message."""
+        result: Future[ResultT] = Future()
 
-        waiter: queue.Queue[ResponseQueueItem] = queue.Queue(maxsize=1)
+        def deliver(value: JsonValue | BaseException) -> None:
+            if isinstance(value, BaseException):
+                result.set_exception(value)
+                return
+            try:
+                result.set_result(decode(value))
+            except Exception as exc:
+                result.set_exception(exc)
+
         with self._lock:
             self.ensure_open()
-            self._response_waiters[request_id] = waiter
-        return waiter
+            self._response_waiters[request_id] = deliver
+        return result
 
     def discard_response_waiter(self, request_id: str) -> None:
         """Remove a response waiter when the request could not be written."""
@@ -483,7 +495,7 @@ class MessageRouter:
         """Deliver a JSON-RPC response or error to its request waiter."""
 
         # Keep the waiter reachable by fail_all until decoding has succeeded.
-        item: ResponseQueueItem = msg.get("result")
+        item: JsonValue | BaseException = msg.get("result")
         if "error" in msg:
             err = msg["error"]
             item = CodexError("Malformed JSON-RPC error response")
@@ -506,7 +518,7 @@ class MessageRouter:
         with self._lock:
             waiter = self._response_waiters.pop(str(msg.get("id")), None)
         if waiter is not None:
-            waiter.put(item)
+            waiter(item)
 
     def route_notification(self, notification: Notification) -> None:
         """Deliver a notification to a turn queue or the global queue."""
@@ -598,7 +610,7 @@ class MessageRouter:
         # Put the same transport failure into every queue so no SDK call blocks
         # forever waiting for a response that cannot arrive.
         for waiter in response_waiters:
-            waiter.put(exc)
+            waiter(exc)
         for goal_operation in goal_operations:
             goal_operation.fail(exc)
         self._global_notifications.put(exc)
