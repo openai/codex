@@ -127,6 +127,18 @@ def _params_dict(
         )
         if not isinstance(dumped, dict):
             raise TypeError("Expected model_dump() to return dict")
+        # An explicit null clears the service tier or filters for unsectioned threads.
+        if isinstance(params, V2ThreadListParams):
+            name = "section_id"
+        elif isinstance(
+            params,
+            (V2ThreadStartParams, V2ThreadResumeParams, V2ThreadForkParams, V2TurnStartParams),
+        ):
+            name = "service_tier"
+        else:
+            return dumped
+        if name in params.model_fields_set and getattr(params, name, ...) is None:
+            dumped.update(model_dump(by_alias=True, include={name}, mode="json"))
         return dumped
     if isinstance(params, dict):
         return params

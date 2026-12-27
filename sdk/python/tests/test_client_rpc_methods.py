@@ -39,6 +39,7 @@ from openai_codex.generated.v2_all import (
     ThreadQueueChangedNotification,
     ThreadRealtimeItemCompletedNotification,
     ThreadRealtimeItemStartedNotification,
+    ThreadResumeParams,
     ThreadResumeResponse,
     ThreadStartParams,
     ThreadStartResponse,
@@ -329,6 +330,31 @@ def test_generated_params_models_are_snake_case_and_dump_by_alias() -> None:
     assert "search_term" in ThreadListParams.model_fields
     dumped = _params_dict(params)
     assert dumped == {"searchTerm": "needle", "limit": 5}
+
+
+@pytest.mark.parametrize(
+    ("model", "required", "key", "value"),
+    [
+        (ThreadStartParams, {}, "serviceTier", "priority"),
+        (ThreadResumeParams, {"threadId": "t"}, "serviceTier", "priority"),
+        (ThreadForkParams, {"threadId": "t"}, "serviceTier", "priority"),
+        (TurnStartParams, {"threadId": "t", "input": []}, "serviceTier", "priority"),
+        (ThreadListParams, {}, "sectionId", "work"),
+    ],
+)
+def test_typed_requests_preserve_omitted_null_and_explicit_values(model, required, key, value):
+    """Null clears the tier or selects unsectioned threads. Omission does neither."""
+    for option in ({}, {key: None}, {key: value}):
+        wire = {**required, **option}
+        assert _params_dict(model.model_validate(wire)) == _params_dict(wire) == wire
+
+
+def test_typed_requests_ignore_unrelated_and_deleted_null_fields() -> None:
+    params = ThreadStartParams(service_tier=None).model_copy(update={"section_id": None})
+    assert _params_dict(params) == {"serviceTier": None}
+    del params.service_tier
+    assert _params_dict(params) == {}
+    assert _params_dict(ThreadListParams().model_copy(update={"service_tier": None})) == {}
 
 
 def test_generated_v2_bundle_has_single_shared_plan_type_definition() -> None:

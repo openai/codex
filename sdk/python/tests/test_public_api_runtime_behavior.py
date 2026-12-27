@@ -105,38 +105,56 @@ def test_async_codex_initializes_only_once_under_concurrency() -> None:
 
 @pytest.mark.parametrize("api_type", [Codex, AsyncCodex])
 @pytest.mark.parametrize(
-    ("options", "expected"),
+    ("method", "args", "options", "expected"),
     [
-        ({}, {}),
-        ({"include_turns": None}, {}),
-        ({"include_turns": True}, {"excludeTurns": False}),
-        ({"include_turns": False}, {"excludeTurns": True}),
+        ("thread_list", (), {}, {}),
+        ("thread_list", (), {"section_id": "work"}, {"sectionId": "work"}),
+        (
+            "thread_start",
+            (),
+            {},
+            {"approvalPolicy": "on-request", "approvalsReviewer": "auto_review"},
+        ),
+        (
+            "thread_start",
+            (),
+            {"service_tier": "priority"},
+            {
+                "approvalPolicy": "on-request",
+                "approvalsReviewer": "auto_review",
+                "serviceTier": "priority",
+            },
+        ),
+        *[
+            (method, ("thread-1",), options, {"threadId": "thread-1", **expected})
+            for method in ("thread_resume", "thread_fork")
+            for options, expected in [
+                ({}, {}),
+                ({"include_turns": None}, {}),
+                ({"include_turns": True}, {"excludeTurns": False}),
+                ({"include_turns": False}, {"excludeTurns": True}),
+                ({"service_tier": "priority"}, {"serviceTier": "priority"}),
+            ]
+        ],
     ],
 )
-def test_include_turns_preserves_omission_and_inverts_explicit_values(
-    api_type, options, expected
+def test_thread_options_preserve_omission_and_invert_include_turns(
+    api_type, method, args, options, expected
 ) -> None:
     async def scenario() -> None:
         async_api = api_type is AsyncCodex
         rpc = AsyncMock if async_api else Mock
-        thread_response = SimpleNamespace(thread=SimpleNamespace(id="thread-2"))
-        client = SimpleNamespace(
-            thread_resume=rpc(return_value=thread_response),
-            thread_fork=rpc(return_value=thread_response),
-        )
+        request = rpc(return_value=SimpleNamespace(thread=SimpleNamespace(id="thread-2")))
         codex = api_type.__new__(api_type)
-        codex._client = client
+        codex._client = SimpleNamespace(**{method: request})
         codex._initialized = True
 
-        for method in ("thread_resume", "thread_fork"):
-            thread = getattr(codex, method)("thread-1", **options)
-            if async_api:
-                thread = await thread
-            assert thread.id == "thread-2"
-            assert _params_dict(getattr(client, method).call_args.args[1]) == {
-                "threadId": "thread-1",
-                **expected,
-            }
+        result = getattr(codex, method)(*args, **options)
+        if async_api:
+            result = await result
+        if method != "thread_list":
+            assert result.id == "thread-2"
+        assert _params_dict(request.call_args.args[-1]) == expected
 
     asyncio.run(scenario())
 
@@ -144,9 +162,21 @@ def test_include_turns_preserves_omission_and_inverts_explicit_values(
 @pytest.mark.parametrize("api_type", [Codex, AsyncCodex])
 @pytest.mark.parametrize("method", ["run", "turn"])
 @pytest.mark.parametrize(
+    ("tiers", "expected_tiers"),
+    [
+        ({}, {}),
+        (
+            {"service_tier": "priority", "turn_service_tier": "default"},
+            {"serviceTier": "priority", "serviceTierForTurn": "default"},
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     "content", [None, "External update", [{"type": "input_text", "text": "External update"}]]
 )
-def test_turn_inputs_and_options_reach_the_client(api_type, method, content) -> None:
+def test_turn_inputs_and_options_reach_the_client(
+    api_type, method, content, tiers, expected_tiers
+) -> None:
     """User and external inputs preserve distinct wire representations for every entry point."""
 
     async def scenario() -> None:
@@ -182,12 +212,7 @@ def test_turn_inputs_and_options_reach_the_client(api_type, method, content) -> 
             if content is None
             else ExternalMessage(tool_name="notifications", namespace="slack", content=content)
         )
-        turn = getattr(thread, method)(
-            input,
-            service_tier="priority",
-            turn_service_tier="default",
-            source="automation",
-        )
+        turn = getattr(thread, method)(input, source="automation", **tiers)
         if async_api:
             turn = await turn
         assert turn.id == "turn-1"
@@ -204,9 +229,8 @@ def test_turn_inputs_and_options_reach_the_client(api_type, method, content) -> 
         assert _params_dict(client._start_turn.call_args.kwargs["params"]) == {
             "threadId": "thread-1",
             "input": expected_input,
-            "serviceTier": "priority",
-            "serviceTierForTurn": "default",
             "turnTrigger": "automation",
+            **expected_tiers,
             **expected_tool_output,
         }
 

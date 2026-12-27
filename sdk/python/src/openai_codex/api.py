@@ -173,6 +173,8 @@ class Codex:
             session_start_source=session_start_source,
             thread_source=thread_source,
         )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
         started = self._client.thread_start(params)
         return Thread(self._client, started.thread.id)
 
@@ -205,6 +207,8 @@ class Codex:
             source_kinds=source_kinds,
             use_state_db_only=use_state_db_only,
         )
+        if section_id is None:
+            params.model_fields_set.discard("section_id")
         return self._client.thread_list(params)
 
     def thread_resume(
@@ -244,6 +248,8 @@ class Codex:
             sandbox=_sandbox_mode(sandbox),
             service_tier=service_tier,
         )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
         resumed = self._client.thread_resume(thread_id, params)
         return Thread(self._client, resumed.thread.id)
 
@@ -286,6 +292,8 @@ class Codex:
             service_tier=service_tier,
             thread_source=thread_source,
         )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
         forked = self._client.thread_fork(thread_id, params)
         return Thread(self._client, forked.thread.id)
 
@@ -424,6 +432,8 @@ class AsyncCodex:
             session_start_source=session_start_source,
             thread_source=thread_source,
         )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
         started = await self._client.thread_start(params)
         return AsyncThread(self, started.thread.id)
 
@@ -457,6 +467,8 @@ class AsyncCodex:
             source_kinds=source_kinds,
             use_state_db_only=use_state_db_only,
         )
+        if section_id is None:
+            params.model_fields_set.discard("section_id")
         return await self._client.thread_list(params)
 
     async def thread_resume(
@@ -497,6 +509,8 @@ class AsyncCodex:
             sandbox=_sandbox_mode(sandbox),
             service_tier=service_tier,
         )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
         resumed = await self._client.thread_resume(thread_id, params)
         return AsyncThread(self, resumed.thread.id)
 
@@ -540,6 +554,8 @@ class AsyncCodex:
             service_tier=service_tier,
             thread_source=thread_source,
         )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
         forked = await self._client.thread_fork(thread_id, params)
         return AsyncThread(self, forked.thread.id)
 
@@ -697,6 +713,8 @@ class Thread:
             summary=summary,
             service_tier_for_turn=turn_service_tier,
         )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
         turn, subscription = self._client._start_turn(
             self.id, wire_input, params=params, for_handle=True
         )
@@ -847,6 +865,8 @@ class AsyncThread:
             summary=summary,
             service_tier_for_turn=turn_service_tier,
         )
+        if service_tier is None:
+            params.model_fields_set.discard("service_tier")
         turn, subscription = await self._codex._client._start_turn(
             self.id, wire_input, params=params, for_handle=True
         )

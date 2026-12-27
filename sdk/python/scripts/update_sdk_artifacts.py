@@ -1152,7 +1152,8 @@ def _approval_mode_model_arg_lines(*, indent: str = "            ") -> list[str]
     ]
 
 
-def _model_arg_lines(fields: list[PublicFieldSpec], *, indent: str = "            ") -> list[str]:
+def _finish_params(fields: list[PublicFieldSpec]) -> list[str]:
+    """Finish the request constructor and omit convenience defaults that differ from null."""
     lines: list[str] = []
     for field in fields:
         arg = field.py_name
@@ -1162,7 +1163,12 @@ def _model_arg_lines(fields: list[PublicFieldSpec], *, indent: str = "          
             arg = "_sandbox_policy(sandbox)"
         elif field.wire_name == "exclude_turns":
             arg = "None if include_turns is None else not include_turns"
-        lines.append(f"{indent}{field.wire_name}={arg},")
+        lines.append(f"            {field.wire_name}={arg},")
+    lines.append("        )")
+    for field in fields:
+        if field.wire_name in {"service_tier", "section_id"}:
+            lines.append(f"        if {field.py_name} is None:")
+            lines.append(f'            params.model_fields_set.discard("{field.wire_name}")')
     return lines
 
 
@@ -1194,8 +1200,7 @@ def _render_codex_block(
         _approval_mode_assignment_line("_approval_mode_settings"),
         "        params = ThreadStartParams(",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(thread_start_fields),
-        "        )",
+        *_finish_params(thread_start_fields),
         "        started = self._client.thread_start(params)",
         "        return Thread(self._client, started.thread.id)",
         "",
@@ -1206,8 +1211,7 @@ def _render_codex_block(
         "    ) -> ThreadListResponse:",
         '        """List saved conversation threads."""',
         "        params = ThreadListParams(",
-        *_model_arg_lines(thread_list_fields),
-        "        )",
+        *_finish_params(thread_list_fields),
         "        return self._client.thread_list(params)",
         "",
         "    def thread_resume(",
@@ -1226,8 +1230,7 @@ def _render_codex_block(
         "        params = ThreadResumeParams(",
         "            thread_id=thread_id,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(resume_fields),
-        "        )",
+        *_finish_params(resume_fields),
         "        resumed = self._client.thread_resume(thread_id, params)",
         "        return Thread(self._client, resumed.thread.id)",
         "",
@@ -1247,8 +1250,7 @@ def _render_codex_block(
         "        params = ThreadForkParams(",
         "            thread_id=thread_id,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(fork_fields),
-        "        )",
+        *_finish_params(fork_fields),
         "        forked = self._client.thread_fork(thread_id, params)",
         "        return Thread(self._client, forked.thread.id)",
         "",
@@ -1282,8 +1284,7 @@ def _render_async_codex_block(
         _approval_mode_assignment_line("_approval_mode_settings"),
         "        params = ThreadStartParams(",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(thread_start_fields),
-        "        )",
+        *_finish_params(thread_start_fields),
         "        started = await self._client.thread_start(params)",
         "        return AsyncThread(self, started.thread.id)",
         "",
@@ -1295,8 +1296,7 @@ def _render_async_codex_block(
         '        """List saved conversation threads."""',
         "        await self._ensure_initialized()",
         "        params = ThreadListParams(",
-        *_model_arg_lines(thread_list_fields),
-        "        )",
+        *_finish_params(thread_list_fields),
         "        return await self._client.thread_list(params)",
         "",
         "    async def thread_resume(",
@@ -1316,8 +1316,7 @@ def _render_async_codex_block(
         "        params = ThreadResumeParams(",
         "            thread_id=thread_id,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(resume_fields),
-        "        )",
+        *_finish_params(resume_fields),
         "        resumed = await self._client.thread_resume(thread_id, params)",
         "        return AsyncThread(self, resumed.thread.id)",
         "",
@@ -1338,8 +1337,7 @@ def _render_async_codex_block(
         "        params = ThreadForkParams(",
         "            thread_id=thread_id,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(fork_fields),
-        "        )",
+        *_finish_params(fork_fields),
         "        forked = await self._client.thread_fork(thread_id, params)",
         "        return AsyncThread(self, forked.thread.id)",
         "",
@@ -1431,8 +1429,7 @@ def _render_thread_block(turn_fields: list[PublicFieldSpec], *, is_async: bool =
         "            input=wire_input,",
         "            tool_output=tool_output,",
         *_approval_mode_model_arg_lines(),
-        *_model_arg_lines(turn_fields),
-        "        )",
+        *_finish_params(turn_fields),
         f"        turn, subscription = {await_prefix}{client}._start_turn(self.id, wire_input, params=params, for_handle=True)",
         f"        return {handle_type}({handle_owner}, self.id, turn.turn.id, _subscription=subscription)",
     ]
