@@ -1,3 +1,6 @@
+load("@bazel_skylib//rules:native_binary.bzl", "native_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
+load("@schema_python//:requirements.bzl", "requirement")
 load("//bazel/rules:schema_bundle.bzl", "python_sdk_exports")
 
 exports_files(["uv.lock"])
@@ -18,4 +21,113 @@ python_sdk_exports(
     schema = "//bazel/schema:stable",
     tags = ["manual"],
     visibility = ["//visibility:public"],
+)
+
+py_binary(
+    name = "protocol_contract_runner",
+    testonly = True,
+    srcs = [
+        "release_version.py",
+        "scripts/update_sdk_artifacts.py",
+        "tests/runtime_helpers.py",
+        "tests/test_contract_generation.py",
+    ] + glob(["src/**/*.py"]),
+    data = ["pyproject.toml"],
+    imports = ["src"],
+    legacy_create_init = False,
+    main = "tests/test_contract_generation.py",
+    python_version = "3.12",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "@rules_python//python/runfiles",
+        requirement("packaging"),
+        requirement("pydantic"),
+        requirement("pytest"),
+    ],
+)
+
+# Keep the schema generator in the original configuration. The Python
+# toolchain would otherwise rebuild its Rust dependencies.
+native_test(
+    name = "protocol_contract",
+    src = ":protocol_contract_runner",
+    args = [
+        "$(rlocationpath :generated)",
+        "$(rlocationpath //bazel/schema:stable)",
+    ],
+    data = [
+        ":generated",
+        "//bazel/schema:stable",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# Windows cross builds cannot run the rules_python test launcher.
+py_test(
+    name = "client_test",
+    srcs = glob(
+        [
+            "_runtime_setup.py",
+            "release_version.py",
+            "src/**/*.py",
+            "tests/**/*.py",
+        ],
+        # These modules use the installed SDK, the app server, or repository fixtures.
+        exclude = [
+            "tests/installed_sdk_smoke.py",
+            "tests/test_app_server_*.py",
+            "tests/test_artifact_workflow_and_binaries.py",
+            "tests/test_contract_generation.py",
+            "tests/test_locked_python_tool.py",
+            "tests/test_mcp_conformance_fixtures.py",
+            "tests/test_real_app_server_integration.py",
+        ],
+    ),
+    args = [
+        "-p",
+        "no:cacheprovider",
+        package_name() + "/tests",
+    ],
+    data = [
+        "pyproject.toml",
+        "scripts/update_sdk_artifacts.py",
+        "src/openai_codex/py.typed",
+    ] + glob(["examples/**/*.py"]),
+    imports = ["src"],
+    legacy_create_init = False,
+    main_module = "pytest",
+    python_version = "3.12",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        requirement("openai-codex-cli-bin"),
+        requirement("packaging"),
+        requirement("pydantic"),
+        requirement("pytest"),
+    ],
+)
+
+_RUFF_INPUTS = ["pyproject.toml"] + glob([
+    "*.py",
+    "examples/**/*.py",
+    "scripts/**/*.py",
+    "src/**/*.py",
+    "tests/**/*.py",
+])
+
+py_test(
+    name = "ruff_test",
+    size = "small",
+    args = [
+        "check",
+        "--no-cache",
+        "--force-exclude",
+    ] + ["$(rootpath %s)" % src for src in _RUFF_INPUTS],
+    # Put the wheel's native Ruff binary on the path searched by python -m ruff.
+    config_settings = {"@rules_python//python/config_settings:venvs_site_packages": "yes"},
+    data = _RUFF_INPUTS,
+    legacy_create_init = False,
+    main_module = "ruff",
+    python_version = "3.12",
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [requirement("ruff")],
 )

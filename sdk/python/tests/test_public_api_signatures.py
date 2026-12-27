@@ -217,7 +217,7 @@ def test_root_exports_sandbox_presets() -> None:
 
 def test_package_and_default_client_versions_follow_project_version() -> None:
     """The importable package version should stay aligned with pyproject metadata."""
-    pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    pyproject_path = Path(__file__).absolute().parents[1] / "pyproject.toml"
     pyproject = tomllib.loads(pyproject_path.read_text())
 
     assert openai_codex.__version__ == pyproject["project"]["version"]
@@ -308,7 +308,7 @@ def test_types_star_import_matches_public_types() -> None:
 
 def test_examples_use_public_import_surfaces() -> None:
     """Examples should teach users the public root and type-module imports only."""
-    examples_root = Path(__file__).resolve().parents[1] / "examples"
+    examples_root = Path(__file__).absolute().parents[1] / "examples"
     private_import_markers = [
         "openai_codex.api",
         "openai_codex.client",

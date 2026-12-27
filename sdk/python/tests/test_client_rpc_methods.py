@@ -44,7 +44,7 @@ from openai_codex.generated.v2_all import (
 from openai_codex.models import InitializeResponse, JsonObject, Notification, UnknownNotification
 from openai_codex.types import ThreadSource
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).absolute().parents[1]
 
 
 def test_model_provider_responses_preserve_wire_fields_for_each_auth_mode() -> None:

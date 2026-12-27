@@ -23,7 +23,7 @@ from openai_codex.client import _params_dict
 from openai_codex.generated.v2_all import TurnCompletedNotification, TurnStartParams
 from openai_codex.models import InitializeResponse, Notification
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).absolute().parents[1]
 
 
 def _approval_settings(params: list[Any]) -> list[dict[str, object]]:

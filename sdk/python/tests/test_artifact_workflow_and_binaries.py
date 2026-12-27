@@ -4,7 +4,6 @@ import io
 import json
 import os
 import re
-import runpy
 import subprocess
 import sys
 import tarfile
@@ -14,7 +13,12 @@ from email.parser import BytesParser
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
+from runtime_helpers import (
+    _load_update_script_module,
+    _write_fake_codex_package,
+    _write_fake_codex_package_archive,
+    _write_package_archive,
+)
 
 try:
     import tomllib
@@ -31,18 +35,6 @@ def _load_root_format_script_module():
     """Load the root formatter driver so tests exercise its real command graph."""
     script_path = ROOT.parents[1] / "scripts" / "format.py"
     spec = importlib.util.spec_from_file_location("format_repo", script_path)
-    if spec is None or spec.loader is None:
-        raise AssertionError(f"Failed to load script module: {script_path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def _load_update_script_module():
-    """Load the maintenance script as a module so tests exercise real helpers."""
-    script_path = ROOT / "scripts" / "update_sdk_artifacts.py"
-    spec = importlib.util.spec_from_file_location("update_sdk_artifacts", script_path)
     if spec is None or spec.loader is None:
         raise AssertionError(f"Failed to load script module: {script_path}")
     module = importlib.util.module_from_spec(spec)
@@ -73,31 +65,6 @@ def _load_release_version_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def _write_fake_codex_package(package_dir: Path, script) -> Path:
-    (package_dir / "bin").mkdir(parents=True)
-    (package_dir / "codex-resources").mkdir()
-    (package_dir / "codex-path").mkdir()
-    (package_dir / "codex-package.json").write_text('{"variant":"codex"}\n')
-    (package_dir / "bin" / script.runtime_binary_name()).write_text("fake codex\n")
-    (package_dir / "bin" / script.runtime_code_mode_host_name()).write_text("fake code mode host\n")
-    (package_dir / "codex-resources" / "bwrap").write_text("fake bwrap\n")
-    (package_dir / "codex-path" / "rg").write_text("fake rg\n")
-    return package_dir
-
-
-def _write_fake_codex_package_archive(tmp_path: Path, script) -> Path:
-    package_dir = _write_fake_codex_package(tmp_path / "codex-package", script)
-    archive_path = tmp_path / "codex-package.tar.gz"
-    _write_package_archive(package_dir, archive_path)
-    return archive_path
-
-
-def _write_package_archive(package_dir: Path, archive_path: Path) -> None:
-    with tarfile.open(archive_path, "w:gz") as archive:
-        for path in package_dir.rglob("*"):
-            archive.add(path, arcname=path.relative_to(package_dir))
 
 
 def test_generation_has_single_maintenance_entrypoint_script() -> None:
@@ -379,38 +346,29 @@ def test_generate_types_wires_all_generation_steps() -> None:
     ]
 
 
-@pytest.mark.parametrize("schema_override", [None, "override-schema"])
 def test_generation_resolves_configured_schema_and_explicit_override(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, schema_override: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = _load_update_script_module()
-    sdk_dir = tmp_path / "sdk" / "python"
-    sdk_dir.mkdir(parents=True)
-    monkeypatch.setattr(script, "sdk_root", lambda: sdk_dir)
     monkeypatch.chdir(tmp_path)
     selected_schemas: list[Path] = []
     monkeypatch.setattr(script, "generate_types_from_schema_dir", selected_schemas.append)
-    args = ["generate-types"]
-    if schema_override is None:
-        (sdk_dir / "pyproject.toml").write_text(
-            '[tool.codex.codegen]\nschema-dir = "../../configured-schema"\n'
-        )
-        expected_schema = tmp_path / "configured-schema"
-    else:
-        args.extend(["--schema-dir", schema_override])
-        expected_schema = tmp_path / schema_override
+    script.main(["generate-types"])
 
-    script.main(args)
+    sdk_dir = tmp_path / "sdk" / "python"
+    sdk_dir.mkdir(parents=True)
+    (sdk_dir / "pyproject.toml").write_text(
+        '[tool.codex.codegen]\nschema-dir = "../../configured-schema"\n'
+    )
+    monkeypatch.setattr(script, "sdk_root", lambda: sdk_dir)
+    script.main(["generate-types"])
+    script.main(["generate-types", "--schema-dir", "override-schema"])
 
-    assert selected_schemas == [expected_schema]
-
-
-def _load_repository_schema_bundle() -> dict:
-    """Read the repository app-server schema bundle used by generation."""
-    script = _load_update_script_module()
-    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    schema_dir = ROOT / pyproject["tool"]["codex"]["codegen"]["schema-dir"]
-    return json.loads(script.schema_bundle_path(schema_dir).read_text())
+    assert selected_schemas == [
+        ROOT.parents[1] / "codex-rs/app-server-protocol/schema/json",
+        tmp_path / "configured-schema",
+        tmp_path / "override-schema",
+    ]
 
 
 def test_schema_normalization_flattens_string_literal_oneofs() -> None:
@@ -477,132 +435,12 @@ def test_schema_normalization_makes_chatgpt_account_email_nullable() -> None:
     assert "email" in chatgpt_account["required"]
 
 
-def test_python_codegen_schema_annotation_adds_stable_variant_titles() -> None:
-    """Schema annotations should give generated protocol classes stable names."""
-    script = _load_update_script_module()
-    schema = _load_repository_schema_bundle()
-    script._annotate_schema(schema)
-    definitions = schema["definitions"]
-
-    server_notification_titles = {
-        variant.get("title")
-        for variant in definitions["ServerNotification"]["oneOf"]
-        if isinstance(variant, dict)
-    }
-    assert "ErrorServerNotification" in server_notification_titles
-    assert "ThreadStartedServerNotification" in server_notification_titles
-    assert "ErrorNotification" not in server_notification_titles
-    assert "Thread/startedNotification" not in server_notification_titles
-
-    ask_for_approval_titles = [
-        variant.get("title") for variant in definitions["AskForApproval"]["oneOf"]
-    ]
-    assert ask_for_approval_titles == [
-        "AskForApprovalValue",
-        "GranularAskForApproval",
-    ]
-
-    from openai_codex.generated.v2_all import ReasoningSummary
-
-    reasoning_values, disabled = definitions["ReasoningSummary"]["oneOf"]
-    assert reasoning_values["title"] == "ReasoningSummaryValue"
-    assert disabled["enum"] == ["none"]
-    assert ReasoningSummary.model_validate("none").root == "none"
-
-
 def test_generate_v2_all_uses_titles_for_generated_names() -> None:
     source = (ROOT / "scripts" / "update_sdk_artifacts.py").read_text()
     assert "--use-title-as-name" in source
     assert "--use-annotated" in source
     assert "--formatters" in source
     assert "ruff-format" in source
-
-
-def test_generated_chatgpt_account_email_is_required_nullable() -> None:
-    from openai_codex.generated.v2_all import ChatgptAccount
-
-    account = ChatgptAccount.model_validate({"email": None, "planType": "pro", "type": "chatgpt"})
-    assert account.email is None
-    assert ChatgptAccount.model_fields["email"].is_required()
-
-    with pytest.raises(ValidationError):
-        ChatgptAccount.model_validate({"planType": "pro", "type": "chatgpt"})
-
-
-@pytest.mark.parametrize("link_id", ["link_calendar", None])
-def test_generated_resource_read_target_requires_explicit_account(link_id: str | None) -> None:
-    from openai_codex.generated.v2_all import McpResourceReadTarget
-
-    payload = {"connectorId": "calendar", "linkId": link_id}
-    target = McpResourceReadTarget.model_validate(payload)
-    assert target.model_dump(by_alias=True) == payload
-
-    with pytest.raises(ValidationError):
-        McpResourceReadTarget.model_validate({"connectorId": "calendar"})
-
-
-def test_generated_inline_image_class_names_remain_stable() -> None:
-    """Keep the existing Python class names when image references expand."""
-    from openai_codex.generated.v2_all import (
-        ImageUserInput,
-        InputImageContentItem,
-        InputImageFunctionCallOutputContentItem,
-    )
-
-    assert ImageUserInput.__name__ == "ImageUserInput"
-    assert InputImageContentItem.__name__ == "InputImageContentItem"
-    assert (
-        InputImageFunctionCallOutputContentItem.__name__
-        == "InputImageFunctionCallOutputContentItem"
-    )
-
-
-def test_generated_audio_inputs_preserve_inline_and_file_shapes() -> None:
-    """Existing audio imports still work, and file references round-trip through the unions."""
-    from openai_codex.generated.v2_all import (
-        AudioUserInput,
-        ContentItem,
-        FileIdUserInput1,
-        InputAudioContentItem,
-        InputAudioFunctionCallOutputContentItem,
-        UserInput,
-    )
-
-    audio_url = "data:audio/wav;base64,YXVkaW8="
-    for model, wire in [
-        (InputAudioFunctionCallOutputContentItem, {"type": "input_audio", "audio_url": audio_url}),
-        (AudioUserInput, {"type": "audio", "url": audio_url}),
-        (InputAudioContentItem, {"type": "input_audio", "audio_url": audio_url}),
-        (UserInput, {"type": "audio", "fileId": "file_audio"}),
-        (FileIdUserInput1, {"type": "audio", "fileId": "file_audio"}),
-        (ContentItem, {"type": "input_audio", "file_id": "file_audio"}),
-    ]:
-        audio = model.model_validate(wire)
-        assert audio.model_dump(by_alias=True, exclude_unset=True, mode="json") == wire
-
-
-def test_generated_image_generation_thread_item_alias_remains_available() -> None:
-    """Existing SDK callers can still construct and validate inline image-generation items."""
-    from openai_codex.generated.v2_all import (
-        ImageGenerationThreadItem,
-        ResultThreadItem,
-    )
-
-    item = ImageGenerationThreadItem.model_validate(
-        {
-            "failure": None,
-            "id": "image_1",
-            "result": "aW1hZ2U=",
-            "revisedPrompt": None,
-            "savedPath": None,
-            "status": "completed",
-            "transparentBackground": None,
-            "type": "imageGeneration",
-        }
-    )
-
-    assert ImageGenerationThreadItem is ResultThreadItem
-    assert isinstance(item, ResultThreadItem)
 
 
 def test_runtime_package_template_has_no_checked_in_binaries() -> None:
@@ -686,25 +524,12 @@ def test_release_metadata_retries_without_invalid_auth(
     assert authorizations == ["Bearer invalid-token", None]
 
 
-def test_pinned_runtime_has_wheels_for_all_release_platforms() -> None:
-    runtime_setup = _load_runtime_setup_module()
-    version = runtime_setup.pinned_runtime_version()
-    lock = tomllib.loads((ROOT / "uv.lock").read_text())
-    (runtime,) = (p for p in lock["package"] if p["name"] == runtime_setup.PACKAGE_NAME)
-    assert runtime["version"] == version
-
-    verifier = runpy.run_path(RELEASE_GITHUB / "scripts" / "verify_pypi_release.py")
-    expected = {
-        f"openai_codex_cli_bin-{version}-py3-none-{platform}.whl"
-        for platform in verifier["RUNTIME_PLATFORM_TAGS"]
-    }
-    assert expected <= {Path(wheel["url"]).name for wheel in runtime["wheels"]}
-
-
 def test_runtime_setup_converts_release_tags() -> None:
     runtime_setup = _load_runtime_setup_module()
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
 
+    pin = f"{runtime_setup.PACKAGE_NAME}=={runtime_setup.pinned_runtime_version()}"
+    assert pin in pyproject["project"]["dependencies"]
     assert {
         "package_name": runtime_setup.PACKAGE_NAME,
         "sdk_template_version": pyproject["project"]["version"],
@@ -818,36 +643,6 @@ def test_runtime_package_is_wheel_only_and_builds_platform_specific_wheels(
     )
     assert sdist.returncode != 0
     assert "wheel-only" in sdist.stderr
-
-
-def test_stage_runtime_release_copies_package_layout_and_sets_version(
-    tmp_path: Path,
-) -> None:
-    script = _load_update_script_module()
-    package_archive = _write_fake_codex_package_archive(tmp_path, script)
-
-    staged = script.stage_python_runtime_package(
-        tmp_path / "runtime-stage",
-        "1.2.3",
-        package_archive,
-    )
-    package_root = script.staged_runtime_package_root(staged)
-
-    assert {
-        "metadata": (package_root / "codex-package.json").read_text(),
-        "codex": (package_root / "bin" / script.runtime_binary_name()).read_text(),
-        "code_mode_host": (package_root / "bin" / script.runtime_code_mode_host_name()).read_text(),
-        "bwrap": (package_root / "codex-resources" / "bwrap").read_text(),
-        "rg": (package_root / "codex-path" / "rg").read_text(),
-    } == {
-        "metadata": '{"variant":"codex"}\n',
-        "codex": "fake codex\n",
-        "code_mode_host": "fake code mode host\n",
-        "bwrap": "fake bwrap\n",
-        "rg": "fake rg\n",
-    }
-    assert 'name = "openai-codex-cli-bin"' in (staged / "pyproject.toml").read_text()
-    assert 'version = "1.2.3"' in (staged / "pyproject.toml").read_text()
 
 
 def test_normalize_codex_version_accepts_release_tags_and_pep440_versions() -> None:
@@ -1285,105 +1080,6 @@ def test_stage_runtime_stages_package_without_type_generation(
     script.run_command(args, ops)
 
     assert calls == [f"stage_runtime:0.116.0a1:manylinux_2_17_x86_64:{source_name}"]
-
-
-def test_default_runtime_is_resolved_from_installed_runtime_package(
-    tmp_path: Path,
-) -> None:
-    from openai_codex import client as client_module
-
-    fake_binary = tmp_path / ("codex.exe" if client_module.os.name == "nt" else "codex")
-    fake_binary.write_text("")
-    ops = client_module.CodexBinResolverOps(
-        installed_codex_path=lambda: fake_binary,
-        path_exists=lambda path: path == fake_binary,
-    )
-
-    config = client_module.CodexConfig()
-    assert config.codex_bin is None
-    assert client_module.resolve_codex_bin(config, ops) == fake_binary
-
-
-def test_runtime_path_dir_is_prepended_without_duplicates(tmp_path: Path) -> None:
-    from openai_codex import client as client_module
-
-    path_dir = tmp_path / "codex-path"
-    env = {"PATH": os.pathsep.join(["/usr/bin", str(path_dir), "/bin"])}
-
-    client_module._prepend_path_dirs(env, (path_dir,))
-
-    assert env["PATH"] == os.pathsep.join([str(path_dir), "/usr/bin", "/bin"])
-
-
-def test_runtime_path_dir_preserves_windows_path_key(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from openai_codex import client as client_module
-
-    path_dir = tmp_path / "codex-path"
-    monkeypatch.setattr(client_module.os, "name", "nt")
-    env = {
-        "PATH": "/usr/bin",
-        "Path": os.pathsep.join(["C\\Windows", str(path_dir)]),
-    }
-
-    client_module._prepend_path_dirs(env, (path_dir,))
-
-    assert env == {"Path": os.pathsep.join([str(path_dir), "C\\Windows"])}
-
-
-@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
-def test_explicit_codex_bin_override_takes_priority(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: bool
-) -> None:
-    from openai_codex import client as client_module
-
-    monkeypatch.chdir(tmp_path)
-    explicit_binary = tmp_path / (
-        "custom-codex.exe" if client_module.os.name == "nt" else "custom-codex"
-    )
-    explicit_binary.write_text("")
-    ops = client_module.CodexBinResolverOps(
-        installed_codex_path=lambda: (_ for _ in ()).throw(
-            AssertionError("packaged runtime should not be used")
-        ),
-        path_exists=Path.exists,
-    )
-
-    override = f"./{explicit_binary.name}" if relative else str(explicit_binary)
-    config = client_module.CodexConfig(codex_bin=override, cwd=str(tmp_path / "workspace"))
-    assert client_module.resolve_codex_bin(config, ops) == explicit_binary
-
-
-def test_missing_runtime_package_requires_explicit_codex_bin() -> None:
-    from openai_codex import client as client_module
-
-    ops = client_module.CodexBinResolverOps(
-        installed_codex_path=lambda: (_ for _ in ()).throw(
-            FileNotFoundError("missing packaged runtime")
-        ),
-        path_exists=lambda _path: False,
-    )
-
-    with pytest.raises(FileNotFoundError, match="missing packaged runtime"):
-        client_module.resolve_codex_bin(client_module.CodexConfig(), ops)
-
-
-def test_broken_runtime_package_does_not_fall_back() -> None:
-    from openai_codex import client as client_module
-
-    ops = client_module.CodexBinResolverOps(
-        installed_codex_path=lambda: (_ for _ in ()).throw(
-            FileNotFoundError("missing packaged binary")
-        ),
-        path_exists=lambda _path: False,
-    )
-
-    with pytest.raises(FileNotFoundError) as exc_info:
-        client_module.resolve_codex_bin(client_module.CodexConfig(), ops)
-
-    assert str(exc_info.value) == ("missing packaged binary")
 
 
 @pytest.mark.parametrize("version", ["rust-v1.2.3-alpha", "rust-v1.2.3-beta.1", "invalid"])

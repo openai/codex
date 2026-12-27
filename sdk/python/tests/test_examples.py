@@ -16,7 +16,7 @@ from openai_codex.generated.v2_all import (
     TurnSteerResponse,
 )
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+EXAMPLES = Path(__file__).absolute().parents[1] / "examples"
 
 
 @pytest.fixture(params=["sync.py", "async.py"])
