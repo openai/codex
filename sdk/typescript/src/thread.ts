@@ -50,11 +50,12 @@ function snapshotOptions(
   toolConfirmation: TurnOptions["toolConfirmation"],
   onUserInput: TurnOptions["onUserInput"],
 ): TurnOptions {
-  const { onNotification, cyberAccessProgram, outputSchema, tools } = options;
+  const { onNotification, cyberAccessProgram, outputSchema, preserveInputOrder, tools } = options;
   return {
     onNotification: onNotification?.bind(options),
     cyberAccessProgram,
     outputSchema,
+    preserveInputOrder,
     tools,
     onUserInput,
     toolConfirmation:

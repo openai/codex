@@ -6,7 +6,7 @@ import { appServerSpy, observeThreadSettings } from "./appServerSpy";
 import { afterEach, describe, expect, it } from "@jest/globals";
 import type { Thread } from "../src/thread";
 
-import { getDisplayText } from "../src/index";
+import { getDisplayText, type UserInput } from "../src/index";
 import {
   assistantMessage,
   responseCompleted,
@@ -1445,49 +1445,108 @@ describe("Codex", () => {
     },
   );
 
-  it("forwards images to App Server", async () => {
-    const { url, close } = await startResponsesTestProxy({
-      statusCode: 200,
-      responseBodies: [
-        sse(
-          responseStarted("response_1"),
-          assistantMessage("Images applied", "item_1"),
-          responseCompleted("response_1"),
-        ),
-      ],
-    });
-
-    const { params, restore } = appServerSpy();
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-images-"));
-    const imagesDirectoryEntries: [string, string] = [
-      path.join(tempDir, "first.png"),
-      path.join(tempDir, "second.jpg"),
+  it("preserves input order only on turns that request it", async () => {
+    const home = process.env.CODEX_HOME!;
+    const first = path.join(home, "first.png");
+    const second = path.join(home, "second.png");
+    const relative = path.relative(process.cwd(), first);
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+      "base64",
+    );
+    fs.writeFileSync(first, png);
+    fs.writeFileSync(second, png);
+    const input: UserInput[] = [
+      { type: "text", text: "\uFEFFCompare" },
+      { type: "local_image", path: relative },
+      { type: "text", text: "with" },
+      { type: "text", text: "with" },
+      { type: "local_image", path: second },
+      { type: "local_image", path: first },
+      { type: "text", text: "\uFEFF" + "😀".slice(0, 1) },
     ];
-    imagesDirectoryEntries.forEach((image, index) => {
-      fs.writeFileSync(image, `image-${index}`);
+    const { url, close, requests } = await startResponsesTestProxy({
+      responseBodies: ["ordinary", "streamed", "default", "image"].map((id) =>
+        sse(responseStarted(id), assistantMessage("ok", id), responseCompleted(id)),
+      ),
     });
+    const { params, restore } = appServerSpy();
     const { client, cleanup } = createMockClient(url);
-
+    const thread = client.startThread({ workingDirectory: home, skipGitRepoCheck: true });
     try {
-      const thread = client.startThread();
-      await thread.run([
-        { type: "text", text: "describe the images" },
-        { type: "local_image", path: imagesDirectoryEntries[0] },
-        { type: "local_image", path: imagesDirectoryEntries[1] },
-      ]);
+      await thread.run(input, { preserveInputOrder: true });
+      const { events } = await thread.runStreamed(input, { preserveInputOrder: true });
+      thread.queueContext("Review the UI.");
+      thread.queueContext("Focus on layout.");
+      const types = [];
+      for await (const event of events) types.push(event.type);
+      expect(types).toContain("turn.completed");
+      await thread.run(input);
+      await thread.run([{ type: "local_image", path: relative }], { preserveInputOrder: true });
 
-      expect(params("turn/start")[0]?.input).toMatchObject([
-        { type: "localImage", path: imagesDirectoryEntries[0] },
-        { type: "localImage", path: imagesDirectoryEntries[1] },
-        { type: "text", text: "describe the images" },
+      const orderedTail = [
+        { type: "localImage", path: relative },
+        { type: "text", text: "with", text_elements: [] },
+        { type: "text", text: "with", text_elements: [] },
+        { type: "localImage", path: second },
+        { type: "localImage", path: first },
+        { type: "text", text: "\uFEFF\uFFFD", text_elements: [] },
+      ];
+      expect(params("turn/start").map((turn) => turn.input)).toEqual([
+        [{ type: "text", text: "Compare", text_elements: [] }, ...orderedTail],
+        [
+          { type: "text", text: "Review the UI.", text_elements: [] },
+          { type: "text", text: "Focus on layout.", text_elements: [] },
+          { type: "text", text: "\uFEFFCompare", text_elements: [] },
+          ...orderedTail,
+        ],
+        [
+          { type: "localImage", path: relative },
+          { type: "localImage", path: second },
+          { type: "localImage", path: first },
+          { type: "text", text: "Compare\n\nwith\n\nwith\n\n\uFEFF\uFFFD", text_elements: [] },
+        ],
+        [{ type: "localImage", path: relative }],
       ]);
+      const streamed = requests[1]?.json.input.at(-1);
+      expect(streamed?.role).toBe("user");
+      expect(streamed?.content?.slice(0, 3)).toEqual([
+        { type: "input_text", text: "Review the UI." },
+        { type: "input_text", text: "Focus on layout." },
+        { type: "input_text", text: "\uFEFFCompare" },
+      ]);
+      const imageCounts = requests.map(
+        (request) =>
+          request.json.input.at(-1)?.content?.filter((part) => part.type === "input_image").length,
+      );
+      expect(imageCounts).toEqual([3, 3, 3, 1]);
     } finally {
+      await thread.close();
       cleanup();
-      fs.rmSync(tempDir, { recursive: true, force: true });
       restore();
       await close();
     }
+  }, 20_000);
+
+  it("rejects empty and blank ordered prompts before starting App Server", async () => {
+    const { client, cleanup } = createTestClient();
+    const { children, restore } = appServerSpy();
+    try {
+      const thread = client.startThread();
+      await expect(thread.run([], { preserveInputOrder: true })).rejects.toThrow(
+        "No prompt provided",
+      );
+      const { events } = await thread.runStreamed([{ type: "text", text: "\uFEFF \u0085\n" }], {
+        preserveInputOrder: true,
+      });
+      await expect(events.next()).rejects.toThrow("No prompt provided");
+      expect(children).toHaveLength(0);
+    } finally {
+      cleanup();
+      restore();
+    }
   });
+
   it("runs in provided working directory", async () => {
     const { url, close } = await startResponsesTestProxy({
       statusCode: 200,

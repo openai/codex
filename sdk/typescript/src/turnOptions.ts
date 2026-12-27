@@ -85,6 +85,11 @@ export type TurnOptions = {
   /** JSON schema describing the expected agent output. */
   outputSchema?: unknown;
   /**
+   * Send text and local images to App Server in array order, keeping text entries separate.
+   * By default, images come first and text entries are joined with a blank line.
+   */
+  preserveInputOrder?: boolean;
+  /**
    * Experimental host functions for this turn. The first turn defines the thread's
    * tool schemas. Pass callbacks again on each turn that may run them.
    */

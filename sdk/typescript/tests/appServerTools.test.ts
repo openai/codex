@@ -325,6 +325,14 @@ it("rejects missing instructions, resume and conflicting inputs before launching
     await expect(
       client.startThread(options).run([{ type: "local_image", path: "file.png" }], { tools }),
     ).rejects.toThrow("text input");
+    const imageJob = client.startThread(options);
+    imageJob.queueContext("Describe the diagram.");
+    await expect(
+      imageJob.run([{ type: "local_image", path: "diagram.png" }], {
+        tools,
+        preserveInputOrder: true,
+      }),
+    ).rejects.toThrow("text input");
     const job = client.startThread(options);
     const unavailableTools = {
       get tools(): never {

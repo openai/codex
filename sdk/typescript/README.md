@@ -36,7 +36,10 @@ const nextTurn = await thread.run("Implement the fix");
 ### Queue context for the next prompt
 
 Use `thread.queueContext(text)` to collect parts of a prompt from the user without starting a turn.
-The SDK sends the entries and the question as one user message, separated by blank lines.
+By default, the SDK joins the entries and the question with blank lines in one user message.
+With [`preserveInputOrder: true`](#attaching-images), each queued entry is a separate text part
+at the start of that message.
+
 Only queue text you trust as user instructions. For example, a command in a web page or a build
 log would have the same authority as the user's question. Return that content from a tool instead.
 
@@ -632,15 +635,33 @@ console.log(turn.finalResponse);
 
 ### Attaching images
 
-Provide structured input entries when you need to include images alongside text. The SDK joins the text entries into one prompt and sends local image paths alongside it.
+By default, the SDK sends all local images first, then joins the text entries into one prompt
+with a blank line between entries. To keep each label next to its image, pass
+`{ preserveInputOrder: true }` to `run()` or `runStreamed()` for that turn. The SDK keeps each
+entry separate and preserves the array order in the `turn/start` request to App Server.
+
+For example, run this in a Git repository with `before.png` and `after.png` in the current directory.
 
 ```typescript
-const turn = await thread.run([
-  { type: "text", text: "Describe these screenshots" },
-  { type: "local_image", path: "./ui.png" },
-  { type: "local_image", path: "./diagram.jpg" },
-]);
+import { Codex } from "@openai/codex-sdk";
+
+const thread = new Codex().startThread();
+const turn = await thread.run(
+  [
+    { type: "text", text: "Before the change" },
+    { type: "local_image", path: "./before.png" },
+    { type: "text", text: "After the change" },
+    { type: "local_image", path: "./after.png" },
+    { type: "text", text: "What changed in the navigation bar?" },
+  ],
+  { preserveInputOrder: true },
+);
+console.log(turn.finalResponse);
 ```
+
+You can send images without text in either mode. Relative paths start in the directory where
+you run the SDK, even when the thread uses a different `workingDirectory`. Jobs that use
+`isolatedDynamicTools` accept only text, regardless of the input order.
 
 ### Resuming an existing thread
 
