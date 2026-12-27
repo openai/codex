@@ -164,7 +164,7 @@ describe("Codex", () => {
     }
   });
 
-  it("applies output schema turn options when streaming", async () => {
+  it("serializes a custom output schema at the JSON root when streaming", async () => {
     const { url, close, requests } = await startResponsesTestProxy({
       statusCode: 200,
       responseBodies: [
@@ -188,7 +188,9 @@ describe("Codex", () => {
 
     try {
       const thread = client.startThread();
-      const streamed = await thread.runStreamed("structured", { outputSchema: schema });
+      const streamed = await thread.runStreamed("structured", {
+        outputSchema: { toJSON: (key: string) => (key === "" ? schema : undefined) },
+      });
       await drainEvents(streamed.events);
 
       expect(requests.length).toBeGreaterThanOrEqual(1);

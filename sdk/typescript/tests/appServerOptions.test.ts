@@ -63,6 +63,16 @@ it.each([null, true, "schema", []])(
   },
 );
 
+it.each([undefined, null, true, "schema", []])(
+  "rejects an output schema that serializes to %j",
+  async (value) => {
+    const outputSchema = { toJSON: () => value };
+    await expect(appServerOptions("hello", {}, { outputSchema })).rejects.toThrow(
+      "outputSchema must be a plain JSON object",
+    );
+  },
+);
+
 it.each([undefined, "read-only", "workspace-write"] as const)(
   "keeps relative image labels private and accepts images alone (%s)",
   async (sandboxMode) => {

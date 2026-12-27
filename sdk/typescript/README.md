@@ -405,7 +405,10 @@ To run the [terminal example](samples/tool_confirmation.ts), build the package, 
 
 ### Structured output
 
-The Codex agent can produce a JSON response that conforms to a specified schema. The schema can be provided for each turn as a plain JSON object.
+Pass a JSON object as `outputSchema` to request a response that follows that schema.
+If the object has a `toJSON` method, the SDK calls it with the root key `""`.
+If it returns `undefined` or serializes to anything other than an object, the SDK
+rejects the turn before sending the prompt.
 
 ```typescript
 const schema = {

@@ -26,6 +26,12 @@ type TurnParams = Omit<TurnStartParams, "threadId"> & {
   runtimeWorkspaceRoots?: string[];
 };
 
+function checkOutputSchema(value: unknown) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("outputSchema must be a plain JSON object");
+  }
+}
+
 export async function appServerOptions(
   input: Input,
   thread: ThreadOptions,
@@ -34,16 +40,15 @@ export async function appServerOptions(
   isolation?: StartThreadOptions["isolatedDynamicTools"],
 ) {
   const { outputSchema, cyberAccessProgram, onNotification } = turn;
-  if (
-    outputSchema !== undefined &&
-    (typeof outputSchema !== "object" || outputSchema === null || Array.isArray(outputSchema))
-  ) {
-    throw new Error("outputSchema must be a plain JSON object");
+  let schema: TurnStartParams["outputSchema"];
+  if (outputSchema !== undefined) {
+    checkOutputSchema(outputSchema);
+    // Like exec, serialize the schema at the JSON root before the first await.
+    // A custom toJSON must not silently remove the response constraint.
+    const json = JSON.stringify(outputSchema);
+    schema = json === undefined ? undefined : JSON.parse(json);
+    checkOutputSchema(schema);
   }
-
-  // Snapshot the schema before the first await. Keep its wire key for custom toJSON methods.
-  const schema: TurnStartParams["outputSchema"] =
-    outputSchema && JSON.parse(JSON.stringify({ outputSchema })).outputSchema;
 
   // Capture the caller and prompt before filesystem checks yield to other runs.
   const serverCwd = process.cwd();
