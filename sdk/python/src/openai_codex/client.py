@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import re
@@ -844,6 +845,9 @@ class CodexClient:
         if self._proc is None or self._proc.stderr is None:
             return
         stderr = self._proc.stderr
+        # Keep draining diagnostics after invalid bytes so a full pipe cannot block replies.
+        if isinstance(stderr, io.TextIOWrapper):
+            stderr.reconfigure(errors="replace")
 
         def _drain() -> None:
             for line in stderr:
