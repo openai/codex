@@ -104,7 +104,7 @@ export class Thread {
     // Another run can start a different thread while this one waits for a reply.
     const resumeId = this.id;
     if (this._isolation) {
-      // Claim the job before any await. The ID arrives too late to prevent concurrent starts.
+      // Claim the attempt before reading caller options. Even a throwing getter uses it.
       if (resumeId !== null || this._isolationUsed) {
         throw new Error("Start a new thread for each isolated job.");
       }
@@ -119,7 +119,20 @@ export class Thread {
     }
 
     const known = resumeId ? this._cli.toolDefinitions.get(resumeId) : undefined;
-    const tools = new TurnTools(turnOptions.tools, known);
+    let suppliedTools = turnOptions.tools;
+    if (this._isolation) {
+      // Register the same tools we validate, even if the caller uses array accessors.
+      suppliedTools = [...(suppliedTools ?? [])];
+      for (const tool of suppliedTools) {
+        if (
+          ("namespace" in tool && tool.namespace !== undefined) ||
+          ("deferLoading" in tool && tool.deferLoading)
+        ) {
+          throw new Error("isolatedDynamicTools does not support namespaces or deferred functions");
+        }
+      }
+    }
+    const tools = new TurnTools(suppliedTools, known);
     const events = runAppServerTurn(
       this._cli,
       this._session,

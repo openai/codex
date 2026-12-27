@@ -122,6 +122,25 @@ it("rejects missing instructions, resume and conflicting inputs before launching
     await expect(
       client.startThread(options).run([{ type: "local_image", path: "file.png" }], { tools }),
     ).rejects.toThrow("text input");
+    const job = client.startThread(options);
+    const unavailableTools = {
+      get tools(): never {
+        throw new Error("Tool catalog unavailable");
+      },
+    };
+    await expect(job.run("Hello", unavailableTools)).rejects.toThrow("Tool catalog unavailable");
+    await expect(job.run("Retry", unavailableTools)).rejects.toThrow("Start a new thread");
+    const namespace = { name: "warehouse", description: "Check inventory." };
+    for (const extra of [
+      { namespace },
+      { namespace, deferLoading: true },
+      { deferLoading: true },
+    ]) {
+      const stock = { ...lookup, name: "stock", ...extra, execute: () => "ok" };
+      await expect(
+        client.startThread(options).run("Hello", { tools: [...tools, stock] }),
+      ).rejects.toThrow("isolatedDynamicTools does not support namespaces or deferred functions");
+    }
     for (const conflict of [
       { additionalDirectories: ["extra"] },
       { networkAccessEnabled: true },

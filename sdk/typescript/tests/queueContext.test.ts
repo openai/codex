@@ -81,6 +81,20 @@ describe("Thread.queueContext", () => {
     expect(inputs).toEqual([[text("other handle")], [text("pending\n\nnext")]]);
   });
 
+  it("does not send queued text on a later turn if reading the tool catalog fails", async () => {
+    const { client, inputs } = recordingClient();
+    const thread = client.startThread({ skipGitRepoCheck: true });
+    thread.queueContext("first turn only");
+    const options = {
+      get tools(): never {
+        throw new Error("Tool catalog unavailable");
+      },
+    };
+    await expect(thread.run("first", options)).rejects.toThrow("Tool catalog unavailable");
+    await thread.run("second");
+    expect(inputs).toEqual([[text("second")]]);
+  });
+
   it("does not replay text after setup failure or cancellation during a turn", async () => {
     const { client, inputs } = recordingClient();
     const thread = client.startThread({ skipGitRepoCheck: true });

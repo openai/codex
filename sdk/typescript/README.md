@@ -170,7 +170,8 @@ const result = await job.run("How many bolts are available?", { tools: [quantity
 console.log(result.finalResponse);
 ```
 
-Supply both nonblank instructions and at least one tool. Use text input. Omit extra directories,
+Supply both nonblank instructions and at least one standalone function. The SDK rejects namespaces
+and deferred functions before launching the CLI. Use text input. Omit extra directories,
 full access and options that enable networking or web search. The SDK sends instructions and tool
 definitions at startup. Before sending the prompt, it checks that App Server confirmed isolation,
 marked the thread as ephemeral and reported no environments or instruction files. If any check
