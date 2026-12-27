@@ -613,6 +613,10 @@ async function* runConnection(
               checkEnvironment,
               settings,
               options.serverCwd,
+              {
+                codexHome,
+                read: cli.mcpServerLookup(launch, apiKey, directory, signal),
+              },
             )
           : provider?.requires_openai_auth !== false &&
             typeof provider?.env_key !== "string" &&

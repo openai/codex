@@ -541,6 +541,120 @@ it.each([
   25000,
 );
 
+it.each([
+  { kind: "bearer", key: "login", expected: true },
+  { kind: "header", key: "login", expected: true, version: "1.10.0" },
+  { kind: "stdio", key: "login", expected: true, version: "1.0.0" },
+  { kind: "unrelated", key: "login", expected: false },
+  { kind: "inactive", key: "login", expected: false, version: "1.10.0" },
+  { kind: "disabled", key: "login", expected: false },
+  { kind: "bearer", key: "other", expected: false },
+  { kind: "stdio", key: undefined, expected: false },
+])(
+  "checks the inherited key for $kind plugin MCP ($key)",
+  async ({ kind, key, expected, version = "local" }) => {
+    const home = await realpath(process.env.CODEX_HOME!);
+    const root = path.join(home, "plugins/cache/test/demo");
+    const dir = path.join(root, version);
+    const project = path.join(home, "trusted");
+    const caller = path.join(home, "caller");
+    for (const root of [project, caller]) {
+      await mkdir(path.join(root, ".codex"), { recursive: true });
+      await mkdir(path.join(root, ".git"));
+      await writeFile(path.join(root, ".git/HEAD"), "ref: refs/heads/main\n");
+    }
+    await mkdir(path.join(dir, ".codex-plugin"), { recursive: true });
+    await writeFile(
+      path.join(home, "config.toml"),
+      [project, caller]
+        .map((root) => `[projects.${JSON.stringify(root)}]\ntrust_level="trusted"\n`)
+        .join(""),
+    );
+    await writeFile(
+      path.join(caller, ".codex/config.toml"),
+      'features.plugins=false\n[plugins."demo@test"]\nmcp_servers.lookup.enabled=false\n',
+    );
+    // Without a target override, the active declaration wins over the caller's setting.
+    const override = ["header", "stdio", "inactive"].includes(kind)
+      ? ""
+      : `mcp_servers.lookup.enabled=${kind !== "disabled"}`;
+    await writeFile(
+      path.join(project, ".codex/config.toml"),
+      `features.plugins=true\n[plugins."demo@test"]\nmcp_servers.off.enabled=false\n${override}\n`,
+    );
+    const proxy = await startResponsesTestProxy({
+      responseBodies: [sse(responseStarted(), assistantMessage("Hi"), responseCompleted())],
+    });
+    const http = { url: proxy.url + "/mcp" };
+    const lookup =
+      kind === "stdio"
+        ? { command: process.execPath, args: ["-e", ""], env_vars: ["CODEX_API_KEY"] }
+        : kind === "header"
+          ? { ...http, enabled: true, env_http_headers: { "X-Key": "CODEX_API_KEY" } }
+          : {
+              ...http,
+              bearer_token_env_var: kind === "unrelated" ? "OTHER" : "CODEX_API_KEY",
+              enabled: false,
+            };
+    // An invalid declaration and a disabled server must not mask a later enabled one.
+    const missing = { bearer_token_env_var: "CODEX_API_KEY" };
+    const off = { ...http, ...missing };
+    if (version === "1.10.0") {
+      // 1.9 sorts last as text. Its enabled server must not override a disabled one in 1.10.
+      const old = path.join(root, "1.9.0/.codex-plugin");
+      const lookup = {
+        ...http,
+        bearer_token_env_var: kind === "header" ? "OTHER" : "CODEX_API_KEY",
+      };
+      await mkdir(old, { recursive: true });
+      await writeFile(
+        path.join(old, "plugin.json"),
+        JSON.stringify({ name: "demo", mcpServers: { lookup } }),
+      );
+    }
+    const servers = { missing, off, lookup };
+    const source = kind === "header" ? "./custom.json" : kind === "bearer" ? servers : undefined;
+    await writeFile(
+      path.join(dir, ".codex-plugin/plugin.json"),
+      JSON.stringify({ name: "demo", mcpServers: source }),
+    );
+    if (typeof source === "string" || !source) {
+      await writeFile(
+        path.join(dir, source ?? ".mcp.json"),
+        JSON.stringify({ mcpServers: servers }),
+      );
+    }
+    const client = new Codex({
+      codexPathOverride: codexExecPath,
+      baseUrl: proxy.url,
+      apiKey: "login",
+      env: {
+        HOME: home,
+        CODEX_HOME: home,
+        // Do not run Git to sync the remote marketplace during this local test.
+        PATH: home,
+        GIT_ALLOW_PROTOCOL: "file",
+        ...(key && { CODEX_API_KEY: key }),
+      },
+      config: { chatgpt_base_url: proxy.url, features: { api_key_model_discovery: false } },
+    });
+    const spy = appServerSpy();
+    const thread = client.startThread({ model: "fixture", workingDirectory: project });
+    const original = process.cwd();
+    try {
+      process.chdir(caller);
+      await thread.run("first");
+      expect(spy.hasApiKey.includes(true)).toBe(expected);
+    } finally {
+      process.chdir(original);
+      await thread.close();
+      spy.restore();
+      await proxy.close();
+    }
+  },
+  15000,
+);
+
 async function startAndResume(flag: string, apiKey?: string) {
   const home = process.env.CODEX_HOME!;
   const proxy = await startResponsesTestProxy({

@@ -1,4 +1,4 @@
-import { lstat, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { GetAuthStatusResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/GetAuthStatusResponse";
@@ -6,7 +6,7 @@ import type { JsonValue } from "../../../codex-rs/app-server-protocol/schema/typ
 import type { ConfigReadResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/ConfigReadResponse";
 import type { GetAccountResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/GetAccountResponse";
 import type { LoginAccountResponse } from "../../../codex-rs/app-server-protocol/schema/typescript/v2/LoginAccountResponse";
-import type { CodexOptions } from "./codexOptions";
+import type { CodexConfigObject, CodexOptions } from "./codexOptions";
 import { envKey } from "./env";
 
 export function isApiKeyVariable(name: unknown) {
@@ -172,14 +172,17 @@ function hasCommand(value: JsonValue | undefined) {
 }
 
 function usesKeyHeader(headers: JsonValue | undefined) {
-  return isObject(headers) && Object.values(headers).includes("CODEX_API_KEY");
+  return isObject(headers) && Object.values(headers).some(isApiKeyVariable);
 }
 
-function mcpNeedsEnvironmentKey({ config: { mcp_servers: servers }, layers }: ConfigReadResponse) {
+function mcpNeedsEnvironmentKey(
+  servers: JsonValue | undefined,
+  layers?: ConfigReadResponse["layers"],
+) {
   if (!isObject(servers)) return false;
   return Object.entries(servers).some(([name, server]) => {
     if (!isObject(server) || server.enabled === false) return false;
-    if (server.bearer_token_env_var === "CODEX_API_KEY" || usesKeyHeader(server.env_http_headers))
+    if (isApiKeyVariable(server.bearer_token_env_var) || usesKeyHeader(server.env_http_headers))
       return true;
     if (typeof server.http_headers_helper === "string") {
       // config/read merges the grant even if a higher layer revoked it by changing the URL or helper.
@@ -206,11 +209,187 @@ function mcpNeedsEnvironmentKey({ config: { mcp_servers: servers }, layers }: Co
       Array.isArray(server.env_vars) &&
       server.env_vars.some((entry) =>
         isObject(entry)
-          ? entry.name === "CODEX_API_KEY" && entry.source !== "remote"
-          : entry === "CODEX_API_KEY",
+          ? isApiKeyVariable(entry.name) && entry.source !== "remote"
+          : isApiKeyVariable(entry),
       )
     );
   });
+}
+
+type PluginLookup = {
+  codexHome: string;
+  read: (name: string, plugins: CodexConfigObject, enablePlugins: boolean) => Promise<JsonValue>;
+};
+
+// Match core-plugin-common's installed version order. Rust's semver::Version
+// compares build identifiers too, and falls back to plain text for non-SemVer pairs.
+function pluginVersion(name: string) {
+  const match = /^(\d+\.\d+\.\d+)(?:-([a-z\d.-]+))?(?:\+([a-z\d.-]+))?$/i.exec(name);
+  if (!match) return;
+  const core = match[1]!.split(".");
+  const pre = match[2]?.split(".") ?? [];
+  const build = match[3]?.split(".") ?? [];
+  if (
+    core.some((part) => BigInt(part) > 0xffffffffffffffffn) ||
+    [...core, ...pre].some((part) => /^0\d+$/.test(part)) ||
+    pre.includes("") ||
+    build.includes("")
+  )
+    return;
+  return { core, pre, build };
+}
+
+function compareIdentifiers(left: string[], right: string[]) {
+  for (const [i, a] of left.entries()) {
+    const b = right[i];
+    if (b === undefined) return 1;
+    if (a === b) continue;
+    const numeric = /^\d+$/.test(a);
+    if (numeric !== /^\d+$/.test(b)) return numeric ? -1 : 1;
+    if (numeric) return Number(BigInt(a) - BigInt(b)) || a.length - b.length;
+    return a < b ? -1 : 1;
+  }
+  return left.length - right.length;
+}
+
+function comparePluginVersions(left: string, right: string) {
+  const a = pluginVersion(left);
+  const b = pluginVersion(right);
+  if (!a || !b) return left === right ? 0 : left < right ? -1 : 1;
+  return (
+    compareIdentifiers(a.core, b.core) ||
+    Number(a.pre.length === 0) - Number(b.pre.length === 0) ||
+    compareIdentifiers(a.pre, b.pre) ||
+    compareIdentifiers(a.build, b.build)
+  );
+}
+
+async function pluginMcpConfig(directory: string) {
+  const versions = (await readdir(directory, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory() && /^[\w.+-]+$/.test(entry.name))
+    .map((entry) => entry.name);
+  const version = versions.includes("local")
+    ? "local"
+    : versions.sort(comparePluginVersions).at(-1);
+  if (!version) return;
+  // Mixing version numbers and plain names can make the order depend on the
+  // directory listing. Never re-enable a server from an ambiguous install.
+  if (version !== "local" && versions.some((other) => comparePluginVersions(version, other) < 0))
+    return;
+  const root = await realpath(path.join(directory, version));
+  async function read(relative: string) {
+    const file = path.join(root, relative);
+    if (!(await lstat(file)).isFile() || !(await realpath(file)).startsWith(root + path.sep))
+      return;
+    const data: JsonValue = JSON.parse(await readFile(file, "utf8"));
+    return isObject(data) ? data : undefined;
+  }
+  // A manifest declaration replaces the default file. Custom paths are
+  // relative to the plugin root, including when the manifest is in a subdirectory.
+  for (const dir of [".codex-plugin", ".claude-plugin", ".cursor-plugin"]) {
+    const manifest = await read(path.join(dir, "plugin.json")).catch(() => undefined);
+    if (!manifest) continue;
+    const source = manifest.mcpServers;
+    if (isObject(source)) return source;
+    if (
+      typeof source === "string" &&
+      /^\.\/[^/\\]/.test(source) &&
+      !source.split(/[/\\]/).includes("..")
+    )
+      return read(source);
+    break;
+  }
+  return read(".mcp.json");
+}
+
+// config/read omits MCP transports contributed by plugins. Use a local
+// declaration only to find the name. Let the CLI verify the effective server.
+async function pluginNeedsEnvironmentKey(
+  { plugins, features, mcp_servers }: ConfigReadResponse["config"],
+  { codexHome, read }: PluginLookup,
+) {
+  if (!isObject(plugins) || !path.isAbsolute(codexHome)) return false;
+  const feature = isObject(features) ? features.plugins : undefined;
+  if (feature === false) return false;
+  const defaults = isObject(plugins._default) ? plugins._default.enabled : undefined;
+  const checked = new Set<string>();
+  for (const [id, plugin] of Object.entries(plugins)) {
+    if (!isObject(plugin) || plugin.remote_plugin_id || (plugin.enabled ?? defaults) === false)
+      continue;
+    const match = /^([\w-]+(?:\.[\w-]+)*)@([\w-]+)$/.exec(id);
+    if (!match) continue;
+    const directory = path.join(codexHome, "plugins/cache", match[2]!, match[1]!);
+    try {
+      const data = await pluginMcpConfig(directory);
+      if (!data) continue;
+      const servers = data.mcpServers ?? data;
+      if (!isObject(servers)) continue;
+      for (const [name, server] of Object.entries(servers)) {
+        if (isObject(mcp_servers) && Object.hasOwn(mcp_servers, name)) continue;
+        const override = isObject(plugin.mcp_servers) && plugin.mcp_servers[name];
+        const enabled = isObject(override) ? override.enabled : undefined;
+        if (enabled === false || checked.has(name) || !isObject(server)) continue;
+        if (typeof server.command !== "string" && typeof server.url !== "string") continue;
+        if (!mcpNeedsEnvironmentKey({ [name]: { ...server, enabled: enabled ?? server.enabled } }))
+          continue;
+        checked.add(name);
+        // Override a caller-only disable even when the target uses the declaration's default.
+        const target = { enabled: true, mcp_servers: { [name]: { enabled: true } } };
+        // Each lookup has its own timeout. An earlier failure must not skip a later server.
+        const active = await read(name, { [id]: target }, feature === true).catch(() => undefined);
+        if (
+          isObject(active) &&
+          active.name === name &&
+          active.enabled === true &&
+          !active.disabled_reason &&
+          mcpNeedsEnvironmentKey({ [name]: active.transport })
+        )
+          return true;
+      }
+    } catch {
+      // A missing or unreadable declaration cannot authorize forwarding the key.
+    }
+  }
+  return false;
+}
+
+type AwsProfile = { fields: Set<string>; source?: string };
+
+// The credentials file overrides individual settings in the config file. Keep
+// only field names and profile links, never credentials or helper commands.
+function mergeAwsProfiles(
+  profiles: Map<string, AwsProfile>,
+  file: "config" | "credentials",
+  contents: string,
+) {
+  let current: AwsProfile | undefined;
+  const fallback: AwsProfile = { fields: new Set() };
+  for (const line of contents.split(/\r?\n/)) {
+    if (line.trimStart().startsWith("[")) {
+      const section = /^\s*\[([^\]]*)\]\s*(?:[#;].*)?$/.exec(line)?.[1]?.trim();
+      current = undefined;
+      if (!section) continue;
+      if (file === "config" && section === "default") {
+        current = fallback;
+        continue;
+      }
+      const name = file === "config" ? /^profile\s+(\S+)$/.exec(section)?.[1] : section;
+      if (!name || /\s/.test(name)) continue;
+      current = profiles.get(name) ?? { fields: new Set() };
+      profiles.set(name, current);
+      continue;
+    }
+    if (!current) continue;
+    const setting = /^\s*(\w+)\s*=(.*)$/.exec(line);
+    if (!setting) continue;
+    const key = setting[1]!.toLowerCase();
+    const value = setting[2]!.replace(/\s+[#;].*$/, "").trim();
+    if (key === "source_profile") current.source = value;
+    else if (value) current.fields.add(key);
+    else current.fields.delete(key);
+  }
+  // [profile default] shadows [default] in either order in the config file.
+  if (file === "config" && !profiles.has("default")) profiles.set("default", fallback);
 }
 
 async function awsUsesCredentialProcess(
@@ -227,37 +406,40 @@ async function awsUsesCredentialProcess(
   )
     return false;
   const home = get(process.platform === "win32" ? "USERPROFILE" : "HOME");
-  const name = profile ?? get("AWS_PROFILE") ?? "default";
+  const profiles = new Map<string, AwsProfile>();
   for (const [variable, file] of [
     ["AWS_CONFIG_FILE", "config"],
     ["AWS_SHARED_CREDENTIALS_FILE", "credentials"],
   ] as const) {
-    const source = get(variable) ?? (home && path.join(home, ".aws", file));
+    let source = get(variable) ?? (home && path.join(home, ".aws", file));
     if (!source) continue;
+    if (source.startsWith("~/") || source.startsWith(`~${path.sep}`)) {
+      if (!home) continue;
+      source = home + source.slice(1);
+    }
     const location = path.isAbsolute(source) ? source : `${cwd}${path.sep}${source}`;
     try {
       if (!(await stat(location)).isFile()) continue;
-      const target = file === "config" ? `profile ${name}` : name;
-      let section;
-      let found = false;
-      let defaultProcess = false;
-      for (const line of (await readFile(location, "utf8")).split("\n")) {
-        if (line.trimStart().startsWith("[")) {
-          section = /^\s*\[([^\]]*)\]\s*(?:[#;].*)?$/
-            .exec(line)?.[1]
-            ?.trim()
-            .replace(/^profile\s+/, "profile ");
-          found ||= section === target;
-        } else if (/^\s*credential_process\s*=\s*\S/i.test(line)) {
-          if (section === target) return true;
-          if (section === "default") defaultProcess = true;
-        }
-      }
-      // In the config file [profile default] shadows [default], in either order.
-      if (!found && name === "default" && defaultProcess) return true;
+      mergeAwsProfiles(profiles, file, await readFile(location, "utf8"));
     } catch {
       // A missing or unreadable profile is not a reason to expose the key.
     }
+  }
+  let name = profile ?? get("AWS_PROFILE") ?? "default";
+  const visited = new Set<string>();
+  while (typeof name === "string" && !visited.has(name)) {
+    const active = profiles.get(name);
+    if (!active) return false;
+    const { fields, source } = active;
+    // AWS prefers static credentials when resolving a role's source profile.
+    if (visited.size > 0 && fields.has("aws_access_key_id") && fields.has("aws_secret_access_key"))
+      return false;
+    if (!fields.has("role_arn")) return fields.has("credential_process");
+    if (!source || fields.has("credential_source") || fields.has("web_identity_token_file"))
+      return false;
+    if (source === name) return fields.has("credential_process");
+    visited.add(name);
+    name = source;
   }
   return false;
 }
@@ -268,19 +450,17 @@ export async function providerNeedsEnvironmentKey(
   env: NodeJS.ProcessEnv,
   settings?: ConfigReadResponse,
   cwd = process.cwd(),
+  plugins?: PluginLookup,
 ) {
   if (isApiKeyVariable(provider?.env_key)) return true;
   // Never turn a login-only key into an environment variable for a header or helper.
   if (env[envKey(env, "CODEX_API_KEY")]?.trim() !== apiKey) return false;
-  if (settings && mcpNeedsEnvironmentKey(settings)) return true;
+  if (settings && mcpNeedsEnvironmentKey(settings.config.mcp_servers, settings.layers)) return true;
+  if (settings && plugins && (await pluginNeedsEnvironmentKey(settings.config, plugins)))
+    return true;
   if (!provider) return false;
   const { aws, gateway_oauth: gateway } = provider;
-  if (
-    hasCommand(provider.auth) ||
-    (isObject(provider.env_http_headers) &&
-      Object.values(provider.env_http_headers).some(isApiKeyVariable))
-  )
-    return true;
+  if (hasCommand(provider.auth) || usesKeyHeader(provider.env_http_headers)) return true;
   if (isObject(gateway) && hasCommand(gateway.credential_export)) return true;
   return (
     isObject(aws) &&

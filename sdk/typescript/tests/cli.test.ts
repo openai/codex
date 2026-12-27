@@ -101,22 +101,51 @@ describe("CodexCli", () => {
     },
   );
 
-  it("keeps the first client's settings when the caller reuses the options object", () => {
+  it("keeps each client's key and endpoint together when options change in place", () => {
     const options = {
       codexPathOverride: "codex",
-      config: { sandbox_mode: "read-only" },
-      env: { CODEX_API_KEY: "first" },
+      apiKey: "first-key",
+      config: { openai_base_url: "https://first.test", features: { plugins: false } },
+      configOverrides: ['sandbox_mode="read-only"'],
+      env: { CODEX_HOME: "first-home" },
     };
     const first = new CodexCli(options);
-    const initial = first.prepareAppServer(process.cwd(), {});
-    options.config = { sandbox_mode: "workspace-write" };
-    options.env = { CODEX_API_KEY: "second" };
+    options.apiKey = "second-key";
+    options.config.openai_base_url = "https://second.test";
+    options.config.features.plugins = true;
+    options.configOverrides[0] = 'sandbox_mode="workspace-write"';
+    options.env.CODEX_HOME = "second-home";
     const second = new CodexCli(options);
-    expect(second.prepareAppServer(process.cwd(), {})).toMatchObject({
-      overrides: ['sandbox_mode="workspace-write"'],
-      env: { CODEX_API_KEY: "second" },
+
+    expect(appServerApiKey(first.options)).toBe("first-key");
+    expect(first.prepareAppServer(process.cwd(), {})).toMatchObject({
+      overrides: [
+        'openai_base_url="https://first.test"',
+        "features.plugins=false",
+        'sandbox_mode="read-only"',
+      ],
+      env: { CODEX_HOME: "first-home" },
     });
-    expect(first.prepareAppServer(process.cwd(), {})).toEqual(initial);
+    expect(appServerApiKey(second.options)).toBe("second-key");
+    expect(second.prepareAppServer(process.cwd(), {})).toMatchObject({
+      overrides: [
+        'openai_base_url="https://second.test"',
+        "features.plugins=true",
+        'sandbox_mode="workspace-write"',
+      ],
+      env: { CODEX_HOME: "second-home" },
+    });
+  });
+
+  it("copies an explicit process.env but reads the inherited environment at launch", () => {
+    const options = { codexPathOverride: "codex" };
+    const home = process.env.CODEX_HOME;
+    const explicit = new CodexCli({ ...options, env: process.env as Record<string, string> });
+    const inherited = new CodexCli(options);
+
+    process.env.CODEX_HOME = "new-home";
+    expect(explicit.prepareAppServer(process.cwd(), {}).env.CODEX_HOME).toBe(home);
+    expect(inherited.prepareAppServer(process.cwd(), {}).env.CODEX_HOME).toBe("new-home");
   });
 
   it("keeps raw overrides ordered and explicit login keys out of argv and the environment", () => {

@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, jest } from "@jest/globals";
 
@@ -90,6 +90,76 @@ it.each([
   expect(await needsKey()).toBe(false);
 });
 
+it.each([
+  { bearer_token_env_var: "Codex_Api_Key" },
+  { env_http_headers: { Authorization: "Codex_Api_Key" } },
+  { env_vars: ["Codex_Api_Key"] },
+  { env_vars: [{ name: "Codex_Api_Key", source: "local" }] },
+])("matches mixed-case MCP key references only on Windows %j", async (server) => {
+  const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const needsKey = (key: string) =>
+    providerNeedsEnvironmentKey(undefined, "login", { CODEX_API_KEY: key }, mcpConfig(server));
+  try {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    expect(await needsKey("login")).toBe(true);
+    expect(await needsKey("other")).toBe(false);
+    Object.defineProperty(process, "platform", { value: "linux" });
+    expect(await needsKey("login")).toBe(false);
+  } finally {
+    Object.defineProperty(process, "platform", original);
+  }
+});
+
+it("withholds the key when version numbers and names have no unambiguous winner", async () => {
+  const codexHome = process.env.CODEX_HOME!;
+  const transport = { command: "fixture", env_vars: ["CODEX_API_KEY"] };
+  for (const version of ["2.1.0", "10.0.0", "15-next"]) {
+    const dir = path.join(codexHome, "plugins/cache/test/demo", version);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, ".mcp.json"), JSON.stringify({ lookup: transport }));
+  }
+  const settings = mcpConfig({});
+  settings.config.plugins = { "demo@test": { enabled: true } };
+  const read = async (name: string) => ({ name, enabled: true, transport });
+  expect(
+    await providerNeedsEnvironmentKey(
+      undefined,
+      "login",
+      { CODEX_API_KEY: "login" },
+      settings,
+      process.cwd(),
+      { codexHome, read },
+    ),
+  ).toBe(false);
+});
+
+it("checks a later active plugin server after two timed-out lookups", async () => {
+  const codexHome = process.env.CODEX_HOME!;
+  const dir = path.join(codexHome, "plugins/cache/test/demo/local");
+  await mkdir(path.join(dir, ".codex-plugin"), { recursive: true });
+  await writeFile(path.join(dir, ".codex-plugin/plugin.json"), '{"name":"demo"}');
+  const transport = { command: "fixture", env_vars: ["CODEX_API_KEY"] };
+  const mcpServers = { first: transport, second: transport, active: transport };
+  await writeFile(path.join(dir, ".mcp.json"), JSON.stringify({ mcpServers }));
+  const settings = mcpConfig({});
+  settings.config.plugins = { "demo@test": { enabled: true } };
+  const read = async (name: string) => {
+    if (name === "active") return { name, enabled: true, transport };
+    await new Promise((resolve) => setTimeout(resolve, 1510));
+    throw new Error("lookup timed out");
+  };
+  expect(
+    await providerNeedsEnvironmentKey(
+      undefined,
+      "login",
+      { CODEX_API_KEY: "login" },
+      settings,
+      process.cwd(),
+      { codexHome, read },
+    ),
+  ).toBe(true);
+});
+
 it("does not export a key after a project revokes the MCP header helper grant", async () => {
   const env = { CODEX_API_KEY: "login" };
   for (const project of [
@@ -155,6 +225,58 @@ it("checks the shared AWS credentials file using its own profile names", async (
   expect(await providerNeedsEnvironmentKey(provider, "login", env)).toBe(true);
   expect(await providerNeedsEnvironmentKey(provider, "other", env)).toBe(false);
   expect(await providerNeedsEnvironmentKey({ aws: {} }, "login", env)).toBe(false);
+});
+
+it.each([
+  ["AWS_CONFIG_FILE", "[profile work]"],
+  ["AWS_SHARED_CREDENTIALS_FILE", "[work]"],
+])("expands ~/ in %s using the CLI's home", async (variable, section) => {
+  const home = process.env.CODEX_HOME!;
+  await writeFile(path.join(home, "profiles"), `${section}\r\ncredential_process = get-key\r\n`);
+  const env = { CODEX_API_KEY: "login", HOME: home, USERPROFILE: home, [variable]: "~/profiles" };
+  const provider = { aws: { profile: "work" } };
+  expect(await providerNeedsEnvironmentKey(provider, "login", env)).toBe(true);
+  expect(await providerNeedsEnvironmentKey(provider, "other", env)).toBe(false);
+  expect(
+    await providerNeedsEnvironmentKey(provider, "login", { ...env, CODEX_API_KEY: undefined }),
+  ).toBe(false);
+});
+
+it("follows the selected AWS role through source profiles across both files", async () => {
+  const home = process.env.CODEX_HOME!;
+  const env = {
+    CODEX_API_KEY: "login",
+    AWS_PROFILE: "service",
+    AWS_CONFIG_FILE: path.join(home, "config"),
+    AWS_SHARED_CREDENTIALS_FILE: path.join(home, "credentials"),
+  };
+  const role = "role_arn = arn:aws:iam::123456789012:role/test";
+  await writeFile(
+    env.AWS_CONFIG_FILE,
+    `[profile service]\n${role}\nsource_profile = middle\n` +
+      `[profile middle]\n${role}\nSource_Profile = backing # local\n` +
+      `[profile self]\n${role}\nsource_profile = self\ncredential_process = get-key\n` +
+      `[profile unrelated]\nsource_profile = backing\n`,
+  );
+  await writeFile(env.AWS_SHARED_CREDENTIALS_FILE, "[backing]\ncredential_process = get-key\n");
+  const needsKey = (profile?: string) =>
+    providerNeedsEnvironmentKey({ aws: { profile } }, "login", env);
+  expect(await needsKey()).toBe(true);
+  expect(await needsKey("self")).toBe(true);
+  expect(await needsKey("unrelated")).toBe(false);
+  expect(await providerNeedsEnvironmentKey({ aws: {} }, "other", env)).toBe(false);
+
+  // The credentials file can replace a source with a cycle or a static identity.
+  await writeFile(
+    env.AWS_SHARED_CREDENTIALS_FILE,
+    "[middle]\nsource_profile = service\n[backing]\ncredential_process = get-key\n",
+  );
+  expect(await needsKey()).toBe(false);
+  await writeFile(
+    env.AWS_SHARED_CREDENTIALS_FILE,
+    "[backing]\ncredential_process = get-key\naws_access_key_id = id\naws_secret_access_key = test\n",
+  );
+  expect(await needsKey()).toBe(false);
 });
 
 it("submits the API key to the process-local credential store", async () => {
