@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { isDeepStrictEqual, promisify, types } from "node:util";
@@ -17,6 +18,7 @@ import {
   configuredProvider,
   isObject,
   providerKeyConfig,
+  providerOverrides,
   requireEphemeralStore,
   needsEnvironmentLogin,
   providerNeedsEnvironmentKey,
@@ -233,9 +235,14 @@ export async function* runAppServerTurn(
 
 type CatalogMode = { slug: string; tool_mode?: string };
 
-function catalogModes(json: string, freshSince?: number): CatalogMode[] {
-  const { models, fetched_at }: { models: CatalogMode[]; fetched_at?: string } = JSON.parse(json);
-  if (freshSince !== undefined && !(Date.parse(fetched_at ?? "") >= freshSince)) return [];
+type Catalog = {
+  models: CatalogMode[];
+  fetched_at?: string;
+  client_version?: string;
+  identity?: string;
+};
+
+function catalogModes({ models }: Catalog): CatalogMode[] {
   return models
     .map(({ slug, tool_mode }) => ({ slug, tool_mode }))
     .sort((a, b) => b.slug.length - a.slug.length);
@@ -250,11 +257,27 @@ function codeMode(models: CatalogMode[] | undefined, model: string) {
   if (mode === "code_mode" || mode === "code_mode_only") return true;
 }
 
-async function fileCatalog(file: string, signal?: AbortSignal, freshSince?: number) {
+async function fileCatalog(
+  file: string,
+  signal?: AbortSignal,
+  startedAt?: number,
+  remote?: { version?: string },
+) {
   try {
-    if (path.isAbsolute(file) && (await stat(file)).isFile()) {
-      return catalogModes(await readFile(file, { encoding: "utf8", signal }), freshSince);
+    if (!path.isAbsolute(file) || !(await stat(file)).isFile()) return;
+    const catalog: Catalog = JSON.parse(await readFile(file, { encoding: "utf8", signal }));
+    if (startedAt !== undefined) {
+      const fetched = Date.parse(catalog.fetched_at ?? "");
+      if (!(fetched >= startedAt - 300_000)) return;
+      // The CLI can reuse a fresh, scoped cache without rewriting it. A read-only
+      // file can still describe another provider after a successful refresh.
+      if (remote && fetched < startedAt) {
+        if (!catalog.identity || !remote.version || catalog.client_version !== remote.version)
+          return;
+        await access(file, constants.W_OK);
+      }
     }
+    return catalogModes(catalog);
   } catch {
     // App Server owns catalog errors and may already have loaded a replaced file.
   }
@@ -284,7 +307,7 @@ async function bundledCatalog(
       maxBuffer: 8 * 1024 * 1024,
     });
     task.child.stdin?.end();
-    const modes = catalogModes((await task).stdout);
+    const modes = catalogModes(JSON.parse((await task).stdout));
     bundled.set(cli, { settings, modes });
     return modes;
   } catch {
@@ -357,10 +380,9 @@ async function* runConnection(
   let resumedCodeMode = false;
   let resumedTools = false;
   let catalogHome: string | undefined;
+  let remoteCatalog: { version?: string } | undefined;
   let catalogFile: string | undefined;
-  // The CLI rejects disk entries older than five minutes, even offline. A
-  // snapshot loaded at startup can remain active while a slow resume completes.
-  const freshSince = Date.now() - 300_000;
+  const startedAt = Date.now();
   // An idle writer stays with its previous handle until the new prompt passes validation.
   let released = reusing;
   let restoreIdle: (() => boolean) | undefined;
@@ -520,7 +542,7 @@ async function* runConnection(
   }
 
   async function start() {
-    const { codexHome } = (await request("initialize", {
+    const { codexHome, userAgent } = (await request("initialize", {
       clientInfo: {
         name: "codex_sdk_ts",
         version: typeof __CODEX_SDK_VERSION__ === "string" ? __CODEX_SDK_VERSION__ : "0.0.0",
@@ -597,7 +619,12 @@ async function* runConnection(
             );
           }
           if (typeof catalog === "string") catalogFile = catalog;
-          else if (!resumedCodeMode && !tools.definitions.length) catalogHome = codexHome;
+          else if (!resumedCodeMode && !tools.definitions.length) {
+            catalogHome = codexHome;
+            if (providerOverrides(settings.config, savedProvider)?.model_catalog_url) {
+              remoteCatalog = { version: userAgent?.match(/^[^/]+\/(\d+\.\d+\.\d+)/)?.[1] };
+            }
+          }
           // Repeating the provider, model or effort can reset other saved settings.
           if (overrides.modelProvider === savedProvider) delete overrides.modelProvider;
           if (overrides.model === savedModel) delete overrides.model;
@@ -772,20 +799,22 @@ async function* runConnection(
       // An explicit model mode takes precedence over both feature flags.
       resumedCodeMode = codeMode(await fileCatalog(catalogFile, signal), model) ?? resumedCodeMode;
     } else if (catalogHome) {
-      // Only add retention from a remote snapshot. A stale direct entry must
-      // never discard state belonging to a bundled Code Mode model.
       const remote = await fileCatalog(
         path.join(catalogHome, "models_cache.json"),
         signal,
-        freshSince,
+        startedAt,
+        remoteCatalog,
       );
       if (finished || signal?.aborted) return;
-      resumedCodeMode =
-        codeMode(remote, model) ||
-        codeMode(
-          await bundledCatalog(cli, connection.settings, launch, catalogHome, signal),
-          model,
-        ) === true;
+      // A resume omits raw cells. If the active catalog or the launcher's
+      // bundled diagnostic is unavailable, keep the writer until close().
+      const remoteMode = codeMode(remote, model);
+      if (remoteMode || (remoteCatalog && remoteMode === undefined)) {
+        resumedCodeMode = true;
+        return;
+      }
+      const bundled = await bundledCatalog(cli, connection.settings, launch, catalogHome, signal);
+      resumedCodeMode = !bundled || codeMode(bundled, model) === true;
     }
   }
 

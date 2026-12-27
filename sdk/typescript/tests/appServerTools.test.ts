@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomInt } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { expect, it } from "@jest/globals";
@@ -181,7 +181,27 @@ async function modelCatalog() {
   return catalog;
 }
 
-it.each(["feature", "code_mode", "code_mode_only", "vendor/code_mode-v2", "remote", "bundled"])(
+const appServerOnly = process.platform === "win32" ? [] : ["bundled without debug"];
+
+async function launcher(mode: string) {
+  if (!appServerOnly.includes(mode)) return {};
+  const wrapper = path.join(process.env.CODEX_HOME!, "wrapper");
+  await writeFile(wrapper, '#!/bin/sh\n[ "$1" = app-server ] && exec "$TEST_CODEX" "$@"\n', {
+    mode: 0o755,
+  });
+  return { codexPathOverride: wrapper, env: { TEST_CODEX: codexExecPath } };
+}
+
+it.each([
+  "feature",
+  "code_mode",
+  "code_mode_only",
+  "vendor/code_mode-v2",
+  "remote",
+  "bundled",
+  "remote without cache",
+  ...appServerOnly,
+])(
   "keeps a value stored after a text-only turn with Code Mode selected by %s",
   async (mode) => {
     const cell = (id: string, input: string) =>
@@ -195,8 +215,9 @@ it.each(["feature", "code_mode", "code_mode_only", "vendor/code_mode-v2", "remot
       );
     const store = cell("save", 'store("key", "violet")');
     const read = cell("read", 'text("got=" + load("key"))');
-    let model = mode;
-    if (mode === "bundled") {
+    const remote = mode.startsWith("remote");
+    let model = remote ? "remote" : mode;
+    if (mode.startsWith("bundled")) {
       const catalog = execFileSync(codexExecPath, ["debug", "models", "--bundled"], {
         encoding: "utf8",
         maxBuffer: 8 * 1024 * 1024,
@@ -213,15 +234,23 @@ it.each(["feature", "code_mode", "code_mode_only", "vendor/code_mode-v2", "remot
         JSON.stringify({ fetched_at: new Date(), models: [{ slug: model, tool_mode: "direct" }] }),
       );
     }
+    if (mode === "remote without cache") {
+      // Block cache writes even when running as root.
+      await mkdir(path.join(process.env.CODEX_HOME!, "models_cache.json"));
+    }
     const proxy = await startResponsesTestProxy({
       responseBodies: [done, store, done, read, done],
-      models: mode === "remote" ? [{ ...testModels()[0], slug: model }] : undefined,
+      models: remote ? [{ ...testModels()[0], slug: model }] : undefined,
     });
     const config: CodexConfigObject = {};
-    if (mode === "remote") config["model_providers.mock.model_catalog_url"] = proxy.url + "/models";
+    if (remote) config["model_providers.mock.model_catalog_url"] = proxy.url + "/models";
     else if (mode === "feature") config.features = { code_mode_only: true };
-    else if (mode !== "bundled") config.model_catalog_json = await modelCatalog();
-    const { client, cleanup } = createTestClient({ baseUrl: proxy.url, config });
+    else if (!mode.startsWith("bundled")) config.model_catalog_json = await modelCatalog();
+    const { client, cleanup } = createTestClient({
+      baseUrl: proxy.url,
+      config,
+      ...(await launcher(mode)),
+    });
     const thread = client.startThread({ model });
     try {
       await thread.run("Hello");
@@ -242,7 +271,7 @@ it.each(["feature", "code_mode", "code_mode_only", "vendor/code_mode-v2", "remot
   15000,
 );
 
-it.each(["direct override", "expired cache"])(
+it.each(["direct override", "expired cache", "remote", "warm cache", ...appServerOnly])(
   "closes a resumed server using direct tools (%s)",
   async (source) => {
     const model = "code_mode-direct-v2";
@@ -252,19 +281,33 @@ it.each(["direct override", "expired cache"])(
         JSON.stringify({ fetched_at: new Date(0), models: [{ ...testModels()[1], slug: model }] }),
       );
     }
-    const proxy = await startResponsesTestProxy({ responseBodies: [done, done] });
+    const options = {
+      responseBodies: [done, done],
+      models:
+        source === "remote" || source === "warm cache"
+          ? [{ ...testModels()[2], slug: model, base_instructions: "Use direct tools." }]
+          : undefined,
+    };
+    const proxy = await startResponsesTestProxy(options);
+    const config: CodexConfigObject = {};
+    if (options.models) config["model_providers.mock.model_catalog_url"] = proxy.url + "/models";
+    else if (source !== "expired cache") {
+      config.model_catalog_json = await modelCatalog();
+      config.features = { code_mode_only: true };
+    }
     const { client, cleanup } = createTestClient({
       baseUrl: proxy.url,
-      config:
-        source === "direct override"
-          ? { model_catalog_json: await modelCatalog(), features: { code_mode_only: true } }
-          : {},
+      ...(await launcher(source)),
+      config,
     });
     const spy = appServerSpy();
     const thread = client.startThread({ model });
     try {
       await thread.run("Hello");
+      // A 404 on the background refresh leaves the server's own warm entry in use.
+      if (source === "warm cache") options.models = undefined;
       await thread.run("Continue");
+      if (source === "warm cache") expect(proxy.requests[1]!.body).toContain("Use direct tools.");
       expect(spy.children).toHaveLength(2);
       expect(spy.children[1]!.stdin!.writableEnded).toBe(true);
     } finally {

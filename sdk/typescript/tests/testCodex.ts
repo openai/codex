@@ -19,6 +19,7 @@ export const codexExecPath =
   path.join(process.cwd(), "..", "..", "codex-rs", "target", "debug", "codex");
 
 type CreateTestClientOptions = {
+  codexPathOverride?: string;
   apiKey?: string;
   baseUrl?: string;
   config?: CodexConfigObject;
@@ -55,7 +56,7 @@ export function createTestClient(options: CreateTestClientOptions = {}): TestCli
   return {
     cleanup: () => {},
     client: new Codex({
-      codexPathOverride: codexExecPath,
+      codexPathOverride: options.codexPathOverride ?? codexExecPath,
       baseUrl: options.baseUrl,
       apiKey: options.apiKey,
       config: mergeTestConfig(options.baseUrl, options.config),

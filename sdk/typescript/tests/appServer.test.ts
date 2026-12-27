@@ -6,6 +6,7 @@ import { expect, it, jest } from "@jest/globals";
 import { CodexCli } from "../src/cli";
 import { TurnFailedError } from "../src/index";
 import { Thread } from "../src/thread";
+import { codexExecPath } from "./testCodex";
 
 function fakeServer(
   resumeId: string | null = null,
@@ -20,7 +21,7 @@ function fakeServer(
     stderr: new PassThrough(),
     kill: jest.fn(),
   });
-  const cli = new CodexCli({ codexPathOverride: "unused", env: {} });
+  const cli = new CodexCli({ codexPathOverride: codexExecPath, env: {} });
   const start = jest
     .spyOn(cli, "startAppServer")
     .mockReturnValue(child as unknown as ReturnType<CodexCli["startAppServer"]>);
@@ -79,7 +80,7 @@ function fakeServer(
     }
     if (id === "turn/start" && !deferTurnReply) receive({ id, result: { turn } });
     if (id === "initialize") {
-      receive({ id, result: {} });
+      receive({ id, result: { codexHome: process.env.CODEX_HOME } });
       if (startup) receive(startup);
     }
     if (id === "thread/start" || id === "thread/resume") {
@@ -121,6 +122,24 @@ function command(method: "item/started" | "item/completed", threadId = "thread",
   };
   return { method, params: { threadId, turnId: turn.id, item } };
 }
+
+it.each(["openai", "other"])(
+  "applies a catalog override only to its provider when resuming OpenAI (%s)",
+  async (provider) => {
+    const { child, config, receive, resume, thread } = fakeServer("thread");
+    config.model_providers = { [provider]: { model_catalog_url: "https://chatgpt.com/models" } };
+    resume.model = "remote-only-model";
+    try {
+      const { events } = await thread.runStreamed("Continue");
+      for await (const event of events) {
+        if (event.type === "thread.started") receive(completed);
+      }
+      expect(child.stdin.writableEnded).toBe(provider !== "openai");
+    } finally {
+      await thread.close();
+    }
+  },
+);
 
 async function leaveCommandRunning(server: ReturnType<typeof fakeServer>, signal?: AbortSignal) {
   const run = server.thread.run("Start", { signal });

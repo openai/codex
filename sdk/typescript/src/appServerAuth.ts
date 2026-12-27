@@ -121,16 +121,24 @@ export function isObject(
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
 
+// OpenAI accepts a catalog override but keeps its built-in authentication.
+export function providerOverrides(
+  config: ConfigReadResponse["config"],
+  provider = config.model_provider,
+) {
+  const providers = config.model_providers;
+  const entry = provider && isObject(providers) ? providers[provider] : undefined;
+  return isObject(entry) ? entry : undefined;
+}
+
 // getAuthStatus describes the server default, which can differ from the
 // provider App Server restores on thread/resume.
 export function configuredProvider(
   { config }: ConfigReadResponse,
   provider = config.model_provider,
 ) {
-  const providers = config.model_providers;
   if (!provider || provider === "openai") return;
-  const entry = isObject(providers) ? providers[provider] : undefined;
-  const settings = isObject(entry) ? entry : undefined;
+  const settings = providerOverrides(config, provider);
   // config/read returns overrides, while Bedrock also uses AWS without an explicit aws table.
   if (
     provider === "amazon-bedrock" ||
