@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { appServerSpy } from "./appServerSpy";
 import { describe, expect, it } from "@jest/globals";
+import type { Thread } from "../src/thread";
 
 import {
   assistantMessage,
@@ -137,8 +138,8 @@ describe("Codex", () => {
     });
     const { client, cleanup } = createMockClient(url);
 
+    const thread = client.startThread();
     try {
-      const thread = client.startThread();
       thread.queueContext("We support Node 18.");
       const { events } = await thread.runStreamed("Any alternatives?");
       thread.queueContext("We use ESM.");
@@ -163,6 +164,7 @@ describe("Codex", () => {
         }),
       ]);
     } finally {
+      await thread.close();
       cleanup();
       await close();
     }
@@ -218,12 +220,12 @@ describe("Codex", () => {
     });
     const { client, cleanup } = createMockClient(url);
 
+    // Keep project-local configuration warnings out of the expected event stream.
+    const thread = client.startThread({
+      workingDirectory: process.env.CODEX_HOME!,
+      skipGitRepoCheck: true,
+    });
     try {
-      // Keep project-local configuration warnings out of the expected event stream.
-      const thread = client.startThread({
-        workingDirectory: process.env.CODEX_HOME!,
-        skipGitRepoCheck: true,
-      });
       await thread.run("first input");
       const second = await thread.run("second input");
       // Like codex exec, resume reports cumulative usage but only returns new items.
@@ -253,6 +255,7 @@ describe("Codex", () => {
       )?.text;
       expect(assistantText).toBe("First response");
     } finally {
+      await thread.close();
       cleanup();
       await close();
     }
@@ -276,8 +279,8 @@ describe("Codex", () => {
     });
     const { client, cleanup } = createMockClient(url);
 
+    const thread = client.startThread({ modelReasoningEffort: "high" });
     try {
-      const thread = client.startThread({ modelReasoningEffort: "high" });
       await thread.run("first input");
       await thread.run("second input");
 
@@ -298,6 +301,7 @@ describe("Codex", () => {
       )?.text;
       expect(assistantText).toBe("First response");
     } finally {
+      await thread.close();
       cleanup();
       await close();
     }
@@ -310,14 +314,18 @@ describe("Codex", () => {
       ),
     });
     const { client, cleanup } = createMockClient(url);
+    const threads: Thread[] = [];
     try {
       const title = "--last sample";
       const original = client.startThread();
+      threads.push(original);
       await original.run(title);
       const partial = client.resumeThread("--last");
+      threads.push(partial);
       await partial.run("another prompt");
       expect(partial.id).not.toBe(original.id);
       const resumed = client.resumeThread(title);
+      threads.push(resumed);
       await resumed.run("continue");
       expect(resumed.id).toBe(original.id);
       expect(requests[2]!.json.input).toContainEqual(
@@ -330,9 +338,11 @@ describe("Codex", () => {
         workingDirectory: process.env.CODEX_HOME!,
         skipGitRepoCheck: true,
       });
+      threads.push(elsewhere);
       await elsewhere.run("new conversation");
       expect(elsewhere.id).not.toBe(original.id);
     } finally {
+      await Promise.all(threads.map((thread) => thread.close()));
       cleanup();
       await close();
     }
@@ -376,11 +386,14 @@ describe("Codex", () => {
     });
     const { client, cleanup } = createMockClient(url);
 
+    const threads: Thread[] = [];
     try {
       const originalThread = client.startThread();
+      threads.push(originalThread);
       await originalThread.run("first input");
 
       const resumedThread = client.resumeThread(originalThread.id!);
+      threads.push(resumedThread);
       const result = await resumedThread.run("second input");
 
       expect(resumedThread.id).toBe(originalThread.id);
@@ -400,6 +413,7 @@ describe("Codex", () => {
       )?.text;
       expect(assistantText).toBe("First response");
     } finally {
+      await Promise.all(threads.map((thread) => thread.close()));
       cleanup();
       await close();
     }

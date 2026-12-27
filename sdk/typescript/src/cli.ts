@@ -173,6 +173,15 @@ export class CodexCli {
       // mcp get ignores --cd. Carry over the target project's activation flags
       // without resolving executables or loading Node preloads in that directory.
       if (directory !== launch.cwd) {
+        // Ignore caller project layers only for this lookup. A same-name server
+        // there would hide the plugin and its managed policy.
+        const projects = { [launch.cwd]: { trust_level: "untrusted" } };
+        args.push(
+          "--config",
+          "project_root_markers=[]",
+          "--config",
+          `projects=${toTomlValue(projects, "projects")}`,
+        );
         if (enablePlugins) args.push("--config", "features.plugins=true");
         args.push("--config", `plugins=${toTomlValue(plugins, "plugins")}`);
       }

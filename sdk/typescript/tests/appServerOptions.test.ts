@@ -8,6 +8,7 @@ import { appServerSpy, observeThreadSettings } from "./appServerSpy";
 import { appServerOptions } from "../src/appServerOptions";
 import { CodexCli } from "../src/cli";
 import { Codex } from "../src/codex";
+import type { Thread } from "../src/thread";
 import {
   assistantMessage,
   responseCompleted,
@@ -389,6 +390,7 @@ it("keeps project trust unchanged and honors explicit overrides on resume", asyn
     config: { model_reasoning_effort: "medium" },
     configOverrides: ['model_reasoning_effort="high"', "sandbox_workspace_write.writable_roots=[]"],
   });
+  const threads: Thread[] = [];
   try {
     const link = path.join(home, "linked-project");
     await symlink(workingDirectory, link, "junction");
@@ -396,10 +398,14 @@ it("keeps project trust unchanged and honors explicit overrides on resume", asyn
       workingDirectory: link,
       sandboxMode: "workspace-write",
     });
+    threads.push(thread);
     await thread.run("first");
-    await second.client
-      .resumeThread(thread.id!, { workingDirectory, sandboxMode: "workspace-write" })
-      .run("second");
+    const resumed = second.client.resumeThread(thread.id!, {
+      workingDirectory,
+      sandboxMode: "workspace-write",
+    });
+    threads.push(resumed);
+    await resumed.run("second");
     expect(params("turn/start")[1]?.runtimeWorkspaceRoots).toEqual([
       await realpath(workingDirectory),
     ]);
@@ -409,6 +415,7 @@ it("keeps project trust unchanged and honors explicit overrides on resume", asyn
     ]);
     expect(await readFile(configFile, "utf8")).toBe(original);
   } finally {
+    await Promise.all(threads.map((thread) => thread.close()));
     restore();
     first.cleanup();
     second.cleanup();
@@ -437,15 +444,20 @@ it.each([
       configOverrides: source === "configOverrides" ? ['default_permissions=":read-only"'] : [],
     });
     const { replies, restore } = observeThreadSettings();
+    const threads: Thread[] = [];
     try {
       const thread = client.startThread({ sandboxMode });
+      threads.push(thread);
       await thread.run("first");
-      await client.resumeThread(thread.id!, { sandboxMode }).run("second");
+      const resumed = client.resumeThread(thread.id!, { sandboxMode });
+      threads.push(resumed);
+      await resumed.run("second");
       const sandbox = sandboxMode
         ? { type: "workspaceWrite" }
         : { type: "readOnly", networkAccess: false };
       expect(replies).toMatchObject([{ sandbox }, { sandbox }]);
     } finally {
+      await Promise.all(threads.map((thread) => thread.close()));
       restore();
       cleanup();
       await proxy.close();

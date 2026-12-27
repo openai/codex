@@ -568,19 +568,40 @@ it.each([
       path.join(home, "config.toml"),
       [project, caller]
         .map((root) => `[projects.${JSON.stringify(root)}]\ntrust_level="trusted"\n`)
-        .join(""),
+        .join("") + (kind === "header" ? '[plugins."aaa@test"]\nenabled=true\n' : ""),
     );
     await writeFile(
       path.join(caller, ".codex/config.toml"),
-      'features.plugins=false\n[plugins."demo@test"]\nmcp_servers.lookup.enabled=false\n',
+      `features.plugins=false
+[plugins."demo@test"]
+mcp_servers.lookup.enabled=false
+[mcp_servers.lookup]
+url="https://caller.test"
+enabled=${kind === "header"}
+`,
     );
+    // The target can also disable a global plugin that would win by name.
+    if (kind === "header") {
+      const other = path.join(home, "plugins/cache/test/aaa/local/.codex-plugin");
+      await mkdir(other, { recursive: true });
+      await writeFile(
+        path.join(other, "plugin.json"),
+        JSON.stringify({ name: "aaa", mcpServers: { lookup: { url: "https://other.test" } } }),
+      );
+    }
     // Without a target override, the active declaration wins over the caller's setting.
     const override = ["header", "stdio", "inactive"].includes(kind)
       ? ""
       : `mcp_servers.lookup.enabled=${kind !== "disabled"}`;
     await writeFile(
       path.join(project, ".codex/config.toml"),
-      `features.plugins=true\n[plugins."demo@test"]\nmcp_servers.off.enabled=false\n${override}\n`,
+      `features.plugins=true
+[plugins."aaa@test"]
+enabled=false
+[plugins."demo@test"]
+mcp_servers.off.enabled=false
+${override}
+`,
     );
     const proxy = await startResponsesTestProxy({
       responseBodies: [sse(responseStarted(), assistantMessage("Hi"), responseCompleted())],

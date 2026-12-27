@@ -130,7 +130,12 @@ export function configuredProvider(
   const entry = isObject(providers) ? providers[provider] : undefined;
   const settings = isObject(entry) ? entry : undefined;
   // config/read returns overrides, while Bedrock also uses AWS without an explicit aws table.
-  if (provider === "amazon-bedrock" || provider === "amazon-bedrock-runtime") {
+  if (
+    provider === "amazon-bedrock" ||
+    provider === "amazon-bedrock-runtime" ||
+    settings?.name === "Amazon Bedrock" ||
+    settings?.name === "Amazon Bedrock Runtime"
+  ) {
     return { ...settings, aws: settings?.aws ?? {} };
   }
   return settings;
@@ -313,11 +318,19 @@ async function pluginNeedsEnvironmentKey(
   if (feature === false) return false;
   const defaults = isObject(plugins._default) ? plugins._default.enabled : undefined;
   const checked = new Set<string>();
-  for (const [id, plugin] of Object.entries(plugins)) {
-    if (!isObject(plugin) || plugin.remote_plugin_id || (plugin.enabled ?? defaults) === false)
-      continue;
+  const disabled: CodexConfigObject = {};
+  // Like the CLI, let the first active plugin in ID order claim each name,
+  // even when its transport doesn't use the key.
+  for (const id of Object.keys(plugins).sort()) {
+    const plugin = plugins[id];
+    if (!isObject(plugin) || plugin.remote_plugin_id) continue;
     const match = /^([\w-]+(?:\.[\w-]+)*)@([\w-]+)$/.exec(id);
     if (!match) continue;
+    if ((plugin.enabled ?? defaults) === false) {
+      // A globally enabled plugin must not win a name it lost in the target.
+      disabled[id] = { enabled: false };
+      continue;
+    }
     const directory = path.join(codexHome, "plugins/cache", match[2]!, match[1]!);
     try {
       const data = await pluginMcpConfig(directory);
@@ -328,15 +341,17 @@ async function pluginNeedsEnvironmentKey(
         if (isObject(mcp_servers) && Object.hasOwn(mcp_servers, name)) continue;
         const override = isObject(plugin.mcp_servers) && plugin.mcp_servers[name];
         const enabled = isObject(override) ? override.enabled : undefined;
-        if (enabled === false || checked.has(name) || !isObject(server)) continue;
+        if (checked.has(name) || !isObject(server)) continue;
         if (typeof server.command !== "string" && typeof server.url !== "string") continue;
+        checked.add(name);
         if (!mcpNeedsEnvironmentKey({ [name]: { ...server, enabled: enabled ?? server.enabled } }))
           continue;
-        checked.add(name);
         // Override a caller-only disable even when the target uses the declaration's default.
         const target = { enabled: true, mcp_servers: { [name]: { enabled: true } } };
         // Each lookup has its own timeout. An earlier failure must not skip a later server.
-        const active = await read(name, { [id]: target }, feature === true).catch(() => undefined);
+        const active = await read(name, { ...disabled, [id]: target }, feature === true).catch(
+          () => undefined,
+        );
         if (
           isObject(active) &&
           active.name === name &&

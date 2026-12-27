@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it, jest } from "@jest/globals";
 
@@ -160,6 +160,62 @@ it("checks a later active plugin server after two timed-out lookups", async () =
   ).toBe(true);
 });
 
+it("requires an effective server lookup before exporting a required plugin key", async () => {
+  const codexHome = await realpath(process.env.CODEX_HOME!);
+  const dir = path.join(codexHome, "plugins/cache/test/demo/local");
+  await mkdir(dir, { recursive: true });
+  const ping = {
+    url: "https://example.test",
+    required: true,
+    env_http_headers: { "X-Key": "CODEX_API_KEY" },
+  };
+  await writeFile(path.join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { ping } }));
+  const settings = mcpConfig({});
+  const id = "demo@test";
+  settings.config.plugins = { [id]: { enabled: true } };
+  const summary = { id, name: "demo", installed: true, enabled: true, installedPath: dir };
+  const request = async (method: string) =>
+    method === "plugin/list"
+      ? { marketplaces: [{ path: "/marketplace.json", plugins: [summary] }] }
+      : { plugin: { summary, mcpServers: ["ping"] } };
+  const active = { name: "ping", enabled: true, transport: ping };
+  const lookup = {
+    codexHome,
+    request,
+    directory: dir,
+    read: async () => active,
+  };
+  const needsKey = (key = "login") =>
+    providerNeedsEnvironmentKey(
+      undefined,
+      "login",
+      { CODEX_API_KEY: key },
+      settings,
+      process.cwd(),
+      lookup,
+    );
+  expect(await needsKey()).toBe(true);
+  expect(await needsKey("different")).toBe(false);
+  lookup.read = async () => ({ ...active, enabled: false, disabled_reason: "managed policy" });
+  expect(await needsKey()).toBe(false);
+  lookup.read = async () => {
+    throw new Error("app-server only");
+  };
+  expect(await needsKey()).toBe(false);
+  lookup.read = async () => active;
+  // The CLI sorts plugin IDs before choosing the first declaration of each name.
+  const other = path.join(codexHome, "plugins/cache/test/aaa/local");
+  await mkdir(other, { recursive: true });
+  await writeFile(
+    path.join(other, ".mcp.json"),
+    JSON.stringify({ ping: { url: "https://other.test" } }),
+  );
+  settings.config.plugins = { [id]: {}, "aaa@test": {} };
+  expect(await needsKey()).toBe(false);
+  settings.config.plugins = { [id]: {}, "aaa@test": { enabled: false } };
+  expect(await needsKey()).toBe(true);
+});
+
 it("does not export a key after a project revokes the MCP header helper grant", async () => {
   const env = { CODEX_API_KEY: "login" };
   for (const project of [
@@ -197,7 +253,7 @@ it("preserves a matching inherited key only for the active AWS credential proces
   expect(await needsKey("work")).toBe(true);
 });
 
-it("recognizes AWS helpers in the built-in Bedrock provider's active profile", async () => {
+it("recognizes AWS helpers for built-in and custom Bedrock provider IDs", async () => {
   const file = path.join(process.env.CODEX_HOME!, "config");
   const env = { CODEX_API_KEY: "login", AWS_CONFIG_FILE: file };
   const settings = { config: { model_provider: "amazon-bedrock" } } as ConfigReadResponse;
@@ -205,7 +261,10 @@ it("recognizes AWS helpers in the built-in Bedrock provider's active profile", a
     providerNeedsEnvironmentKey(configuredProvider(settings, name), "login", env);
   await writeFile(file, "[ profile  default ] # local\nCredential_Process=get-key\n");
   expect(await needsKey()).toBe(true);
-  expect(await needsKey("custom")).toBe(false);
+  for (const name of ["Amazon Bedrock", "Amazon Bedrock Runtime", "Custom"]) {
+    settings.config.model_providers = { custom: { name } };
+    expect(await needsKey("custom")).toBe(name !== "Custom");
+  }
   await writeFile(
     file,
     "[default]\ncredential_process=get-key\n[profile default]\nregion=us-east-1\n",
