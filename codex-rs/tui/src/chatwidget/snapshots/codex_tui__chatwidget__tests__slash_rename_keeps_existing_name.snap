@@ -1,0 +1,9 @@
+---
+source: tui/src/chatwidget/tests/slash_commands.rs
+expression: popup
+---
+  Rename thread
+
+› Draft 1
+
+  enter submit · esc back

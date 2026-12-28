@@ -1787,6 +1787,25 @@ async fn slash_rename_requests_and_prefills_an_editable_title_suggestion() {
 }
 
 #[tokio::test]
+async fn slash_rename_keeps_the_existing_name_when_the_cursor_is_inside_it() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let thread_id = ThreadId::new();
+    chat.thread_id = Some(thread_id);
+    chat.thread_name = Some("Draft 1".to_string());
+    chat.dispatch_command(SlashCommand::Rename);
+    let Ok(AppEvent::SuggestThreadName { request_id, .. }) = rx.try_recv() else {
+        panic!("expected title suggestion request");
+    };
+
+    chat.handle_key_event(KeyCode::Left.into());
+    chat.apply_thread_name_suggestion(thread_id, request_id, Some("Plan"));
+
+    let popup = render_bottom_popup(&chat, /*width*/ 80);
+    assert_chatwidget_snapshot!("slash_rename_keeps_existing_name", popup);
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn slash_rename_preserves_manual_edits_when_suggestion_arrives() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     let thread_id = ThreadId::new();

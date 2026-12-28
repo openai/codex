@@ -321,14 +321,49 @@ fn background_prefill_preserves_pasted_text() {
 }
 
 #[test]
-fn background_prefill_survives_cursor_movement() {
+fn background_prefill_preserves_the_edit_position_in_an_existing_name() {
+    let request_id = Uuid::new_v4();
+    let (view, submitted_rx) = custom_prompt_view();
+    let mut view = view.with_text_suggestion(request_id, "Loading".into(), "Ready".into());
+    view.textarea.set_text_clearing_elements("Draft 1");
+    view.textarea.set_cursor("Draft 1".len());
+    view.handle_key_event(KeyEvent::from(KeyCode::Left));
+
+    assert!(view.apply_text_suggestion(request_id, Some("Plan")));
+    assert_eq!(view.context_label, None);
+    let now = Instant::now();
+    view.handle_key_event_at(KeyEvent::from(KeyCode::Delete), now);
+    view.handle_key_event_at(KeyEvent::from(KeyCode::Char('2')), now + elapsed(/*ms*/ 20));
+    view.handle_key_event_at(KeyEvent::from(KeyCode::Enter), now + elapsed(/*ms*/ 270));
+    assert_eq!(submitted_rx.try_recv(), Ok("Draft 2".to_string()));
+}
+
+#[test]
+fn background_prefill_preserves_the_vim_normal_mode_cursor() {
+    let request_id = Uuid::new_v4();
+    let (view, _submitted_rx) = custom_prompt_view();
+    let mut view = view.with_text_suggestion(request_id, "Loading".into(), "Ready".into());
+    view.textarea.set_text_clearing_elements("Draft 1");
+    view.textarea.set_cursor("Draft 1".len());
+    view.enable_vim_in_insert_mode();
+    view.handle_key_event(KeyEvent::from(KeyCode::Esc));
+
+    assert!(view.apply_text_suggestion(request_id, Some("Plan")));
+    assert_eq!(view.textarea.cursor(), "Draft ".len());
+    view.handle_key_event(KeyEvent::from(KeyCode::Char('x')));
+    assert_eq!(view.textarea.text(), "Draft ");
+}
+
+#[test]
+fn background_prefill_applies_after_returning_to_the_end() {
     let request_id = Uuid::new_v4();
     let (view, _submitted_rx) = custom_prompt_view();
     let mut view = view.with_text_suggestion(request_id, "Loading".into(), "Ready".into());
     view.textarea.set_text_clearing_elements("Existing");
     view.textarea.set_cursor("Existing".len());
-
-    view.handle_key_event_at(KeyEvent::from(KeyCode::Left), Instant::now());
+    for code in [KeyCode::Left, KeyCode::Right] {
+        view.handle_key_event(KeyEvent::from(code));
+    }
 
     assert!(view.apply_text_suggestion(request_id, Some("Generated")));
     assert_eq!(
