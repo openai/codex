@@ -718,34 +718,50 @@ impl RuntimeKeymap {
         matcher: &KeyChordMatcher,
         contexts: impl FnOnce() -> KeymapContextSet,
     ) -> KeyEvent {
-        let Some(fallback) = key_hint::base_layout_shortcut(event) else {
-            return event;
+        self.resolve_layout_with_copy(event, matcher, contexts).0
+    }
+
+    pub(crate) fn resolve_layout_with_copy(
+        &self,
+        event: KeyEvent,
+        matcher: &KeyChordMatcher,
+        contexts: impl FnOnce() -> KeymapContextSet,
+    ) -> (KeyEvent, crate::text_selection::BaseCommandCopy) {
+        use crate::text_selection::BaseCommandCopy;
+
+        let (fallback, bound_copy) = if let Some(fallback) = key_hint::base_layout_shortcut(event) {
+            (fallback, BaseCommandCopy::Allowed)
+        } else if crate::text_selection::has_base_command_c(event) {
+            (event, BaseCommandCopy::Suppressed)
+        } else {
+            return (event, BaseCommandCopy::Allowed);
         };
         let contexts = contexts();
         if contexts.captures_raw_keys() {
-            return event;
+            return (event, bound_copy);
         }
         // List and approval surfaces reserve Ctrl+C for cancellation even when
         // the active layout character is configured as an approval shortcut.
         if (contexts.contains(KeymapContext::Approval) || contexts.contains(KeymapContext::List))
             && fallback.code == KeyCode::Char('c')
         {
-            return fallback;
+            return (fallback, BaseCommandCopy::Allowed);
         }
-        // Use the press identity for matching even when the terminal reports
-        // a repeat or release. The dispatched event keeps its original kind.
+        // Match against the press identity without changing the dispatched kind.
         let press = KeyEvent {
             kind: crossterm::event::KeyEventKind::Press,
             ..event
         };
         if self.has_single_binding(press, contexts) {
-            return event;
+            return (event, bound_copy);
         }
         match matcher.clone().advance(press, &self.chords, contexts) {
             KeyChordMatch::Pending(_) | KeyChordMatch::Completed(_) | KeyChordMatch::Cancelled => {
-                event
+                (event, bound_copy)
             }
-            KeyChordMatch::Ignored | KeyChordMatch::PassThrough => fallback,
+            KeyChordMatch::Ignored | KeyChordMatch::PassThrough => {
+                (fallback, BaseCommandCopy::Allowed)
+            }
         }
     }
 

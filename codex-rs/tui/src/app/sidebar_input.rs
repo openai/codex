@@ -54,6 +54,7 @@ impl App {
         tui: &mut tui::Tui,
         server: &mut AppServerSession,
         event: &TuiEvent,
+        base_command_copy: BaseCommandCopy,
     ) -> bool {
         if !self.conversation_focus_available(tui) || !self.sidebar_chooser_available() {
             self.sidebar_press = None;
@@ -102,7 +103,8 @@ impl App {
             .and_then(sidebar::SidebarPane::visible_content)
         {
             Some(SidebarContent::Document(_)) => {
-                self.handle_document_input(tui, server, event).await
+                self.handle_document_input(tui, server, &base_command_copy.selection_event(event))
+                    .await
             }
             Some(SidebarContent::Subagents) => {
                 self.handle_docked_agent_input(tui, server, event).await

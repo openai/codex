@@ -93,8 +93,10 @@ pub(super) async fn run_lifecycle_modal<T>(
                     .is_some();
                 match event {
                     tui::TuiEvent::Key(key) if dashboard_active => {
-                        let key = app.resolve_key_layout(tui, key);
-                        if let Some(key) = app.route_key_chord_event(tui, key) {
+                        let (key, base_command_copy) = app.resolve_key_layout(tui, key);
+                        if let Some(key) =
+                            app.route_key_chord_event_with_copy(tui, key, base_command_copy)
+                        {
                             if dock_owns_input {
                                 if let Some(view) = &mut app.agents_overview.workspace.view {
                                     super::conversation_workspace::dispatch_docked_key(

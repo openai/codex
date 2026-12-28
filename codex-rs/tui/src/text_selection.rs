@@ -65,6 +65,49 @@ pub(crate) fn click_count(
     clicks
 }
 
+/// Whether a resolved input can use its base-layout Command+C as selection copy.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) enum BaseCommandCopy {
+    #[default]
+    Allowed,
+    Suppressed,
+}
+
+impl BaseCommandCopy {
+    /// Apply copy precedence to the selection input only. Routing and held-key
+    /// guards continue to use the original event, including its base layout.
+    pub(crate) fn selection_key(self, key: KeyEvent) -> KeyEvent {
+        if matches!(self, Self::Suppressed) && has_base_command_c(key) {
+            KeyEvent {
+                base_layout: None,
+                ..key
+            }
+        } else {
+            key
+        }
+    }
+
+    pub(crate) fn selection_event(
+        self,
+        event: &crate::tui::TuiEvent,
+    ) -> std::borrow::Cow<'_, crate::tui::TuiEvent> {
+        match event {
+            crate::tui::TuiEvent::Key(key)
+                if matches!(self, Self::Suppressed) && has_base_command_c(*key) =>
+            {
+                std::borrow::Cow::Owned(crate::tui::TuiEvent::Key(self.selection_key(*key)))
+            }
+            _ => std::borrow::Cow::Borrowed(event),
+        }
+    }
+}
+
+pub(crate) fn has_base_command_c(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        && matches!(key.code, KeyCode::Char(ch) if !ch.is_ascii())
+        && key.base_layout == Some(('c', KeyModifiers::SUPER))
+}
+
 pub(crate) fn is_copy_key(key: KeyEvent) -> bool {
     // Kitty reports Cmd+C as Super+C, including over SSH. Crossterm may report
     // Ctrl+Shift+C as uppercase C with only Control set. Windows Terminal forwards
@@ -74,5 +117,6 @@ pub(crate) fn is_copy_key(key: KeyEvent) -> bool {
         && ((code == KeyCode::Char('c')
             && (matches!(modifiers, KeyModifiers::CONTROL | KeyModifiers::SUPER)
                 || modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT)))
+            || has_base_command_c(key)
             || (code == KeyCode::Insert && modifiers == KeyModifiers::CONTROL))
 }

@@ -5159,7 +5159,7 @@ async fn view_navigation_retraces_visits_and_branches_in_both_center_hosts() -> 
             });
         app.record_main_view();
         let h = KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT);
-        assert!(!app.request_view_navigation(&tui, h));
+        assert!(!app.request_view_navigation(&tui, h, BaseCommandCopy::Allowed));
         assert!(app.chat_widget.take_active_view("picker").is_some());
         app.record_main_view();
         app.open_agents_overview(backends.session_at(slot));
