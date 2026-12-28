@@ -80,7 +80,7 @@ fn handle_cloud_switch_event(
     }
     match event {
         tui::TuiEvent::Key(key) => {
-            let mut key = app.resolve_key_layout(tui, key);
+            let (mut key, base_command_copy) = app.resolve_key_layout(tui, key);
             if key.kind == KeyEventKind::Press
                 && crate::key_hint::ctrl(KeyCode::Char('c')).is_press(key)
             {
@@ -106,12 +106,18 @@ fn handle_cloud_switch_event(
             } else {
                 None
             };
-            for key in escape.into_iter().chain([key]) {
+            for (key, base_command_copy) in escape
+                .into_iter()
+                .map(|escape| (escape, crate::text_selection::BaseCommandCopy::Allowed))
+                .chain([(key, base_command_copy)])
+            {
                 if app.chat_widget.cloud_submission_pending()
                     && app.chat_widget.handle_startup_submission_key(key)
                 {
                     app.cancel_pending_key_chord();
-                } else if let Some(key) = app.route_key_chord_event(tui, key) {
+                } else if let Some(key) =
+                    app.route_key_chord_event_with_copy(tui, key, base_command_copy)
+                {
                     if cloud_handoff {
                         let event = tui::TuiEvent::Key(key);
                         if app.guard_pending_paste_submission(tui, &event) {

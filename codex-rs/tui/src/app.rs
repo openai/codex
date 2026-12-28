@@ -89,6 +89,7 @@ use crate::test_support::PathBufExt;
 use crate::test_support::test_path_buf;
 #[cfg(test)]
 use crate::test_support::test_path_display;
+use crate::text_selection::BaseCommandCopy;
 use crate::token_usage::TokenUsage;
 use crate::tui;
 use crate::tui::TuiEvent;
@@ -893,13 +894,17 @@ impl App {
         if let Some(message) = tui.event_broker.take_suspend_timeout_message() {
             self.chat_widget.add_error_message(message.into());
         }
-        if let TuiEvent::Key(key) = &mut event {
-            *key = self.resolve_key_layout(tui, *key);
+        let base_command_copy = if let TuiEvent::Key(key) = &mut event {
+            let (resolved, base_command_copy) = self.resolve_key_layout(tui, *key);
+            *key = resolved;
             // Suppress a held chord completion before legacy Vim input splits Alt into Escape.
             if self.chat_widget.consume_view_transition_key_event(*key) {
                 return None;
             }
-        }
+            base_command_copy
+        } else {
+            BaseCommandCopy::Allowed
+        };
         if matches!(event, TuiEvent::Draw) && tui::mouse_capture_disabled() {
             self.sidebar_press = None;
             self.chat_widget.end_composer_drag();
@@ -979,6 +984,7 @@ impl App {
         self.observe_pointer(tui, &event);
         Some(IncomingEvent {
             event,
+            base_command_copy,
             queued_prompt_needs_draw,
         })
     }
@@ -991,6 +997,7 @@ impl App {
     ) -> Result<Option<PreparedInput>> {
         let IncomingEvent {
             event,
+            base_command_copy,
             queued_prompt_needs_draw,
         } = incoming;
         if let TuiEvent::Mouse(mouse) = &event
@@ -1096,6 +1103,7 @@ impl App {
         }
         Ok(Some(PreparedInput {
             event,
+            base_command_copy,
             queued_prompt_needs_draw,
             composer_paste,
             guide_owns_input,
@@ -1109,7 +1117,8 @@ impl App {
         input: PreparedInput,
     ) -> Result<InputTarget> {
         let event = &input.event;
-        if self.handle_rendered_selection_event(tui, event)? {
+        let selection_event = input.base_command_copy.selection_event(event);
+        if self.handle_rendered_selection_event(tui, &selection_event)? {
             return Ok(InputTarget::Handled);
         }
         // Reserve the advertised retry key before either command center routes list chords.
@@ -1130,7 +1139,12 @@ impl App {
         }
         if self.workspace_center_owns_input() {
             match event {
-                TuiEvent::Key(key) => return Ok(InputTarget::Workspace(*key)),
+                TuiEvent::Key(key) => {
+                    return Ok(InputTarget::Workspace {
+                        key: *key,
+                        base_command_copy: input.base_command_copy,
+                    });
+                }
                 TuiEvent::Paste(text) if !input.composer_paste => {
                     self.cancel_pending_key_chord();
                     if let Some(view) = &mut self.agents_overview.workspace.view {
@@ -1147,7 +1161,8 @@ impl App {
         {
             return Ok(InputTarget::Handled);
         }
-        if matches!(event, TuiEvent::Key(_)) && self.copy_composer_selection(tui, event) {
+        if matches!(event, TuiEvent::Key(_)) && self.copy_composer_selection(tui, &selection_event)
+        {
             return Ok(InputTarget::Handled);
         }
         if matches!(event, TuiEvent::Resize(_) | TuiEvent::Resume) {
@@ -1165,16 +1180,16 @@ impl App {
         }
         if self.reconnect.offline
             && self.conversation_focus_available(tui)
-            && let TuiEvent::Key(key) = event
+            && let TuiEvent::Key(key) = selection_event.as_ref()
             && crate::text_selection::is_copy_key(*key)
             && self.focused_document().is_some_and(|doc| {
                 doc.backend == app_server.backend_id() && doc.owns_interaction_key(*key)
             })
         {
             self.cancel_pending_key_chord();
-            return Ok(InputTarget::Document(input.event));
+            return Ok(InputTarget::Document(input.event, input.base_command_copy));
         }
-        let transcript_owns_input = match (event, &self.overlay) {
+        let transcript_owns_input = match (selection_event.as_ref(), &self.overlay) {
             (TuiEvent::Key(key), Some(overlay)) => overlay
                 .input_transcript()
                 .is_some_and(|view| view.owns_interaction_key(*key)),
@@ -1185,7 +1200,7 @@ impl App {
             }
             _ => false,
         };
-        if let TuiEvent::Key(key) = event
+        if let TuiEvent::Key(key) = selection_event.as_ref()
             && crate::text_selection::is_copy_key(*key)
             && self.conversation_focus_available(tui)
             && let Some(painted) = self.conversation_frame.side_pane()
@@ -1198,7 +1213,7 @@ impl App {
                     && !self.transcript_view.has_selection_range()
                     && self.view_for_thread(current.passive_thread)
                         .is_some_and(|peer| peer.transcript_view.has_selection_range())))
-            && self.handle_passive_transcript_event(tui, app_server, current.passive_thread, event)
+            && self.handle_passive_transcript_event(tui, app_server, current.passive_thread, &selection_event)
         {
             self.cancel_pending_key_chord();
             return Ok(InputTarget::Handled);
@@ -1333,7 +1348,8 @@ impl App {
         key_event: KeyEvent,
         input: &PreparedInput,
     ) -> Option<KeyEvent> {
-        let key_event = self.route_key_chord_event(tui, key_event)?;
+        let key_event =
+            self.route_key_chord_event_with_copy(tui, key_event, input.base_command_copy)?;
         let guide_owns_routed_input = self.shortcut_guide_owns_input(tui);
         if input.guide_owns_input
             && self.routed_key_activation.is_none()
@@ -1412,6 +1428,7 @@ impl App {
     ) -> Result<InputAction> {
         let PreparedInput {
             mut event,
+            base_command_copy,
             queued_prompt_needs_draw,
             composer_paste,
             ..
@@ -1426,10 +1443,14 @@ impl App {
         // reach App.
         if !matches!(&event, TuiEvent::Key(key)
             if self.voice_toggle_pressed(*key)
-                && (!self.transcript_view.owns_interaction_key(*key)
+                && (!self.transcript_view.owns_interaction_key(base_command_copy.selection_key(*key))
                     || self.transcript_view.is_select_mode()))
             && !composer_paste
-            && self.handle_owned_transcript_event(tui, app_server, &event)?
+            && self.handle_owned_transcript_event(
+                tui,
+                app_server,
+                &base_command_copy.selection_event(&event),
+            )?
         {
             return Ok(InputAction::Handled);
         }
@@ -1449,7 +1470,8 @@ impl App {
             if let TuiEvent::Key(key) = event
                 && !crate::keymap::is_dispatch_token_event(key)
             {
-                let Some(key) = self.route_key_chord_event(tui, key) else {
+                let Some(key) = self.route_key_chord_event_with_copy(tui, key, base_command_copy)
+                else {
                     return Ok(InputAction::Handled);
                 };
                 event = TuiEvent::Key(key);
@@ -1559,7 +1581,12 @@ impl App {
                 || (idle_draw && self.chat_widget.is_in_paste_burst())))
         .then(|| self.chat_widget.composer_text_with_pending());
         if self.overlay_owns_input() {
-            self.handle_backtrack_overlay_event(tui, app_server, event)?;
+            self.handle_backtrack_overlay_event_with_copy(
+                tui,
+                app_server,
+                event,
+                base_command_copy,
+            )?;
         } else {
             match event {
                 TuiEvent::Key(key)

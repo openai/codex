@@ -111,7 +111,12 @@ impl App {
         }
     }
 
-    pub(super) fn request_view_navigation(&mut self, tui: &tui::Tui, key: KeyEvent) -> bool {
+    pub(super) fn request_view_navigation(
+        &mut self,
+        tui: &tui::Tui,
+        key: KeyEvent,
+        base_command_copy: BaseCommandCopy,
+    ) -> bool {
         let direction = if self.keymap.app.back.is_pressed(key) {
             Direction::Back
         } else if self.keymap.app.forward.is_pressed(key) {
@@ -124,7 +129,9 @@ impl App {
             || !self.key_chord_contexts(tui).allows_view_navigation()
             || (tui.is_owned_screen()
                 && self.main_screen().is_none()
-                && self.transcript_view.owns_interaction_key(key))
+                && self
+                    .transcript_view
+                    .owns_interaction_key(base_command_copy.selection_key(key)))
         {
             return false;
         }

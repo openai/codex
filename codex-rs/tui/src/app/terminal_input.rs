@@ -7,11 +7,13 @@ use super::*;
 
 pub(super) struct IncomingEvent {
     pub(super) event: TuiEvent,
+    pub(super) base_command_copy: BaseCommandCopy,
     pub(super) queued_prompt_needs_draw: bool,
 }
 
 pub(super) struct PreparedInput {
     pub(super) event: TuiEvent,
+    pub(super) base_command_copy: BaseCommandCopy,
     pub(super) queued_prompt_needs_draw: bool,
     pub(super) composer_paste: bool,
     pub(super) guide_owns_input: bool,
@@ -26,8 +28,11 @@ pub(super) struct InputFrame {
 pub(super) enum InputTarget {
     Handled,
     Exit,
-    Workspace(KeyEvent),
-    Document(TuiEvent),
+    Workspace {
+        key: KeyEvent,
+        base_command_copy: BaseCommandCopy,
+    },
+    Document(TuiEvent, BaseCommandCopy),
     SharedKey(KeyEvent),
     Conversation {
         input: PreparedInput,
@@ -88,12 +93,26 @@ impl App {
         let (mut input, frame) = match self.route_tui_event(tui, app_server, input)? {
             InputTarget::Handled => return Ok(AppRunControl::Continue),
             InputTarget::Exit => return Ok(AppRunControl::Exit(ExitReason::UserRequested)),
-            InputTarget::Workspace(key) => {
-                Box::pin(self.handle_workspace_key(tui, app_server, key)).await;
+            InputTarget::Workspace {
+                key,
+                base_command_copy,
+            } => {
+                Box::pin(self.handle_workspace_key_with_copy(
+                    tui,
+                    app_server,
+                    key,
+                    base_command_copy,
+                ))
+                .await;
                 return Ok(AppRunControl::Continue);
             }
-            InputTarget::Document(event) => {
-                Box::pin(self.handle_document_input(tui, app_server, &event)).await;
+            InputTarget::Document(event, base_command_copy) => {
+                Box::pin(self.handle_document_input(
+                    tui,
+                    app_server,
+                    &base_command_copy.selection_event(&event),
+                ))
+                .await;
                 return Ok(AppRunControl::Continue);
             }
             InputTarget::SharedKey(key) => {
@@ -136,12 +155,18 @@ impl App {
             input.event = TuiEvent::Key(key);
         }
         if !input.composer_paste
-            && Box::pin(self.handle_sidebar_input(tui, app_server, &input.event)).await
+            && Box::pin(self.handle_sidebar_input(
+                tui,
+                app_server,
+                &input.event,
+                input.base_command_copy,
+            ))
+            .await
         {
             return Ok(AppRunControl::Continue);
         }
         if let TuiEvent::Key(key) = &input.event
-            && self.request_view_navigation(tui, *key)
+            && self.request_view_navigation(tui, *key, input.base_command_copy)
         {
             return Ok(AppRunControl::Continue);
         }

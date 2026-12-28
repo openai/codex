@@ -64,6 +64,114 @@ async fn select_transcript(
 }
 
 #[tokio::test]
+async fn command_c_uses_the_base_key_for_selection_unless_the_layout_key_is_bound() -> Result<()> {
+    let key = KeyEvent {
+        base_layout: Some(('c', KeyModifiers::SUPER)),
+        ..KeyEvent::new(KeyCode::Char('ㅊ'), KeyModifiers::SUPER)
+    };
+    for (binding, base_layout, expected) in [
+        ("cmd-c", key.base_layout, ("select", false)),
+        ("cmd-ㅊ", key.base_layout, ("", true)),
+        ("cmd-c", None, ("", false)),
+    ] {
+        let (mut app, _events, _operations) = make_test_app_with_channels().await;
+        let config = serde_json::from_value(serde_json::json!({
+            "global": { "toggle_raw_output": binding }
+        }))?;
+        app.keymap = RuntimeKeymap::from_config(&config).expect("valid keymap");
+        app.update_chat_keymap(config);
+        let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+        let mut tui = crate::tui::test_support::make_test_tui()?;
+        tui.set_owned_screen(/*owned*/ true)?;
+        select_transcript(&mut app, &mut tui, &mut server, /*detailed*/ false).await?;
+
+        app.handle_tui_event(
+            &mut tui,
+            &mut server,
+            TuiEvent::Key(KeyEvent { base_layout, ..key }),
+        )
+        .await?;
+        assert_eq!(
+            (
+                tui.clipboard.copied_text(PasteSource::Clipboard),
+                app.chat_widget.raw_output_mode()
+            ),
+            expected,
+            "{binding}"
+        );
+        tui.set_owned_screen(/*owned*/ false)?;
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn kitty_command_c_repeat_does_not_copy_after_composer_chord() -> Result<()> {
+    let (mut app, _events, _operations) = make_test_app_with_channels().await;
+    app.local_settings.tui.copy_on_select = codex_config::types::CopyOnSelect::Never;
+    let config = toml::from_str("global.toggle_raw_output = 'f6 cmd-ㅊ'")?;
+    app.keymap = RuntimeKeymap::from_config(&config).expect("valid keymap");
+    app.update_chat_keymap(config);
+    let mut server = Box::pin(crate::start_embedded_app_server_for_picker(&app.config)).await?;
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(/*owned*/ true)?;
+    tui.clipboard
+        .copy(
+            "sentinel".into(),
+            crate::clipboard_copy::CopyFormat::PlainText,
+            tui.frame_requester(),
+        )
+        .expect("seed test clipboard");
+    app.chat_widget.apply_external_edit("hello".into());
+    app.handle_tui_event(&mut tui, &mut server, TuiEvent::Draw)
+        .await?;
+    let (y, x) = screen(&tui)
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.find("hello")
+                .map(|column| (row as u16, line[..column].chars().count() as u16))
+        })
+        .expect("visible composer text");
+    for event in [
+        pointer_event(MouseEventKind::Down(MouseButton::Left), x, y),
+        pointer_event(MouseEventKind::Drag(MouseButton::Left), x + 5, y),
+        pointer_event(MouseEventKind::Up(MouseButton::Left), x + 5, y),
+        TuiEvent::Key(KeyCode::F(6).into()),
+    ] {
+        app.handle_tui_event(&mut tui, &mut server, event).await?;
+    }
+    let key = KeyEvent {
+        base_layout: Some(('c', KeyModifiers::SUPER)),
+        ..KeyEvent::new(KeyCode::Char('ㅊ'), KeyModifiers::SUPER)
+    };
+    assert!(!app.chat_widget.raw_output_mode());
+    for kind in [
+        KeyEventKind::Press,
+        KeyEventKind::Repeat,
+        KeyEventKind::Release,
+    ] {
+        app.handle_tui_event(
+            &mut tui,
+            &mut server,
+            TuiEvent::Key(KeyEvent { kind, ..key }),
+        )
+        .await?;
+        assert_eq!(
+            (
+                app.chat_widget.raw_output_mode(),
+                tui.clipboard.copied_text(PasteSource::Clipboard)
+            ),
+            (true, "sentinel"),
+            "{kind:?}"
+        );
+    }
+    tui.set_owned_screen(/*owned*/ false)?;
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn configured_ctrl_space_submit_wins_over_transcript_selection() -> Result<()> {
     for running in [false, true] {
         let (mut app, mut events, mut operations) = make_test_app_with_channels().await;

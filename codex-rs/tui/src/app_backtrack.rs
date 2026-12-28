@@ -134,6 +134,21 @@ impl App {
         app_server: &mut AppServerSession,
         event: TuiEvent,
     ) -> Result<bool> {
+        self.handle_backtrack_overlay_event_with_copy(
+            tui,
+            app_server,
+            event,
+            crate::text_selection::BaseCommandCopy::Allowed,
+        )
+    }
+
+    pub(crate) fn handle_backtrack_overlay_event_with_copy(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+        event: TuiEvent,
+        base_command_copy: crate::text_selection::BaseCommandCopy,
+    ) -> Result<bool> {
         if !matches!(self.overlay, Some(Overlay::Transcript(_))) {
             self.overlay_forward_event(tui, event)?;
             return Ok(true);
@@ -142,7 +157,11 @@ impl App {
             TuiEvent::Key(key) => Some(key),
             _ => None,
         };
-        let handled = self.handle_legacy_transcript_event(tui, app_server, event)?;
+        let selection_event = match event {
+            TuiEvent::Key(key) => TuiEvent::Key(base_command_copy.selection_key(key)),
+            event => event,
+        };
+        let handled = self.handle_legacy_transcript_event(tui, app_server, selection_event)?;
         if let Some(key) = activation
             && self.dot_composer_focused()
         {
